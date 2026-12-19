@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Download an accessible Bilibili video with parallel HTTP range requests.
+
+This intentionally uses Bilibili's public player API and does not bypass login,
+VIP, region, or other playback restrictions.  It downloads the progressive MP4
+stream returned by the API; DASH-only streams are reported rather than silently
+producing an incomplete file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from threading import Lock
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.request import Request, urlopen
+
+DEFAULT_OUTPUT_DIR = Path("/storage/disk1/videos/cooking")
+USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
+BV_RE = re.compile(r"(?:^|/)(BV[0-9A-Za-z]+)", re.IGNORECASE)
+AV_RE = re.compile(r"(?:^|/)(?:av)?(\d+)(?:[/?#]|$)", re.IGNORECASE)
+CONTENT_RANGE_RE = re.compile(r"bytes (\d+)-(\d+)/(\d+|\*)")
+
+
+class DownloadError(RuntimeError):
+    pass
+
+
+def request_json(url: str, headers: dict[str, str]) -> dict:
+    request = Request(url, headers=headers)
+    try:
+        with urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as exc:
+        raise DownloadError(f"请求 Bilibili API 失败: {exc}") from exc
+
+
+def identify_video(value: str) -> tuple[str, str]:
+    parsed = urlparse(value)
+    text = parsed.path if parsed.scheme else value
+    bv = BV_RE.search(text)
+    if bv:
+        return "bvid", bv.group(1)
+    av = AV_RE.search(text)
+    if av:
+        return "aid", av.group(1)
+    raise DownloadError("无法从输入中识别 BV 号或 AV 号")
+
+
+def api_headers(page_url: str) -> dict[str, str]:
+    return {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json, text/plain, */*",
+        "Referer": page_url,
+        "Origin": "https://www.bilibili.com",
+    }
+
+
+def get_pages(video_kind: str, video_id: str, page_url: str, cookie: str | None) -> list[dict]:
+    query = {video_kind: video_id}
+    url = "https://api.bilibili.com/x/player/pagelist?" + urlencode(query)
+    headers = api_headers(page_url)
+    if cookie:
+        headers["Cookie"] = cookie
+    payload = request_json(url, headers)
+    if payload.get("code") != 0 or not payload.get("data"):
+        raise DownloadError(f"获取分 P 信息失败: {payload.get('message', payload)}")
+    return payload["data"]
+
+
+def get_playurl(video_kind: str, video_id: str, cid: int, quality: int, page_url: str, cookie: str | None) -> dict:
+    query = {
+        video_kind: video_id,
+        "cid": cid,
+        "fnval": 4048,
+        "fnver": 0,
+        "fourk": 1,
+        "qn": quality,
+        "platform": "html5",
+    }
+    url = "https://api.bilibili.com/x/player/playurl?" + urlencode(query)
+    headers = api_headers(page_url)
+    if cookie:
+        headers["Cookie"] = cookie
+    payload = request_json(url, headers)
+    if payload.get("code") != 0 or not payload.get("data"):
+        raise DownloadError(f"获取视频地址失败: {payload.get('message', payload)}")
+    return payload["data"]
+
+
+def safe_filename(value: str, fallback: str) -> str:
+    value = re.sub(r"[\\/:*?\"<>|\x00-\x1f]", "_", value).strip(" .")
+    value = re.sub(r"\s+", " ", value)
+    return (value[:120] or fallback).strip(" .")
+
+
+def media_urls(playurl: dict) -> list[str]:
+    entries = playurl.get("durl") or []
+    urls: list[str] = []
+    for entry in entries:
+        for key in ("url", "backup_url", "backupUrl"):
+            candidates = entry.get(key, []) if key != "url" else [entry.get(key)]
+            if isinstance(candidates, str):
+                candidates = [candidates]
+            elif not candidates:
+                candidates = []
+            for candidate in candidates:
+                if candidate and candidate not in urls:
+                    urls.append(candidate)
+    return urls
+
+
+def probe_size(urls: list[str], page_url: str, cookie: str | None) -> int:
+    headers = {"User-Agent": USER_AGENT, "Referer": page_url, "Range": "bytes=0-0"}
+    if cookie:
+        headers["Cookie"] = cookie
+    last_error: Exception | None = None
+    for url in urls:
+        try:
+            with urlopen(Request(url, headers=headers), timeout=30) as response:
+                content_range = response.headers.get("Content-Range", "")
+                match = CONTENT_RANGE_RE.fullmatch(content_range.strip())
+                if match and match.group(3) != "*":
+                    return int(match.group(3))
+                content_length = response.headers.get("Content-Length")
+                if response.status == 200 and content_length:
+                    return int(content_length)
+        except (HTTPError, URLError, TimeoutError) as exc:
+            last_error = exc
+    raise DownloadError(f"无法确定媒体大小: {last_error or 'CDN 未返回 Content-Range'}")
+
+
+def download_parallel(
+    urls: list[str],
+    output: Path,
+    size: int,
+    page_url: str,
+    cookie: str | None,
+    workers: int,
+    chunk_size: int,
+    show_progress: bool,
+) -> float:
+    if size <= 0:
+        raise DownloadError("媒体大小无效")
+    part = output.with_name(output.name + ".part")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if part.exists():
+        part.unlink()
+
+    chunks = [(start, min(start + chunk_size, size) - 1) for start in range(0, size, chunk_size)]
+    progress_lock = Lock()
+    completed = 0
+    started = time.perf_counter()
+
+    with part.open("wb") as handle:
+        handle.truncate(size)
+
+    def fetch_chunk(index: int, start: int, end: int) -> int:
+        nonlocal completed
+        last_error: Exception | None = None
+        for attempt in range(3):
+            url = urls[(index + attempt) % len(urls)]
+            headers = {
+                "User-Agent": USER_AGENT,
+                "Referer": page_url,
+                "Accept": "*/*",
+                "Range": f"bytes={start}-{end}",
+            }
+            if cookie:
+                headers["Cookie"] = cookie
+            try:
+                with urlopen(Request(url, headers=headers), timeout=90) as response:
+                    if response.status != 206:
+                        raise DownloadError(f"CDN 对 Range 请求返回 HTTP {response.status}")
+                    content_range = response.headers.get("Content-Range", "")
+                    match = CONTENT_RANGE_RE.fullmatch(content_range.strip())
+                    if not match or int(match.group(1)) != start or int(match.group(2)) != end:
+                        raise DownloadError(f"CDN 返回了错误的 Content-Range: {content_range!r}")
+                    data = response.read(end - start + 1)
+                    if len(data) != end - start + 1:
+                        raise DownloadError(f"分片长度不符: 需要 {end - start + 1}，实际 {len(data)}")
+                with part.open("r+b") as handle:
+                    handle.seek(start)
+                    handle.write(data)
+                with progress_lock:
+                    completed += len(data)
+                    if show_progress:
+                        elapsed = max(time.perf_counter() - started, 1e-9)
+                        rate = completed / elapsed / 1024 / 1024
+                        print(
+                            f"\r下载中 {completed / size:6.1%}  {rate:,.2f} MiB/s  "
+                            f"({index + 1}/{len(chunks)} 分片)",
+                            end="",
+                            flush=True,
+                        )
+                return len(data)
+            except (HTTPError, URLError, TimeoutError, DownloadError) as exc:
+                last_error = exc
+                time.sleep(0.5 * (attempt + 1))
+        raise DownloadError(f"分片 {start}-{end} 下载失败: {last_error}")
+
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(chunks)))) as pool:
+            futures = [pool.submit(fetch_chunk, i, start, end) for i, (start, end) in enumerate(chunks)]
+            for future in as_completed(futures):
+                future.result()
+    except Exception:
+        part.unlink(missing_ok=True)
+        raise
+
+    if show_progress:
+        print()
+    os.replace(part, output)
+    return time.perf_counter() - started
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="下载可访问的 Bilibili 视频（并行 Range 请求）")
+    parser.add_argument("url", help="Bilibili 视频 URL、BV 号或 AV 号")
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR, help=f"输出目录（默认: {DEFAULT_OUTPUT_DIR}）")
+    parser.add_argument("--output", type=Path, help="输出文件路径；指定后覆盖 --output-dir 和自动文件名")
+    parser.add_argument("--page", type=int, help="下载第几个分 P（从 1 开始；默认使用 URL 的 p 参数或第 1 个）")
+    parser.add_argument("--quality", type=int, default=64, help="请求清晰度 qn（默认 64，高清 720P；权限允许时可尝试 80）")
+    parser.add_argument("--workers", type=int, default=8, help="并发下载数（默认 8）")
+    parser.add_argument("--chunk-size-mib", type=int, default=8, help="每个 Range 分片大小（默认 8 MiB）")
+    parser.add_argument("--cookie", help="可选 Cookie 字符串；不绕过权限，仅用于已有访问权限的账号")
+    parser.add_argument("--force", action="store_true", help="覆盖已有输出文件")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="只输出一行 JSON 结果")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    started = time.perf_counter()
+    try:
+        if args.workers < 1 or args.chunk_size_mib < 1:
+            raise DownloadError("--workers 和 --chunk-size-mib 必须为正数")
+        video_kind, video_id = identify_video(args.url)
+        parsed = urlparse(args.url)
+        page_url = args.url if parsed.scheme else f"https://www.bilibili.com/video/{video_id}/"
+        cookie = args.cookie
+        pages = get_pages(video_kind, video_id, page_url, cookie)
+        requested_page = args.page
+        if requested_page is None:
+            try:
+                requested_page = int(parse_qs(parsed.query).get("p", ["1"])[0])
+            except ValueError:
+                requested_page = 1
+        if requested_page < 1 or requested_page > len(pages):
+            raise DownloadError(f"分 P 不存在：共有 {len(pages)} 个分 P")
+        page = pages[requested_page - 1]
+        cid = int(page["cid"])
+        title = page.get("part") or video_id
+        playurl = get_playurl(video_kind, video_id, cid, args.quality, page_url, cookie)
+        durl_entries = playurl.get("durl") or []
+        if len(durl_entries) > 1:
+            raise DownloadError("该视频被拆成多个渐进式分段；当前工具为避免静默丢片，暂不下载这种流，请使用 DASH/ffmpeg 工具。")
+        urls = media_urls(playurl)
+        if not urls:
+            if playurl.get("dash"):
+                raise DownloadError("该清晰度只提供 DASH 音视频流；当前工具需要 ffmpeg 才能合并，暂未下载。请降低 --quality 或安装 yt-dlp/ffmpeg。")
+            raise DownloadError("Bilibili 没有返回可下载的媒体地址，可能需要登录或视频无权访问")
+        size = int((playurl.get("durl") or [{}])[0].get("size") or 0)
+        if size <= 0:
+            size = probe_size(urls, page_url, cookie)
+        actual_quality = int(playurl.get("quality") or args.quality)
+        filename = f"{video_id}_{requested_page:02d}_{safe_filename(title, video_id)}.mp4"
+        output = args.output or (args.output_dir / filename)
+        if output.exists() and not args.force:
+            raise DownloadError(f"输出文件已存在（使用 --force 覆盖）: {output}")
+        if args.as_json:
+            show_progress = False
+        else:
+            print(f"标题: {title}")
+            print(f"清晰度: qn={actual_quality}，大小: {size / 1024 / 1024:.2f} MiB")
+            print(f"并发: {args.workers}，分片: {args.chunk_size_mib} MiB")
+            print(f"输出: {output}")
+        transfer_seconds = download_parallel(
+            urls,
+            output,
+            size,
+            page_url,
+            cookie,
+            args.workers,
+            args.chunk_size_mib * 1024 * 1024,
+            show_progress=not args.as_json,
+        )
+        total_seconds = time.perf_counter() - started
+        result = {
+            "ok": True,
+            "video": video_id,
+            "page": requested_page,
+            "cid": cid,
+            "title": title,
+            "quality": actual_quality,
+            "bytes": size,
+            "output": str(output),
+            "transfer_seconds": round(transfer_seconds, 3),
+            "total_seconds": round(total_seconds, 3),
+            "average_mib_per_second": round(size / 1024 / 1024 / max(transfer_seconds, 1e-9), 3),
+        }
+        if args.as_json:
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            print(f"完成：{output}")
+            print(f"下载耗时: {transfer_seconds:.3f} 秒；总耗时: {total_seconds:.3f} 秒；平均速度: {result['average_mib_per_second']:.3f} MiB/s")
+        return 0
+    except DownloadError as exc:
+        if args.as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
