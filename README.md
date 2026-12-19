@@ -20,7 +20,7 @@ Authored by poteto ([`prompts/poteto/`](prompts/poteto/)):
 - [`reframe`](prompts/poteto/reframe.md) — `/reframe <description>`: teach expert terms for what you are building and rewrite the description.
 - [`audit-agent-context`](prompts/poteto/audit-agent-context.md) — `/audit-agent-context`: move agent-facing prose into code, types, lints, and tests, then measure what text earns its context.
 
-Add a template by creating `prompts/<name>.md` with `description` / `argument-hint` frontmatter, then run `/reload` in an active Pi session. `prompts/` loads direct `.md` children only, so nested files are included explicitly via globs in `.pi/settings.json` (currently `prompts/poteto/*.md`). Do not put a `README.md` in `prompts/`.
+Add a template by creating `prompts/<name>.md` (or under a subdirectory such as `prompts/poteto/`) with `description` / `argument-hint` frontmatter, then run `/reload` in an active Pi session. Pi's own `.pi/prompts/` directory only loads direct `.md` children, which is why this repo points project settings at `../prompts` as an explicit directory (scanned recursively). Avoid a `README.md` inside `prompts/` so it is not loaded as a command.
 
 ## Install from GitHub
 
