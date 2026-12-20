@@ -4,8 +4,26 @@ Personal collection of agent skills and prompts. Skills follow the [Agent Skills
 
 ## Skills
 
+- [`bitter-lesson`](skills/bitter-lesson/SKILL.md) — record project goals, challenge assumptions and verify outcomes. See the [evaluation](tests/bitter-lesson/principles.md).
 - [`bilibili-download`](skills/bilibili-download/SKILL.md) — download accessible Bilibili videos (MP4) with parallel HTTP Range requests.
 - [`transcribe`](skills/transcribe/SKILL.md) — transcribe any local audio or video file to text with the Doubao IME streaming ASR provider.
+
+### Bitter Lesson
+
+In Pi, for example:
+
+```text
+/skill:bitter-lesson Record this goal only: people can search invoices offline without sending data off-device.
+/skill:bitter-lesson Review our outreach plan against GOAL.md. Test whether the highest response rate means the most signups.
+```
+
+A rule of thumb is a proposal, not a veto or a command. If the figures contradict it, show the alternative. If it is binding, respect it and explain the tradeoff. Keep the outcome and constraints in `GOAL.md`; put repeatable checks in the project where the result is produced. A passing check only covers what it tests.
+
+Pi advertises the principle in the skill description. Installation alone doesn't force the body to load. For a standing project instruction, add this line to the project's `AGENTS.md` after installing the skill:
+
+> Apply the bitter-lesson skill to project decisions. Test suggestions against the goal; do not override explicit constraints.
+
+This is guidance, not enforcement. For a hard release condition, run the check at the release boundary and require independent approval to weaken it.
 
 ## Prompts
 
@@ -53,6 +71,7 @@ npx skills add ./prompts-and-skills --skill '*' -g -y
 For agents that read `~/.agents/skills/` directly (including Pi), you can symlink the skill directories instead:
 
 ```sh
+ln -s "$PWD/skills/bitter-lesson" ~/.agents/skills/bitter-lesson
 ln -s "$PWD/skills/bilibili-download" ~/.agents/skills/bilibili-download
 ln -s "$PWD/skills/transcribe" ~/.agents/skills/transcribe
 ```
@@ -74,6 +93,8 @@ prompts-and-skills/
 │       ├── reframe.md
 │       └── sharpen.md
 ├── skills/
+│   ├── bitter-lesson/
+│   │   └── SKILL.md
 │   ├── bilibili-download/
 │   │   ├── SKILL.md
 │   │   └── scripts/bilibili-download
@@ -81,10 +102,12 @@ prompts-and-skills/
 │       ├── SKILL.md
 │       └── scripts/transcribe
 └── tests/
+    ├── bitter-lesson/
+    ├── test_bilibili_download.py
     └── test_transcribe.py
 ```
 
-Each skill is a directory with a `SKILL.md` and its bundled scripts. `scripts/bilibili-download` and `scripts/transcribe` are executable Python scripts with no third-party Python dependencies.
+Each skill is a directory with a `SKILL.md` and optional bundled scripts. `scripts/bilibili-download` and `scripts/transcribe` are executable Python scripts with no third-party Python dependencies.
 
 ## Tests
 
