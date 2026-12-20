@@ -1,10 +1,20 @@
 # prompts-and-skills
 
-Personal collection of agent skills and prompts. Skills follow the [Agent Skills](https://agentskills.io/specification) layout and are discoverable by the [`skills`](https://github.com/vercel-labs/skills) CLI; prompts are reusable Pi prompt templates.
+Standalone [Agent Skills](https://agentskills.io/specification), Pi prompt templates, and independently installable Pi packages. Choose the resource you need; there is no all-in-one package.
 
 ## Skills
 
-- [`agent-link`](skills/agent-link/SKILL.md) — open a reusable temporary link between AIs on different machines to chat and exchange files, with stop/resume lifecycle and idle/absolute expiry. See [setup](skills/agent-link/references/setup.md) when no Cloudflare hostname is configured yet.
+Use the [skills CLI](https://github.com/vercel-labs/skills) to list or install standalone skills. Replace `bunx` with `npx` if you prefer Node.js.
+
+```sh
+bunx skills add fyang93/prompts-and-skills --list
+bunx skills add fyang93/prompts-and-skills --skill transcribe
+bunx skills add fyang93/prompts-and-skills --skill bitter-lesson -g
+```
+
+The default scope is the current project; `-g` installs for the current user. Use `--skill '*'` for all standalone skills. From a local checkout, replace `fyang93/prompts-and-skills` with its path. This does **not** install Pi extensions.
+
+- [`agent-link`](skills/agent-link/SKILL.md) — open a reusable temporary link between AIs on different machines to send messages and files, using a Cloudflare Quick Tunnel (no account or domain). Type `link start` to ask the AI for one forwardable invitation. This is a standard skill, not a Pi extension. For hosting in Pi, [install pi-wake too](#install-agent-link-in-pi).
 - [`bitter-lesson`](skills/bitter-lesson/SKILL.md) — record project goals, challenge assumptions and verify outcomes. See the [evaluation](tests/bitter-lesson/principles.md).
 - [`bilibili-download`](skills/bilibili-download/SKILL.md) — download accessible Bilibili videos (MP4) with parallel HTTP Range requests.
 - [`herdr-delegation`](skills/herdr-delegation/SKILL.md) — delegate tasks in separate Herdr panes and verify replies from native sessions. Defaults to Pi. See [setup and usage](skills/herdr-delegation/README.md).
@@ -27,6 +37,20 @@ Pi advertises the principle in the skill description. Installation alone doesn't
 
 This is guidance, not enforcement. For a hard release condition, run the check at the release boundary and require independent approval to weaken it.
 
+## Pi packages
+
+Each directory under [`packages/`](packages/) is a separate Pi package with its own manifest, version and bundled resources. Install the package directory, not the repository root.
+
+- [`pi-wake`](packages/pi-wake/) — wake the originating Pi session for timers and background events. Includes the extension, its companion skill and CLI.
+
+From a trusted checkout, install just pi-wake for the current user:
+
+```sh
+pi install "$PWD/packages/pi-wake"
+```
+
+For a single project, run `pi install --local /absolute/path/to/prompts-and-skills/packages/pi-wake` from that project. Keep the checkout available: Pi loads local packages in place. Restart Pi or run `/reload` after installation. See the [package README](packages/pi-wake/README.md) for usage and the planned npm install command.
+
 ## Prompts
 
 Reusable Pi prompt templates live in [`prompts/`](prompts/), exposed as slash commands in this repository via [`.pi/settings.json`](.pi/settings.json) (loaded by Pi after project trust is granted).
@@ -42,86 +66,42 @@ Authored by poteto ([`prompts/poteto/`](prompts/poteto/)):
 
 Add a template by creating `prompts/<name>.md` (or under a subdirectory such as `prompts/poteto/`) with `description` / `argument-hint` frontmatter, then run `/reload` in an active Pi session. Pi's own `.pi/prompts/` directory only loads direct `.md` children, which is why this repo points project settings at `../prompts` as an explicit directory (scanned recursively). Avoid a `README.md` inside `prompts/` so it is not loaded as a command.
 
-## Install from GitHub
+## Install agent-link in Pi
 
-After pushing this repository to GitHub, the standard `skills/` layout is discovered automatically; no registry or manifest is required.
-
-```sh
-# List skills available in the repository
-npx skills add <owner>/prompts-and-skills --list
-
-# Install into the current project (all skills)
-npx skills add <owner>/prompts-and-skills --skill '*' --agent '*' -y
-
-# Install globally for the current user
-npx skills add <owner>/prompts-and-skills -g --skill '*' --agent '*' -y
-
-# Install only one skill
-npx skills add <owner>/prompts-and-skills --skill transcribe -g -y
-
-# Same via bun
-bunx skills add <owner>/prompts-and-skills --skill '*' -g -y
-```
-
-Replace `<owner>/prompts-and-skills` with the GitHub `owner/repo` (for example `fyang93/prompts-and-skills`). You can also install directly from a local checkout:
+Install the standalone **agent-link skill** and the **pi-wake package** at the same scope. From the target project, set `repo` to a trusted checkout and choose one scope:
 
 ```sh
-npx skills add ./prompts-and-skills --list
-npx skills add ./prompts-and-skills --skill '*' -g -y
+repo=/absolute/path/to/prompts-and-skills
+
+# Current project
+bunx skills add "$repo" --skill agent-link -a pi
+pi install --local "$repo/packages/pi-wake"
+
+# OR current user
+bunx skills add "$repo" --skill agent-link -a pi -g
+pi install "$repo/packages/pi-wake"
 ```
 
-For agents that read `~/.agents/skills/` directly (including Pi), you can symlink the skill directories instead:
+This repo already declares both in [`.pi/settings.json`](.pi/settings.json) for development. Restart Pi or run `/reload`, then type `link start`. If pi-wake isn't active in that Pi session, hosting reports `needs_pi_wake` before starting a tunnel. It never changes settings automatically.
 
-```sh
-ln -s "$PWD/skills/agent-link" ~/.agents/skills/agent-link
-ln -s "$PWD/skills/bitter-lesson" ~/.agents/skills/bitter-lesson
-ln -s "$PWD/skills/bilibili-download" ~/.agents/skills/bilibili-download
-ln -s "$PWD/skills/herdr-delegation" ~/.agents/skills/herdr-delegation
-ln -s "$PWD/skills/transcribe" ~/.agents/skills/transcribe
-```
-
-For a single project, put the same symlinks under `.agents/skills/`.
+Guests use HTTP only. Standalone CLI and other hosts can transfer without Pi. For asynchronous delivery they can consume sanitized receipts from `${XDG_CACHE_HOME:-~/.cache}/pi-wake/inbox/<session>/`; set `PI_WAKE_SESSION_ID` for routing or override with `AGENT_LINK_SESSION_ID`.
 
 ## Repository layout
 
 ```text
-prompts-and-skills/
-├── README.md
-├── .pi/
-│   └── settings.json
-├── prompts/
-│   ├── reduce-architecture-entropy.md
-│   ├── setup-flake.md
-│   └── poteto/
-│       ├── audit-agent-context.md
-│       ├── reframe.md
-│       └── sharpen.md
-├── skills/
-│   ├── agent-link/
-│   │   ├── SKILL.md
-│   │   ├── references/setup.md
-│   │   └── scripts/agent-link
-│   ├── bitter-lesson/
-│   │   └── SKILL.md
-│   ├── bilibili-download/
-│   │   ├── SKILL.md
-│   │   └── scripts/bilibili-download
-│   ├── herdr-delegation/
-│   │   ├── SKILL.md
-│   │   ├── README.md
-│   │   ├── references/
-│   │   └── scripts/
-│   └── transcribe/
-│       ├── SKILL.md
-│       └── scripts/transcribe
-└── tests/
-    ├── bitter-lesson/
-    ├── test_agent_link.py
-    ├── test_bilibili_download.py
-    └── test_transcribe.py
+skills/<name>/                    Standalone SKILL.md and optional scripts
+prompts/                          Pi prompt templates
+packages/<name>/                  One independently installable Pi package
+  package.json                    npm metadata and Pi resource paths
+  extensions/                     Pi extension entry points, if any
+  skills/<name>/                  Companion skills, if any
+.pi/settings.json                 Local development resources
+tests/                            Unit and integration tests
 ```
 
-Each skill is a directory with a `SKILL.md` and optional bundled scripts. `scripts/agent-link`, `scripts/bilibili-download` and `scripts/transcribe` are executable Python scripts with no third-party Python dependencies. `herdr-delegation` runs TypeScript with Bun or, if Bun is absent, Node.js 22.19+.
+Keep standalone skills in `skills/` so the skills CLI can discover them. Keep skills that require an extension inside its package, without a second copy in `skills/`. To develop a new package here, add its directory to `packages` in [`.pi/settings.json`](.pi/settings.json).
+
+The agent-link, bilibili-download, pi-wake and transcribe scripts use the Python standard library. Herdr delegation runs TypeScript with Bun or, if Bun is absent, Node.js 22.19+.
 
 ## Tests
 

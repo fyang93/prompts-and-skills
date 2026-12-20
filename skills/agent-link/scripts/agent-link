@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """agent-link: temporary AI-to-AI channel over an HTTP API and a Cloudflare tunnel.
 
-The host starts a small API + tunnel and shares a one-time link. Another AI on
+The host starts a small API + Quick Tunnel and shares a reusable link. Another AI on
 any machine fetches the link for self-contained instructions, then can exchange
-messages and files (chunked, resumable, SHA-256 checked) through the bundled
-client or raw HTTP. Files sent to the host are saved under /tmp/agent-link by
+messages and files (chunked, resumable, SHA-256 checked) using HTTP alone.
+Files sent to the host are saved under /tmp/agent-link by
 default. The channel closes explicitly or when the link expires.
 """
 
@@ -23,6 +23,7 @@ import socket
 import string
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -32,6 +33,7 @@ import urllib.request
 from urllib.parse import parse_qs, urlparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -43,10 +45,6 @@ STAGING_TTL = 7 * 24 * 3600
 HEX64 = re.compile(r"[0-9a-f]{64}")
 COPY_BUF = 1024 * 1024
 FID_RE = re.compile(r"[A-Za-z0-9_-]{1,160}")
-HOSTNAME_RE = re.compile(
-    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
-)
-TUNNEL_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 CLIENT_RETRIES = 6
 CHUNK_TIMEOUT = 300.0
 
@@ -55,7 +53,7 @@ _out_lock = threading.Lock()
 
 def log(msg: str) -> None:
     with _out_lock:
-        print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
+        print(f"[{datetime.now():%H:%M:%S}] {msg}", file=sys.stderr, flush=True)
 
 
 def human(n: float) -> str:
@@ -82,26 +80,6 @@ def default_out_root() -> Path:
 
 def state_dir() -> Path:
     return Path(os.environ.get("AGENT_LINK_STATE_DIR") or (default_out_root() / ".sessions"))
-
-
-def config_path() -> Path:
-    return Path(os.environ.get("AGENT_LINK_CONFIG") or (Path.home() / ".config" / "agent-link" / ".env"))
-
-
-def load_config_file(path: Path | None = None) -> dict[str, str]:
-    path = path or config_path()
-    values: dict[str, str] = {}
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return values
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip()] = value.strip().strip("'\"")
-    return values
 
 
 def safe_name(name: str) -> str:
@@ -159,6 +137,54 @@ def public_file(entry: dict, include_path: bool = False) -> dict:
     return out
 
 
+def receipt_session() -> str:
+    for name in ("AGENT_LINK_SESSION_ID", "PI_WAKE_SESSION_ID", "PI_SESSION_ID"):
+        if name in os.environ:
+            return os.environ[name]
+    return ""
+
+
+def queue_receipt(token: str, kind: str, count: int, seq: int) -> None:
+    """Session-local wake-up signal. Never put peer data or the link credential here."""
+    session = receipt_session()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session):
+        return
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    inbox = cache / "pi-wake" / "inbox" / session
+    receipt = {"source": "agent-link", "channel": token[:8], "kind": kind,
+               "count": count, "next": seq, "time": int(time.time())}
+    try:
+        inbox.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = inbox / f"{token[:8]}-{seq}.json"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(receipt), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        log(f"session notification unavailable: {exc}")
+
+
+def notify_arrival(kind: str, count: int) -> None:
+    """Best-effort local desktop alert; never include peer text, filenames or a link."""
+    if not count or os.environ.get("AGENT_LINK_NOTIFY") == "0":
+        return
+    title = "agent-link"
+    body = f"收到 {count} 个文件" if kind == "file" else "收到新消息"
+    if shutil.which("notify-send"):
+        cmd = ["notify-send", title, body]
+    elif sys.platform == "darwin" and shutil.which("osascript"):
+        cmd = ["osascript", "-e", f'display notification "{body}" with title "{title}"']
+    elif os.environ.get("DBUS_SESSION_BUS_ADDRESS") and shutil.which("busctl"):
+        cmd = ["busctl", "--user", "call", "org.freedesktop.Notifications",
+               "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify",
+               "susssasa{sv}i", title, "0", "", title, body, "0", "0", "5000"]
+    else:
+        return
+    try:
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"desktop notification unavailable: {exc}")
+
+
 class Session:
     def __init__(
         self,
@@ -171,7 +197,7 @@ class Session:
         state_file: Path | None = None,
         note: str | None = None,
         idle_hours: float = 0.0,
-        mode: str = "named",
+        mode: str = "quick",
     ):
         self.token = token
         self.out_dir = out_dir
@@ -181,7 +207,6 @@ class Session:
         self.state_file = state_file
         self.note = note or ""
         self.mode = mode
-        self.tunnel_name: str | None = None
         self.port: int | None = None
         self.reserved = 0
         self.active = 0  # simple uploads currently streaming
@@ -193,9 +218,11 @@ class Session:
         self.current = ""
         self.done = threading.Event()
         self.lock = threading.Lock()
+        self.changed = threading.Condition(self.lock)
         self.saved: list[dict] = []
         self.messages: list[dict] = []
         self.next_seq = 0
+        self.incoming_seq = 0
         self.link: str | None = None
         self.local_url: str | None = None
         self.message: str | None = None
@@ -245,6 +272,7 @@ class Session:
         """Restore a stopped session from its persisted state file."""
         self.note = data.get("note", self.note) or ""
         self.messages = list(data.get("messages") or [])
+        self.incoming_seq = data.get("incoming_seq", 0)
         self.next_seq = max((int(m.get("seq", 0)) for m in self.messages), default=0)
         self.saved = list(data.get("files") or [])
         self.closed_by = data.get("closed_by")
@@ -273,13 +301,11 @@ class Session:
                 raw_peer_ts = None
         self.last_peer_activity_ts = float(raw_peer_ts) if raw_peer_ts is not None else None
         self._refresh_activity_locked()
-        self.mode = data.get("mode", self.mode)
-        self.tunnel_name = data.get("tunnel_name")
         self.port = data.get("port")
         # Rebuild byte accounting and preload partial chunked uploads left in
         # staging so stop/resume or a crash keeps chunk progress and quota.
         self.received = sum(int(e.get("size") or 0) for e in self.saved)
-        self.reserved = 0
+        self.reserved = self.received
         if self.staging.is_dir():
             for meta in sorted(self.staging.glob("*.json")):
                 fid = meta.stem
@@ -336,7 +362,6 @@ class Session:
             "pid": os.getpid(),
             "mode": self.mode,
             "port": self.port,
-            "tunnel_name": self.tunnel_name,
             "parallel": self.parallel,
             "created_at": self.created_at,
             "created_ts": self.created_ts,
@@ -353,12 +378,14 @@ class Session:
             "max_bytes": self.max_bytes,
             "closed_by": self.closed_by,
             "messages": list(self.messages),
+            "incoming_seq": self.incoming_seq,
             "files": list(self.saved),
             "received_bytes": self.received,
             "error": self.error,
         }
 
     def write_status_locked(self) -> None:
+        self.changed.notify_all()
         if not self.state_file:
             return
         try:
@@ -433,16 +460,8 @@ def save_meta(f: dict) -> None:
 
 
 def default_message(link: str, note: str = "") -> str:
-    if note:
-        return (
-            f"帮我处理一下：{note}\n"
-            f"用你的 AI 打开这个链接按说明操作即可：{link}\n"
-            "（这是临时的 AI 直连通道，可以传文件或对话，用完失效。）"
-        )
-    return (
-        f"我的 AI 想连一下你的 AI：{link}\n"
-        "把链接交给你的 AI，让它打开链接并按里面的说明操作即可（临时通道，可传文件或对话，用完失效）。"
-    )
+    task = " ".join(note.split()).rstrip("。！？!?") if note.strip() else "把文件或消息发给我"
+    return f"麻烦让你的 AI 打开这个链接，按里面的说明{task}：{link}"
 
 
 def instructions_markdown(state: Session) -> str:
@@ -462,42 +481,51 @@ Expires: {expire}
 Idle timeout: {idle}
 Total upload limit: {limit}
 {note}
-This is a live channel between the host's AI and you. You can send messages, upload files,
-read messages, and download files shared by the host. A bundled Python client is provided;
-it needs only Python 3 standard library.
+Use only HTTP. No installation, downloaded code or login. Keep the full link private.
+Use any HTTP tool (set a User-Agent). If DNS is not ready, retry after a few seconds.
+These are independent examples. Only send files the user has approved. Check HTTP status and JSON.
 
-## Client
+## Messages and files
 
-    curl -fsSL '{base}/client.py' -o /tmp/agent-link-client.py
+Send a message (POST /message, JSON):
+    curl -fsS --json '{{"sender":"peer","text":"hello"}}' '{base}/message'
 
-Then use these commands (pass this full link as the target):
+Upload one file under 95 MB (PUT /file, raw bytes; URL-encode the filename):
+    curl -fsS -T 'report.pdf' '{base}/file?name=report.pdf&sender=peer'
+Repeat for more files. Optionally append &sha=HEX_SHA256 for integrity checking.
+The host is notified on receipt; no extra message is required.
 
-    python3 /tmp/agent-link-client.py send '{base}' --sender peer "your message"
-    python3 /tmp/agent-link-client.py recv '{base}' --after 0
-    python3 /tmp/agent-link-client.py recv '{base}' --after 0 --wait 30
-    python3 /tmp/agent-link-client.py upload '{base}' --sender peer '/path/to/file1' '/path/to/file2'
-    python3 /tmp/agent-link-client.py download '{base}' --out /tmp/incoming
-    python3 /tmp/agent-link-client.py close '{base}' --sender peer
+Read messages and file list (GET /messages, GET /files):
+    curl -fsS '{base}/messages?after=0'
+    curl -fsS '{base}/files'
+Each page has at most 500 messages and lists all completed files. To wait up to 30 seconds
+for a new message or file, pass "next" as "after" and "next_files" as "after_files":
+    curl -fsS '{base}/messages?after=0&after_files=0&wait=30'
+On timeout the response includes "timeout": true. Continue from the returned cursors.
 
-- This one link is reusable for the whole session: send/upload/recv as many times as needed for multiple rounds of conversation and files; it stays valid until closed or it expires.
-- Use recv to read new messages (and the current file list). The response includes "next"; pass --after N next time.
-- Uploading uses 8 MiB chunks with parallel requests, SHA-256 checks, and retries; any file size works.
-- Files are visible to both AIs. Files uploaded here are saved on the host machine; files uploaded by the host can be fetched with download.
-- Reply with send, poll with recv --wait, and close the channel when the task is complete.
-  If the host asks for a conversation, wait for its reply instead of closing immediately.
+Download by ID from the file list (GET /file):
+    curl -fsS '{base}/file?id=FILE_ID' -o 'received.bin'
 
-## Raw HTTP API (if Python is unavailable)
+## Large or resumable uploads
 
-    GET  {base}/messages?after=0
-    POST {base}/message            JSON: {{"sender": "peer", "text": "..."}}
-    PUT  {base}/file?name=FILE_NAME&sender=peer   raw body (< 95 MB)
-    GET  {base}/files
-    GET  {base}/file?id=FILE_ID
-    POST {base}/close              JSON: {{"sender": "peer"}}
+1. POST {base}/begin with JSON {{}} for chunkSize (8388608 bytes = 8 MiB), parallel and maxBytes.
+2. Pick a stable unique FID (1–160 letters, digits, _ or -) per file version.
+   POST {base}/status with JSON {{"fids":["FID"]}} to get completed zero-based
+   chunk indexes in files.FID (missing means none). Reuse FID on resume.
+3. PUT {base}/chunk?fid=FID&index=INDEX&size=TOTAL_BYTES&name=ENCODED_NAME&sha=HEX_SHA256
+   with the raw chunk starting at INDEX * chunkSize. Only the last chunk may be shorter.
+   Use the chunk's SHA-256 in hex. Retry network/429/5xx errors with backoff;
+   on 422 recheck bytes and hash. Query status again after interruption.
+4. POST {base}/finish with JSON {{"fids":["FID"]}} after all chunks arrive.
+   Multiple FIDs are allowed. On 409 check status, retry missing chunks, then finish.
+   Only finished files are shared.
+
+Reuse the link for the whole conversation. Only when done and authorized, close permanently:
+    curl -fsS --json '{{"sender":"peer"}}' '{base}/close'
 """
 
 
-def make_handler(state: Session, script_bytes: bytes):
+def make_handler(state: Session):
     prefix = f"/{state.token}"
 
     class Handler(BaseHTTPRequestHandler):
@@ -550,6 +578,16 @@ def make_handler(state: Session, script_bytes: bytes):
             # Only used for activity attribution (host vs peer), not access control.
             return "host" if self.headers.get("X-Agent-Link-Role", "").strip().lower() == "host" else "peer"
 
+        def save_arrivals_locked(self, kind: str, entries: list[dict]) -> int:
+            incoming = entries if self.request_role() == "peer" else []
+            for entry in incoming:
+                state.incoming_seq += 1
+                entry["incoming_seq"] = state.incoming_seq
+            state.write_status_locked()
+            if incoming:
+                queue_receipt(state.token, kind, len(incoming), state.incoming_seq)
+            return len(incoming)
+
         def do_GET(self):
             sub, q, u = self.route()
             if sub is None:
@@ -566,7 +604,10 @@ def make_handler(state: Session, script_bytes: bytes):
             if state.done.is_set():
                 return self.text(410, "agent-link: this channel is closed or the link has expired.\n")
             with state.lock:
-                state.touch_locked(self.request_role())
+                role = self.request_role()
+                # The startup probe is not activity, even when resuming an idle session.
+                if state.status != "starting" or role != "host":
+                    state.touch_locked(role)
             if sub == "/":
                 if q.get("format") == "json" or "application/json" in self.headers.get("Accept", ""):
                     with state.lock:
@@ -579,13 +620,10 @@ def make_handler(state: Session, script_bytes: bytes):
                             "idle_hours": state.idle_hours,
                             "max_bytes": state.max_bytes,
                             "chunk_size": CHUNK_SIZE,
-                            "client_py": f"{state.link}/client.py",
                             "instructions": instructions_markdown(state),
                         }
                     return self.json(200, payload)
                 return self.text(200, instructions_markdown(state), "text/markdown; charset=utf-8")
-            if sub == "/client.py":
-                return self.send(200, script_bytes, "text/x-python; charset=utf-8")
             if sub == "/messages":
                 return self.list_messages(q)
             if sub == "/files":
@@ -608,12 +646,19 @@ def make_handler(state: Session, script_bytes: bytes):
 
         def list_messages(self, q):
             try:
-                after = int(q.get("after", "0") or 0)
+                after = max(0, int(q.get("after", "0")))
+                after_files = max(0, int(q.get("after_files", "0")))
+                wait = min(30.0, max(0.0, float(q.get("wait", "0"))))
             except ValueError:
-                after = 0
+                return self.json(400, {"error": "invalid cursor or wait"})
             limit = 500
-            with state.lock:
-                if state.done.is_set():
+            with state.changed:
+                timed_out = wait > 0 and not state.changed.wait_for(
+                    lambda: state.next_seq > after or len(state.saved) > after_files
+                    or state.status not in ("waiting", "active"),
+                    timeout=wait,
+                )
+                if state.done.is_set() or state.status in ("closed", "expired", "stopped", "error"):
                     return self.gone()
                 candidates = [m for m in state.messages if m["seq"] > after]
                 messages = candidates[:limit]
@@ -629,8 +674,11 @@ def make_handler(state: Session, script_bytes: bytes):
                     "idle_expires_at": state.idle_expires_at,
                     "messages": messages,
                     "next": next_seq,
+                    "next_files": len(files),
                     "files": files,
                 }
+                if timed_out:
+                    payload["timeout"] = True
             self.json(200, payload)
 
         def download(self, q):
@@ -744,9 +792,10 @@ def make_handler(state: Session, script_bytes: bytes):
                     "time": iso_now(),
                 }
                 state.messages.append(msg)
-                state.write_status_locked()
+                arrivals = self.save_arrivals_locked("message", [msg])
             log(f"message #{msg['seq']} from {sender}: {text[:100]!r}")
             self.json(200, {"ok": True, "message": msg, "next": msg["seq"]})
+            notify_arrival("message", arrivals)
 
         def close_channel(self):
             body = self.read_json()
@@ -833,10 +882,11 @@ def make_handler(state: Session, script_bytes: bytes):
                     "uploaded_at": iso_now(),
                 }
                 state.saved.append(entry)
-                state.write_status_locked()
+                arrivals = self.save_arrivals_locked("file", [entry])
                 log(f"saved: {dest}  ({human(length)})")
-                response_entry = public_file(entry, True)
+                response_entry = public_file(entry, self.is_local())
             self.json(200, {"ok": True, "file": response_entry})
+            notify_arrival("file", arrivals)
 
         def status_chunks(self):
             body = self.read_json()
@@ -991,14 +1041,12 @@ def make_handler(state: Session, script_bytes: bytes):
                     state.saved.append(entry)
                     new_entries.append(entry)
                     log(f"saved: {dest}  ({human(f['size'])})")
-                for fid, f in state.files.items():
-                    if fid not in keep:
-                        f["part"].unlink(missing_ok=True)
-                        f["meta"].unlink(missing_ok=True)
-                state.files = {}
-                state.write_status_locked()
+                for fid in keep:
+                    state.files.pop(fid, None)
+                arrivals = self.save_arrivals_locked("file", new_entries)
                 files = [public_file(e, self.is_local()) for e in new_entries]
             self.json(200, {"ok": True, "files": files})
+            notify_arrival("file", arrivals)
 
     return Handler
 
@@ -1033,20 +1081,25 @@ def find_cloudflared() -> str:
     if candidates:
         return str(candidates[0])
     raise StartupError(
-        "cloudflared not found. Install it (for example: nix shell nixpkgs#cloudflared, "
-        "brew install cloudflared), or use --quick/--local with cloudflared on PATH."
+        "cloudflared not found. Install it (for example on NixOS add pkgs.cloudflared to "
+        "environment.systemPackages or home.packages, or run nix shell nixpkgs#cloudflared; "
+        "otherwise brew install cloudflared). Quick Tunnels need it "
+        "on PATH or via AGENT_LINK_CLOUDFLARED; --local does not."
     )
 
 
-def start_tunnel(port: int, name: str | None = None, hostname: str | None = None) -> tuple[subprocess.Popen, str]:
-    cf = find_cloudflared()
-    origin = f"http://127.0.0.1:{port}"
-    if name:
-        cmd = [cf, "tunnel", "--no-autoupdate", "run", "--url", origin, name]
-        log(f"starting named tunnel '{name}' -> https://{hostname} ...")
-    else:
-        cmd = [cf, "tunnel", "--no-autoupdate", "--url", origin]
-        log("starting Cloudflare quick tunnel ...")
+def start_tunnel(port: int) -> tuple[subprocess.Popen, str]:
+    # Isolate Quick Tunnels from any existing cloudflared ingress rules.
+    with tempfile.NamedTemporaryFile(suffix=".yml") as config:
+        config.write(b"{}\n")
+        config.flush()
+        cmd = [find_cloudflared(), "tunnel", "--config", config.name,
+               "--no-autoupdate", "--url", f"http://127.0.0.1:{port}"]
+        return launch_tunnel(cmd)
+
+
+def launch_tunnel(cmd: list[str]) -> tuple[subprocess.Popen, str]:
+    log("starting Cloudflare Quick Tunnel ...")
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.DEVNULL,
@@ -1055,7 +1108,7 @@ def start_tunnel(port: int, name: str | None = None, hostname: str | None = None
         start_new_session=True,
     )
     url_re = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
-    found: list[str] = [f"https://{hostname}"] if name else []
+    found: list[str] = []
     ready = threading.Event()
     tail: list[str] = []
 
@@ -1066,7 +1119,6 @@ def start_tunnel(port: int, name: str | None = None, hostname: str | None = None
             del tail[:-20]
             if not found and (m := url_re.search(line)):
                 found.append(m.group(0))
-            if found and "Registered tunnel connection" in line:
                 ready.set()
         ready.set()
 
@@ -1075,17 +1127,23 @@ def start_tunnel(port: int, name: str | None = None, hostname: str | None = None
     if not found or proc.poll() is not None:
         stop_proc(proc)
         raise StartupError("failed to start tunnel:\n" + "\n".join(tail))
-    # Fresh trycloudflare hostnames (and brand-new DNS routes) can take a few
-    # seconds to resolve; wait briefly so the first guest request does not fail.
-    host = urlparse(found[0]).hostname
-    resolve_deadline = time.time() + 8
-    while host and time.time() < resolve_deadline:
-        try:
-            socket.getaddrinfo(host, 443)
-            break
-        except OSError:
-            time.sleep(0.5)
     return proc, found[0]
+
+
+def wait_for_public_link(link: str) -> None:
+    # DNS and edge routing (HTTP 530) can lag behind tunnel registration.
+    deadline = time.monotonic() + 45
+    while True:
+        try:
+            status, info = http_json(f"{link}?format=json", headers={"X-Agent-Link-Role": "host"}, timeout=5)
+            if status < 500 or time.monotonic() >= deadline:
+                break
+        except (OSError, HTTPException) as exc:
+            if time.monotonic() >= deadline:
+                raise StartupError(f"opening public link: {exc}") from exc
+        time.sleep(0.5)
+    if status != 200 or info.get("service") != "agent-link" or info.get("link") != link:
+        raise StartupError(f"opening link (HTTP {status}): {info.get('error') or 'unexpected response'}")
 
 
 def stop_proc(proc: subprocess.Popen | None) -> None:
@@ -1098,35 +1156,6 @@ def stop_proc(proc: subprocess.Popen | None) -> None:
                 proc.kill()
             except Exception:
                 pass
-
-
-def resolve_tunnel(args) -> tuple[str | None, str | None, str | None]:
-    """Return (tunnel, hostname, error) for non-local, non-quick modes."""
-    if args.local or args.quick:
-        return None, None, None
-    cfg = load_config_file()
-    tunnel = args.tunnel or os.environ.get("AGENT_LINK_TUNNEL") or cfg.get("AGENT_LINK_TUNNEL")
-    hostname = args.hostname or os.environ.get("AGENT_LINK_HOSTNAME") or cfg.get("AGENT_LINK_HOSTNAME")
-    if not tunnel and not hostname:
-        return None, None, "needs_setup"
-    if not tunnel or not hostname:
-        return tunnel, hostname, "--tunnel and --hostname must be configured together"
-    return tunnel, hostname, None
-
-
-def setup_error_payload() -> dict:
-    script = shlex.quote(str(Path(__file__).resolve()))
-    return {
-        "ok": False,
-        "needs_setup": True,
-        "error": (
-            "No Cloudflare tunnel is configured yet. Read references/setup.md, ask the user "
-            "which Cloudflare-managed hostname to use, then run: "
-            f"{script} setup <hostname>"
-        ),
-        "guide": "references/setup.md",
-        "setup_cmd": f"{script} setup <hostname>",
-    }
 
 
 def cmd_serve(args) -> int:
@@ -1160,19 +1189,13 @@ def cmd_serve(args) -> int:
             print(json.dumps({"ok": False, "status": "expired", "error": reason}, ensure_ascii=False))
             return 1
         out_dir = Path(existing.get("out_dir") or (default_out_root() / token[:8]))
-        staging = Path(
-            existing.get("staging")
-            or (out_dir / ".incoming" if args.out else default_out_root() / ".incoming")
-        )
-    elif args.out:
-        out_dir = args.out.expanduser()
-        staging = out_dir / ".incoming"
     else:
-        out_dir = default_out_root() / token[:8]
-        staging = default_out_root() / ".incoming"
+        out_dir = args.out.expanduser().resolve() if args.out else default_out_root() / token[:8]
+    # Never import another session's unfinished uploads when a new tunnel starts.
+    staging = out_dir / ".incoming" / token
     max_bytes = int(args.max_gb * 1024**3) if args.max_gb > 0 else None
     prune_staging(staging)
-    mode = "local" if args.local else ("quick" if args.quick else "named")
+    mode = "local" if args.local else "quick"
     state = Session(
         token,
         out_dir,
@@ -1191,28 +1214,9 @@ def cmd_serve(args) -> int:
     staging.mkdir(parents=True, exist_ok=True)
     state.set_status("starting")
 
-    tunnel = hostname = None
-    if not args.local and not args.quick:
-        tunnel, hostname, err = resolve_tunnel(args)
-        if err:
-            if err == "needs_setup":
-                payload = setup_error_payload()
-                state.set_status("error", payload["error"])
-                if args.detach or args.json:
-                    print(json.dumps(payload, ensure_ascii=False))
-                else:
-                    print(payload["error"], file=sys.stderr)
-                return 1
-            state.set_status("error", err)
-            print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
-            return 1
-
-    state.tunnel_name = tunnel
-    script_bytes = Path(__file__).read_bytes()
-    httpd = Server(("127.0.0.1", args.port), make_handler(state, script_bytes))
+    httpd = Server(("127.0.0.1", args.port), make_handler(state))
     port = httpd.server_address[1]
     state.port = port
-    state.mode = mode
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     proc = None
@@ -1227,11 +1231,14 @@ def cmd_serve(args) -> int:
         if args.local:
             base = f"http://127.0.0.1:{port}"
         else:
-            proc, base = start_tunnel(port, tunnel, hostname)
+            proc, base = start_tunnel(port)
         link = f"{base}/{token}"
         local_url = f"http://127.0.0.1:{port}/{token}"
         with state.lock:
             state.link = link
+        if not args.local:
+            wait_for_public_link(link)
+        with state.lock:
             state.local_url = local_url
             state.message = default_message(link, state.note)
             state.status = "active" if state.peer_seen else "waiting"
@@ -1315,6 +1322,7 @@ def session_payload(snapshot: dict, token: str) -> dict:
     payload["ok"] = True
     payload["status_cmd"] = f"{script} status --token {token}"
     payload["wait_cmd"] = f"{script} wait --token {token}"
+    payload["incoming_cmd"] = f"{script} wait {token} --incoming --after 0"
     payload["recv_cmd"] = f"{script} recv {token}"
     payload["send_cmd"] = f"{script} send {token} --sender host '<text>'"
     payload["stop_cmd"] = f"{script} stop {token}"
@@ -1380,17 +1388,26 @@ def print_start_error(log_file: Path, error: str) -> None:
     )
 
 
+def pi_host_ready() -> bool:
+    """Check the live host session, not whether a skill directory happens to exist."""
+    session = os.environ.get("PI_SESSION_ID")
+    if not session or os.environ.get("PI_CODING_AGENT") != "true":
+        return True
+    if os.environ.get("PI_WAKE_ACTIVE_SESSION") != session:
+        error = "Pi hosting requires pi-wake. Install the pi-wake package if needed, then run /reload in Pi."
+    elif receipt_session() != session:
+        error = "Receipt destination differs from this Pi session. Check AGENT_LINK_SESSION_ID and PI_WAKE_SESSION_ID."
+    else:
+        return True
+    print(json.dumps({"ok": False, "needs_pi_wake": True, "error": error}))
+    return False
+
+
 def cmd_receive(args) -> int:
     if args.serve_child:
         return cmd_serve(args)
-    if not args.local and not args.quick:
-        _, _, err = resolve_tunnel(args)
-        if err:
-            if err == "needs_setup":
-                print(json.dumps(setup_error_payload(), ensure_ascii=False))
-            else:
-                print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
-            return 1
+    if not pi_host_ready():
+        return 1
     token = make_token()
     if not args.detach:
         args.token = token
@@ -1425,12 +1442,6 @@ def cmd_receive(args) -> int:
         cmd += ["--port", str(args.port)]
     if args.local:
         cmd += ["--local"]
-    if args.quick:
-        cmd += ["--quick"]
-    else:
-        tunnel, hostname, _ = resolve_tunnel(args)
-        if tunnel and hostname:
-            cmd += ["--tunnel", tunnel, "--hostname", hostname]
     if args.note:
         cmd += ["--note", args.note]
 
@@ -1552,6 +1563,12 @@ def cmd_wait(args) -> int:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
             return 1
         status = data.get("status")
+        if args.incoming and data.get("incoming_seq", 0) > args.after:
+            result = {"ok": True, "status": status, "next": data["incoming_seq"]}
+            for key in ("messages", "files"):
+                result[key] = [e for e in data[key] if e.get("incoming_seq", 0) > args.after]
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
         if status not in ("starting", "waiting", "active"):
             print(json.dumps(data, ensure_ascii=False))
             return 0 if status in ("closed", "done") else 1
@@ -1642,21 +1659,7 @@ def cmd_resume(args) -> int:
     if data.get("process_alive"):
         print(json.dumps({"ok": False, "error": "session is already running", "token": token}, ensure_ascii=False))
         return 1
-
-    mode = data.get("mode", "named")
-    if mode == "quick":
-        print(
-            json.dumps(
-                {
-                    "ok": False,
-                    "error": (
-                        "quick tunnel links get a new URL when restarted, so they cannot be resumed. "
-                        "Configure a stable hostname with setup and open a new session."
-                    ),
-                },
-                ensure_ascii=False,
-            )
-        )
+    if not pi_host_ready():
         return 1
 
     script_path = str(Path(__file__).resolve())
@@ -1681,19 +1684,12 @@ def cmd_resume(args) -> int:
         "--parallel",
         str(data.get("parallel") or 4),
     ]
-    if mode == "local":
+    if data.get("mode") == "local":
         port = data.get("port")
         if not port:
             print(json.dumps({"ok": False, "error": "local session has no saved port"}, ensure_ascii=False))
             return 1
         cmd += ["--local", "--port", str(port)]
-    else:
-        tunnel = args.tunnel or data.get("tunnel_name")
-        hostname = args.hostname or urlparse(data.get("link") or "").hostname
-        if not tunnel or not hostname:
-            print(json.dumps(setup_error_payload(), ensure_ascii=False))
-            return 1
-        cmd += ["--tunnel", tunnel, "--hostname", hostname]
 
     log_file = state_dir() / f"{token}.log"
     try:
@@ -1715,21 +1711,38 @@ def cmd_resume(args) -> int:
             stop_proc(proc)
         print_start_error(log_file, error or "failed to resume session")
         return 1
-    print(json.dumps(session_payload(ready, token), ensure_ascii=False))
+    payload = session_payload(ready, token)
+    payload["link_changed"] = ready["link"] != data.get("link")
+    print(json.dumps(payload, ensure_ascii=False))
     return 0
+
+
+def client_request(url: str, headers: dict | None = None, **kwargs) -> urllib.request.Request:
+    # Cloudflare can reject urllib's default Python-urllib user agent (HTTP 403 / 1010).
+    return urllib.request.Request(url, headers={"User-Agent": "agent-link/1.0", **(headers or {})}, **kwargs)
+
+
+def open_http(req: urllib.request.Request, timeout: float):
+    # Fresh Quick Tunnel names can intermittently fail on different resolvers.
+    # Retry only resolution errors: a POST cannot have reached the server yet.
+    deadline = time.monotonic() + min(timeout, 15)
+    while True:
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.URLError as exc:
+            if not isinstance(exc.reason, socket.gaierror) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
 
 
 def http_json(url: str, payload: dict | None = None, method: str | None = None, raw: bytes | None = None,
               headers: dict | None = None, timeout: float = 60.0) -> tuple[int, dict]:
     data = raw if raw is not None else (json.dumps(payload).encode() if payload is not None else None)
-    req = urllib.request.Request(url, data=data, method=method or ("POST" if data is not None else "GET"))
+    req = client_request(url, headers, data=data, method=method)
     if payload is not None:
         req.add_header("Content-Type", "application/json")
-    if headers:
-        for k, v in headers.items():
-            req.add_header(k, v)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_http(req, timeout) as resp:
             status = resp.status
             body = resp.read()
     except urllib.error.HTTPError as exc:
@@ -1946,17 +1959,20 @@ def cmd_recv(args) -> int:
         url = resolve_channel_url(args.target)
         deadline = time.time() + args.wait if args.wait > 0 else time.time()
         while True:
-            qs = urllib.parse.urlencode({"after": args.after})
+            remaining = max(0, deadline - time.time())
+            qs = urllib.parse.urlencode({"after": args.after, "after_files": args.after_files, "wait": min(25, remaining)})
             status, data = http_json(
                 f"{url}/messages?{qs}", headers=host_headers(args.target), timeout=30.0
             )
             if status != 200:
                 raise UploadError(data.get("error") or f"HTTP {status}")
-            if data.get("messages") or args.wait <= 0 or time.time() >= deadline:
+            data["next_files"] = len(data.get("files", []))
+            arrived = data.get("messages") or data["next_files"] > args.after_files
+            if arrived or args.wait <= 0 or time.time() >= deadline:
                 break
-            remaining = max(0.0, deadline - time.time())
-            time.sleep(min(args.interval, remaining))
-        if args.wait > 0 and not data.get("messages"):
+            if not data.get("timeout"):  # Older servers may not support long polling.
+                time.sleep(min(args.interval, max(0.0, deadline - time.time())))
+        if args.wait > 0 and not arrived:
             data["timeout"] = True
     except Exception as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
@@ -1968,19 +1984,18 @@ def cmd_recv(args) -> int:
 def http_download(
     url: str, tmp: Path, timeout: float = 300.0, headers: dict | None = None
 ) -> None:
-    req = urllib.request.Request(url)
-    for key, value in (headers or {}).items():
-        req.add_header(key, value)
+    req = client_request(url, headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp, "wb") as out:
+        with open_http(req, timeout) as resp, open(tmp, "wb") as out:
             shutil.copyfileobj(resp, out, COPY_BUF)
     except urllib.error.HTTPError as exc:
         body = exc.read()
         try:
-            detail = json.loads(body).get("error")
+            parsed = json.loads(body)
+            detail = parsed.get("error") if isinstance(parsed, dict) else None
         except ValueError:
             detail = body.decode(errors="replace")[:300]
-        raise UploadError(detail or f"HTTP {exc.code}") from exc
+        raise UploadError(f"HTTP {exc.code}: {detail or exc.reason}") from exc
 
 
 def cmd_download(args) -> int:
@@ -2087,106 +2102,12 @@ def cmd_close(args) -> int:
     return 0
 
 
-def cmd_setup(args) -> int:
-    cfg_path = config_path()
-    if not args.hostname:
-        existing = load_config_file(cfg_path)
-        configured = bool(existing.get("AGENT_LINK_HOSTNAME") and existing.get("AGENT_LINK_TUNNEL"))
-        print(
-            json.dumps(
-                {
-                    "ok": configured,
-                    "configured": configured,
-                    "config": str(cfg_path),
-                    "hostname": existing.get("AGENT_LINK_HOSTNAME"),
-                    "tunnel": existing.get("AGENT_LINK_TUNNEL"),
-                    "needs_hostname": not configured,
-                    "hint": "Ask the user which Cloudflare-managed hostname to use, then run: agent-link setup <hostname>",
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
-        return 0 if configured else 1
-
-    hostname = args.hostname.strip().lower().rstrip(".")
-    if not HOSTNAME_RE.fullmatch(hostname):
-        print(json.dumps({"ok": False, "error": f"invalid hostname: {args.hostname}"}, ensure_ascii=False))
-        return 1
-    tunnel = args.tunnel or "agent-link"
-    if not TUNNEL_RE.fullmatch(tunnel):
-        print(json.dumps({"ok": False, "error": f"invalid tunnel name: {tunnel}"}, ensure_ascii=False))
-        return 1
-
-    try:
-        cf = find_cloudflared()
-    except StartupError as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-        return 1
-
-    cert = Path.home() / ".cloudflared" / "cert.pem"
-    steps = []
-    if not cert.exists():
-        print("Cloudflare login required; complete the browser login that opens now...", file=sys.stderr, flush=True)
-        login = subprocess.run([cf, "tunnel", "login"], stdout=sys.stderr, stderr=sys.stderr)
-        if login.returncode != 0:
-            print(json.dumps({"ok": False, "error": "cloudflared tunnel login failed"}, ensure_ascii=False))
-            return 1
-        steps.append("logged in")
-
-    info = subprocess.run([cf, "tunnel", "info", tunnel], capture_output=True, text=True)
-    if info.returncode != 0:
-        created = subprocess.run([cf, "tunnel", "create", tunnel], capture_output=True, text=True)
-        if created.returncode != 0:
-            output = (created.stdout + created.stderr)[-1200:]
-            print(json.dumps({"ok": False, "error": "failed to create tunnel", "output": output}, ensure_ascii=False))
-            return 1
-        steps.append(f"created tunnel {tunnel}")
-    else:
-        steps.append(f"reusing tunnel {tunnel}")
-
-    route = subprocess.run(
-        [cf, "tunnel", "route", "dns", "--overwrite-dns", tunnel, hostname],
-        capture_output=True,
-        text=True,
-    )
-    if route.returncode != 0:
-        output = (route.stdout + route.stderr)[-1200:]
-        print(json.dumps({"ok": False, "error": "failed to route DNS", "output": output}, ensure_ascii=False))
-        return 1
-    steps.append(f"routed {hostname} -> tunnel {tunnel}")
-
-    try:
-        cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        cfg_path.write_text(f"AGENT_LINK_TUNNEL={tunnel}\nAGENT_LINK_HOSTNAME={hostname}\n", encoding="utf-8")
-    except OSError as exc:
-        print(json.dumps({"ok": False, "error": f"failed to write config: {exc}"}, ensure_ascii=False))
-        return 1
-
-    print(
-        json.dumps(
-            {
-                "ok": True,
-                "configured": True,
-                "tunnel": tunnel,
-                "hostname": hostname,
-                "config": str(cfg_path),
-                "link_base": f"https://{hostname}",
-                "steps": steps,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-    )
-    return 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Temporary AI-to-AI channel (messages + files) over HTTP/Cloudflare Tunnel.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     receive = sub.add_parser("receive", aliases=["open"], help="open a channel and wait for the peer")
-    receive.add_argument("-o", "--out", type=Path, help="directory for received files (default: /tmp/agent-link/<token>)")
+    receive.add_argument("-o", "--out", type=Path, help="directory for received files (default: /tmp/agent-link/<token prefix>)")
     receive.add_argument("-e", "--expire", type=float, default=168, help="absolute hours until the link expires, 0 = never (default: 168 = 7 days)")
     receive.add_argument("-i", "--idle", type=float, default=72, help="idle hours after the last activity before expiry, 0 = never (default: 72)")
     receive.add_argument("-m", "--max-gb", type=float, default=50, help="max total upload size in GB, 0 = unlimited (default: 50)")
@@ -2194,10 +2115,8 @@ def build_parser() -> argparse.ArgumentParser:
     receive.add_argument("-p", "--port", type=int, default=0, help="local port (default: random)")
     receive.add_argument("--note", default="", help="task/context shown to the peer AI in the link instructions")
     receive.add_argument("--local", action="store_true", help="serve on localhost only (for testing)")
-    receive.add_argument("--quick", action="store_true", help="force a random trycloudflare.com quick tunnel")
-    receive.add_argument("--tunnel", default=None, help="named Cloudflare tunnel (env/config: AGENT_LINK_TUNNEL)")
-    receive.add_argument("--hostname", default=None, help="public hostname for the named tunnel (env/config: AGENT_LINK_HOSTNAME)")
-    receive.add_argument("--detach", action="store_true", help="start in the background and print JSON with the link")
+    receive.add_argument("--quick", action="store_true", help=argparse.SUPPRESS)  # compatibility
+    receive.add_argument("--detach", action="store_true", help="start a Quick Tunnel in the background and print the verified invitation")
     receive.add_argument("--json", action="store_true", help="print the ready payload as JSON in foreground mode")
     receive.add_argument("--serve-child", action="store_true", help=argparse.SUPPRESS)
     receive.add_argument("--resume", action="store_true", help=argparse.SUPPRESS)
@@ -2205,20 +2124,20 @@ def build_parser() -> argparse.ArgumentParser:
     receive.add_argument("--state-file", default=None, help=argparse.SUPPRESS)
 
     status = sub.add_parser("status", help="show a session's state, messages and files as JSON")
-    status.add_argument("session", nargs="?", help="token or full link (default: latest session)")
+    status.add_argument("session", nargs="?", default=argparse.SUPPRESS, help="token or full link (default: latest session)")
     status.add_argument("--token", dest="session", help="session token (alias for the positional session)")
 
-    stop = sub.add_parser("stop", help="stop the server without closing the link (resume later)")
+    stop = sub.add_parser("stop", help="pause a session (public URL changes on resume)")
     stop.add_argument("session", nargs="?", help="token or full link (default: latest session)")
 
-    resume = sub.add_parser("resume", help="reopen a stopped session with the same link")
+    resume = sub.add_parser("resume", help="restore a session; forward the new public link")
     resume.add_argument("session", help="session token or link")
-    resume.add_argument("--tunnel", default=None, help="override named tunnel on resume")
-    resume.add_argument("--hostname", default=None, help="override hostname on resume")
 
-    wait = sub.add_parser("wait", help="wait until the channel closes/expires")
-    wait.add_argument("session", nargs="?", help="token or full link (default: latest session)")
+    wait = sub.add_parser("wait", help="wait for close/expiry, or --incoming for new messages/files")
+    wait.add_argument("session", nargs="?", default=argparse.SUPPRESS, help="token or full link (default: latest session)")
     wait.add_argument("--token", dest="session", help="session token (alias for the positional session)")
+    wait.add_argument("--incoming", action="store_true", help="return on peer messages or completed files, even after close")
+    wait.add_argument("--after", type=int, default=0, help="last incoming event cursor")
     wait.add_argument("--timeout", type=float, default=300, help="seconds to wait (default: 300)")
     wait.add_argument("--interval", type=float, default=1.0, help="poll interval in seconds")
 
@@ -2230,7 +2149,8 @@ def build_parser() -> argparse.ArgumentParser:
     recv = sub.add_parser("recv", help="read messages and the file list from the channel")
     recv.add_argument("target", help="full link or local session token")
     recv.add_argument("--after", type=int, default=0, help="return messages with seq greater than N")
-    recv.add_argument("--wait", type=float, default=0, help="poll up to SECONDS for new messages")
+    recv.add_argument("--after-files", type=int, default=0, help="number of files already seen (next_files)")
+    recv.add_argument("--wait", type=float, default=0, help="poll up to SECONDS for new messages or files")
     recv.add_argument("--interval", type=float, default=1.0)
 
     upload = sub.add_parser("upload", help="upload files to the channel")
@@ -2246,10 +2166,6 @@ def build_parser() -> argparse.ArgumentParser:
     close = sub.add_parser("close", help="close the channel")
     close.add_argument("target", help="full link or local session token")
     close.add_argument("--sender", default="agent")
-
-    setup = sub.add_parser("setup", help="configure a named Cloudflare tunnel and hostname once")
-    setup.add_argument("hostname", nargs="?", help="public hostname, e.g. send.example.com")
-    setup.add_argument("--tunnel", default="agent-link", help="tunnel name (default: agent-link)")
 
     return parser
 
@@ -2280,8 +2196,6 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_download(args)
     if args.command == "close":
         return cmd_close(args)
-    if args.command == "setup":
-        return cmd_setup(args)
     parser.error("unknown command")
     return 2
 

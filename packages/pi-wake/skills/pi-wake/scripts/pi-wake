@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Write session-local schedules and metadata for an asynchronous wake consumer."""
+
+import argparse
+import json
+import math
+import os
+import re
+import secrets
+import tempfile
+import time
+from pathlib import Path
+
+NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+JOB_ID = re.compile(r"[0-9a-f]{16}")
+MAX_DATE = 8_640_000_000_000_000  # JavaScript Date range
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
+
+
+def identifier(value):
+    if not NAME.fullmatch(value):
+        raise argparse.ArgumentTypeError("expected 1–64 letters, digits, underscores or hyphens")
+    return value
+
+
+def arguments():
+    parser = Parser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("after", "every"):
+        schedule = commands.add_parser(name, help="schedule one reminder" if name == "after" else "repeat a reminder")
+        schedule.add_argument("seconds", type=float)
+        schedule.add_argument("--label", type=identifier, default="timer", help="short, non-sensitive identifier")
+    commands.add_parser("list", help="list this session's timers")
+    commands.add_parser("cancel", help="cancel a timer").add_argument("id")
+    emit = commands.add_parser("emit", help="publish an event for this session")
+    emit.add_argument("--source", type=identifier, default="local")
+    emit.add_argument("--kind", type=identifier, default="event")
+    emit.add_argument("--count", type=int, default=1)
+    return parser.parse_args()
+
+
+def publish(path, data):
+    # Producers may run concurrently; consumers should only see complete JSON.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+        try:
+            json.dump(data, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def list_jobs(directory):
+    for path in directory.glob("*.json"):
+        if not JOB_ID.fullmatch(path.stem) or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            job = json.loads(path.read_text(encoding="utf-8"))
+            due, interval = job["due"], job["interval"]
+            if (job["id"] != path.stem or not NAME.fullmatch(job["label"])
+                    or type(due) is not int or not 0 < due <= MAX_DATE
+                    or type(interval) is not int or (interval != 0 and interval < 1000)):
+                continue
+            # The consumer acknowledges recurring jobs by updating only the mtime.
+            if interval:
+                last = round(path.stat().st_mtime * 1000)
+                if last >= due:
+                    due += ((last - due) // interval + 1) * interval
+            yield dict(id=path.stem, label=job["label"], due=due, interval=interval)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # Cancelled concurrently or malformed.
+
+
+def main():
+    args = arguments()
+    session = os.environ.get("PI_WAKE_SESSION_ID", os.environ.get("PI_SESSION_ID", ""))
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session):
+        raise ValueError("missing, disabled or invalid PI_WAKE_SESSION_ID / PI_SESSION_ID")
+    root = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pi-wake"
+    jobs = root / "jobs" / session
+
+    if args.command == "list":
+        return {"jobs": sorted(list_jobs(jobs), key=lambda j: (j["due"], j["id"]))}
+    if args.command == "cancel":
+        if not JOB_ID.fullmatch(args.id):
+            raise ValueError("invalid job id")
+        path = jobs / f"{args.id}.json"
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("job not found")
+        path.unlink()
+        return {"id": args.id}
+
+    key = secrets.token_hex(8)
+    if args.command == "emit":
+        if not 0 < args.count < 2**53:
+            raise ValueError("count must be a positive safe integer")
+        event = dict(source=args.source, kind=args.kind, count=args.count, time=int(time.time()))
+        publish(root / "inbox" / session / f"{key}.json", event)
+        return {"id": key, "event": event}
+
+    current = os.environ.get("PI_SESSION_ID")
+    if os.environ.get("PI_CODING_AGENT") == "true" and current:
+        if os.environ.get("PI_WAKE_ACTIVE_SESSION") != current or session != current:
+            raise ValueError("No pi-wake listener for this Pi session. Check PI_WAKE_SESSION_ID, "
+                             "install the pi-wake package if needed, then run /reload.")
+
+    recurring = args.command == "every"
+    if not math.isfinite(args.seconds) or not 0 < args.seconds <= MAX_DATE / 1000:
+        raise ValueError("invalid delay")
+    if recurring and args.seconds < 1:
+        raise ValueError("interval must be at least one second")
+    delay = math.ceil(args.seconds * 1000)
+    due = time.time_ns() // 1_000_000 + delay
+    if due > MAX_DATE:
+        raise ValueError("date out of range")
+    job = dict(id=key, label=args.label, due=due, interval=delay if recurring else 0)
+    publish(jobs / f"{key}.json", job)
+    return {"job": job}
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        print(json.dumps({"ok": True, **main()}))
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+        raise SystemExit(1)

@@ -1,0 +1,22 @@
+{
+  "name": "@fyang93/pi-wake",
+  "version": "0.1.0",
+  "description": "Deliver timers and background events to the originating Pi session.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fyang93/prompts-and-skills.git",
+    "directory": "packages/pi-wake"
+  },
+  "keywords": ["pi-package"],
+  "files": ["extensions", "skills"],
+  "publishConfig": {
+    "access": "public"
+  },
+  "pi": {
+    "extensions": ["./extensions/index.ts"],
+    "skills": ["./skills"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}
