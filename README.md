@@ -31,6 +31,7 @@ agent-kit/
 │       └── sharpen.md              # Clarify tasks without expanding scope
 └── packages/                       # Pi extensions
     ├── pi-flex-footer/             # Fit model and usage stats to terminal width (Pi TUI)
+    ├── pi-lark-bot/                # Standalone Feishu / Lark bot for Herdr (opt-in, Node.js 22+)
     └── pi-wake/                    # Send reminders and background events to Pi sessions (Python 3)
 ```
 
@@ -41,4 +42,4 @@ pi install git:github.com/fyang93/agent-kit
 pi config
 ```
 
-Both extensions and the pi-wake skill are enabled by default. Toggle them in `pi config`, then run `/reload`.
+The footer, pi-wake extension and pi-wake skill are enabled by default. Install [pi-lark-bot](packages/pi-lark-bot/) separately in a trusted project. Toggle them in `pi config`, then run `/reload`.

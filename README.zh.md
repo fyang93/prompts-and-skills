@@ -31,6 +31,7 @@ agent-kit/
 │       └── sharpen.md              # 细化任务，不扩大范围
 └── packages/                       # Pi 扩展包
     ├── pi-flex-footer/             # 底栏随终端宽度显示模型和用量（Pi TUI）
+    ├── pi-lark-bot/                # 飞书 / Lark 机器人（独立安装，herdr + Node.js 22+）
     └── pi-wake/                    # 向 Pi 会话发送提醒和后台事件（Python 3）
 ```
 
@@ -41,4 +42,4 @@ pi install git:github.com/fyang93/agent-kit
 pi config
 ```
 
-默认启用两个扩展和 pi-wake 技能。用 `pi config` 按需开关，运行 `/reload` 生效。
+默认启用底栏、pi-wake 扩展和 pi-wake 技能。[pi-lark-bot](packages/pi-lark-bot/) 需在信任的项目里单独安装。用 `pi config` 按需开关，运行 `/reload` 生效。
