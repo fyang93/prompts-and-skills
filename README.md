@@ -34,4 +34,11 @@ agent-kit/
     └── pi-wake/                    # Send reminders and background events to Pi sessions (Python 3)
 ```
 
-Install Pi packages separately from the repo root, e.g. `pi install "$PWD/packages/pi-wake"`.
+## Install Pi extensions
+
+```sh
+pi install git:github.com/fyang93/agent-kit
+pi config
+```
+
+Both extensions and the pi-wake skill are enabled by default. Toggle them in `pi config`, then run `/reload`.

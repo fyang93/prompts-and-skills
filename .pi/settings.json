@@ -1,5 +1,13 @@
 {
-  "packages": ["../packages/pi-wake", "../packages/pi-flex-footer"],
+  "packages": [
+    "..",
+    {
+      "source": "git:github.com/fyang93/agent-kit",
+      "autoload": false,
+      "extensions": ["!packages/**"],
+      "skills": ["!packages/**"]
+    }
+  ],
   "skills": ["../skills"],
   "prompts": ["../prompts"]
 }

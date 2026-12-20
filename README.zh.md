@@ -34,4 +34,11 @@ agent-kit/
     └── pi-wake/                    # 向 Pi 会话发送提醒和后台事件（Python 3）
 ```
 
-Pi 扩展包需在仓库根目录单独安装，例如： `pi install "$PWD/packages/pi-wake"`。
+## 安装 Pi 扩展
+
+```sh
+pi install git:github.com/fyang93/agent-kit
+pi config
+```
+
+默认启用两个扩展和 pi-wake 技能。用 `pi config` 按需开关，运行 `/reload` 生效。
