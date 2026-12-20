@@ -4,7 +4,7 @@
   "description": "Deliver timers and background events to the originating Pi session.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/fyang93/prompts-and-skills.git",
+    "url": "git+https://github.com/fyang93/agent-kit.git",
     "directory": "packages/pi-wake"
   },
   "keywords": ["pi-package"],

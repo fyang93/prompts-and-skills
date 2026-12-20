@@ -7,7 +7,7 @@ Deliver timers and background events to the Pi session that requested them. The 
 From the target project, point Pi at a trusted checkout:
 
 ```sh
-pkg=/absolute/path/to/prompts-and-skills/packages/pi-wake
+pkg=/absolute/path/to/agent-kit/packages/pi-wake
 pi install --local "$pkg"
 ```
 

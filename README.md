@@ -1,4 +1,4 @@
-# prompts-and-skills
+# agent-kit
 
 Standalone [Agent Skills](https://agentskills.io/specification), Pi prompt templates, and independently installable Pi packages. Choose the resource you need; there is no all-in-one package.
 
@@ -7,12 +7,12 @@ Standalone [Agent Skills](https://agentskills.io/specification), Pi prompt templ
 Use the [skills CLI](https://github.com/vercel-labs/skills) to list or install standalone skills. Replace `bunx` with `npx` if you prefer Node.js.
 
 ```sh
-bunx skills add fyang93/prompts-and-skills --list
-bunx skills add fyang93/prompts-and-skills --skill transcribe
-bunx skills add fyang93/prompts-and-skills --skill bitter-lesson -g
+bunx skills add fyang93/agent-kit --list
+bunx skills add fyang93/agent-kit --skill transcribe
+bunx skills add fyang93/agent-kit --skill bitter-lesson -g
 ```
 
-The default scope is the current project; `-g` installs for the current user. Use `--skill '*'` for all standalone skills. From a local checkout, replace `fyang93/prompts-and-skills` with its path. This does **not** install Pi extensions.
+The default scope is the current project; `-g` installs for the current user. Use `--skill '*'` for all standalone skills. From a local checkout, replace `fyang93/agent-kit` with its path. This does **not** install Pi extensions.
 
 - [`agent-link`](skills/agent-link/SKILL.md) — open a reusable temporary link between AIs on different machines to send messages and files, using a Cloudflare Quick Tunnel (no account or domain). Type `link start` to ask the AI for one forwardable invitation. This is a standard skill, not a Pi extension. For hosting in Pi, [install pi-wake too](#install-agent-link-in-pi).
 - [`bitter-lesson`](skills/bitter-lesson/SKILL.md) — record project goals, challenge assumptions and verify outcomes. See the [evaluation](tests/bitter-lesson/principles.md).
@@ -49,7 +49,7 @@ From a trusted checkout, install just pi-wake for the current user:
 pi install "$PWD/packages/pi-wake"
 ```
 
-For a single project, run `pi install --local /absolute/path/to/prompts-and-skills/packages/pi-wake` from that project. Keep the checkout available: Pi loads local packages in place. Restart Pi or run `/reload` after installation. See the [package README](packages/pi-wake/README.md) for usage and the planned npm install command.
+For a single project, run `pi install --local /absolute/path/to/agent-kit/packages/pi-wake` from that project. Keep the checkout available: Pi loads local packages in place. Restart Pi or run `/reload` after installation. See the [package README](packages/pi-wake/README.md) for usage and the planned npm install command.
 
 ## Prompts
 
@@ -71,7 +71,7 @@ Add a template by creating `prompts/<name>.md` (or under a subdirectory such as 
 Install the standalone **agent-link skill** and the **pi-wake package** at the same scope. From the target project, set `repo` to a trusted checkout and choose one scope:
 
 ```sh
-repo=/absolute/path/to/prompts-and-skills
+repo=/absolute/path/to/agent-kit
 
 # Current project
 bunx skills add "$repo" --skill agent-link -a pi
