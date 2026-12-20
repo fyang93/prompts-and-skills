@@ -1,6 +1,7 @@
 import { CONFIG_DIR_NAME, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
 import { realpath } from "node:fs/promises";
+import { lstatSync, watch, type FSWatcher } from "node:fs";
 import { createConnection } from "node:net";
 import { acquireLock, inspectLock, isMissing, loadConfig, loadPushTarget, migrateConfig, prepareState, readPrivateJson, saveCredentials, setEnabledFor, updateConfig } from "./storage.ts";
 import type { BotConfigV2 } from "./types.ts";
@@ -81,6 +82,61 @@ export default function larkBot(pi: ExtensionAPI): void {
     peerStatus = status;
     ctx.ui.setStatus("lark-bot", status);
   }
+  // Watch directory entries (config writes are atomic renames). A peer can
+  // predate even .pi/; idle projects must not create state or start a poller.
+  let unwatch: (() => void) | undefined;
+  let pendingWake: (() => void) | undefined;
+  function flushWake(): void {
+    if (restoring || operation || shuttingDown) return;
+    const wake = pendingWake;
+    pendingWake = undefined;
+    wake?.();
+  }
+  function watchEnablement(ctx: ExtensionContext, cwd: string, stateDir: string): void {
+    unwatch?.();
+    let closed = false;
+    let timer: NodeJS.Timeout | undefined;
+    const watchers: FSWatcher[] = [];
+    const close = () => { for (const watcher of watchers.splice(0)) watcher.close(); };
+    const wake = () => {
+      if (!closed && !shuttingDown) void restore(ctx, cwd, stateDir).catch(() => {});
+    };
+    function changed() {
+      if (closed || timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (closed || shuttingDown) return;
+        bind();
+        pendingWake = wake;
+        flushWake();
+      }, 30);
+      timer.unref();
+    }
+    function bind() {
+      close();
+      let dir = cwd;
+      // Install the parent watch before checking for a child, so mkdir +
+      // immediate config writes cannot fall between discovery and subscription.
+      for (const name of [CONFIG_DIR_NAME, "lark-bot", "config.json"]) {
+        try {
+          if (!lstatSync(dir).isDirectory()) break;
+          const watcher = watch(dir, { persistent: false }, (_, entry) => {
+            if (!entry || String(entry) === name) changed();
+          });
+          watcher.on("error", () => watcher.close());
+          watchers.push(watcher);
+          dir = join(dir, name);
+        } catch { break; } // Missing directories are normal before linking.
+      }
+    }
+    unwatch = () => {
+      closed = true;
+      clearTimeout(timer);
+      if (pendingWake === wake) pendingWake = undefined;
+      close();
+    };
+    bind();
+  }
   let restoring = false;
   let restoringTask: Promise<void> | undefined;
   async function restore(ctx: ExtensionContext, cwd: string, stateDir: string): Promise<void> {
@@ -113,6 +169,7 @@ export default function larkBot(pi: ExtensionAPI): void {
     finally {
       if (restoringTask === task) restoringTask = undefined;
       restoring = false;
+      flushWake();
     }
   }
   let lastAutomaticError: string | undefined;
@@ -149,7 +206,7 @@ export default function larkBot(pi: ExtensionAPI): void {
   pi.on("session_before_switch", (event, ctx) => event.reason === "new" ? undefined : confirmReplacement(ctx));
   pi.on("session_before_fork", (_event, ctx) => confirmReplacement(ctx));
   pi.on("session_shutdown", async (event, ctx) => {
-    shuttingDown = true; setupAbort.abort(); clearInterval(statusTimer);
+    shuttingDown = true; setupAbort.abort(); clearInterval(statusTimer); unwatch?.();
     if (controller || peerStatus) ctx?.ui.setStatus("lark-bot", undefined);
     await restoringTask?.catch(() => {});
     await stop();
@@ -159,6 +216,8 @@ export default function larkBot(pi: ExtensionAPI): void {
     try {
       const cwd = await realpath(ctx.cwd);
       const stateDir = join(cwd, CONFIG_DIR_NAME, "lark-bot");
+      if (shuttingDown) return;
+      watchEnablement(ctx, cwd, stateDir);
       await restore(ctx, cwd, stateDir);
     } catch {
       ctx.ui.notify("无法恢复 Lark 机器人，请执行 /lark-bot on 重试。", "error");
@@ -378,6 +437,6 @@ export default function larkBot(pi: ExtensionAPI): void {
         if (automatic && (/已有正在运行或身份未确认|正在恢复控制端/.test(text) || text === lastAutomaticError)) return;
         if (automatic) lastAutomaticError = text;
         ctx.ui.notify(text, "error");
-      } finally { operation = false; }
+      } finally { operation = false; flushWake(); }
   }
 }

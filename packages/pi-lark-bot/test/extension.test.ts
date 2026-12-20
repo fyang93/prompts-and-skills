@@ -270,6 +270,32 @@ test("simultaneous automatic starts publish just one listener and push endpoint"
   }
 });
 
+test("already-open peers discover later enablement and take over without session_start", { timeout: 12000 }, async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "lark-late-enable-"));
+  const owner = harness(cwd), peer = harness(cwd), early = harness(cwd);
+  owner.ctx.ui.confirm = async () => true;
+  const starts = t.mock.method(LarkTransport.prototype, "start", async () => {});
+  t.mock.method(LarkTransport.prototype, "stop", async () => {});
+  const startup = (h: ReturnType<typeof harness>) => h.handlers.get("session_start")({}, h.ctx);
+  try {
+    await startup(early);
+    const dir = await prepareState(cwd, ".pi");
+    await writePrivateJson(join(dir, "config.json"), { ...linked, enabled: false });
+    await startup(owner); await startup(peer);
+    await owner.commands.get("lark-bot").handler("on", owner.ctx);
+    assert.equal(starts.mock.callCount(), 1);
+    await waitFor(() => [early, peer].every(h => h.statuses.at(-1) === "🐤 Feishu"));
+    await owner.handlers.get("session_shutdown")({}, owner.ctx);
+    await waitFor(() => starts.mock.callCount() === 2);
+    await waitForAsync(async () => (await inspectLock(dir)).state === "running");
+    await Promise.all([early, peer].map(h => h.handlers.get("session_shutdown")({}, h.ctx)));
+    assert.equal(starts.mock.callCount(), 2);
+  } finally {
+    await Promise.all([owner, early, peer].map(h => h.handlers.get("session_shutdown")({}, h.ctx)));
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
 test("running Pis take over listening when the owner exits", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "lark-takeover-"));
   const owner = harness(cwd), b = harness(cwd), c = harness(cwd);

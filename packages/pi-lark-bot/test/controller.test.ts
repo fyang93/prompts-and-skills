@@ -39,6 +39,88 @@ class FakeTransport implements BotTransport {
   async update(_id: string, text: string) { this.updates.push(text); }
 }
 
+test("rejected IDs stay silent after grants, replays and a listener restart", async () => {
+  const { dir, config } = await fixture("lark-replay-");
+  const received: string[] = [];
+  const transport = new FakeTransport();
+  const make = () => new BotController({ config, stateDir: dir, transport, workers: {
+    async open() { return { async run(text) { received.push(text); }, async close() {} }; }, async close() {},
+  } });
+  let bot = make();
+  const old = msg("replayed", "ou_guest");
+  const oldGroup: IncomingMessage = { ...old, id: "oldgroup", chatId: "oc_team", chatType: "group", mentionedBot: true };
+  try {
+    await bot.start();
+    await bot.receive(old); await bot.receive(oldGroup); await bot.drain();
+    assert.equal(transport.sends.length, 0);
+    await bot.receive({ ...management("grant", "授权 @user 使用你"), mentionedUsers: [old.userId] });
+    await bot.receive(old); await bot.drain();
+    await bot.stop();
+    bot = make(); await bot.start();
+    await bot.receive(oldGroup); await bot.receive(old);
+    await bot.receive(msg("fresh", old.userId)); await bot.drain();
+    assert.deepEqual(received, ["fresh"]);
+  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("slow control replies do not block grants, another chat or /stop", { timeout: 5000 }, async () => {
+  const { dir, config } = await fixture("lark-slow-control-");
+  const hold = deferred(), sending = deferred(), stopped = deferred(), ran = deferred();
+  const transport = new FakeTransport();
+  const send = transport.send.bind(transport);
+  transport.send = async (chat, text, reply) => {
+    if (reply === "slow") { sending.resolve(); await hold.promise; }
+    if (reply === "interrupt") await hold.promise;
+    return send(chat, text, reply);
+  };
+  const bot = new BotController({ config, stateDir: dir, transport, workers: {
+    async open() { return { async run(text) { if (text === "other") ran.resolve(); },
+      async interrupt() { stopped.resolve(); }, async close() {} }; }, async close() {},
+  } });
+  let timeout: NodeJS.Timeout | undefined;
+  try {
+    await bot.start();
+    await bot.receive(msg("active")); await bot.drain();
+    await bot.receive(management("slow", "查看推送目标")); await sending.promise;
+    await bot.receive({ ...msg("interrupt"), text: "/stop" });
+    await bot.receive({ ...management("grant", "授权 @user 使用你"), mentionedUsers: ["ou_guest"] });
+    await bot.receive(msg("other", "ou_guest"));
+    await Promise.race([Promise.all([stopped.promise, ran.promise]), new Promise((_, reject) => {
+      timeout = setTimeout(() => reject(new Error("control reply blocked independent input")), 1500);
+    })]);
+    hold.resolve(); await bot.drain();
+    assert.deepEqual(transport.sends.filter(s => s.chat === "chat_ou_admin").map(s => s.reply), ["slow", "grant"]);
+  } finally {
+    clearTimeout(timeout); hold.resolve(); await bot.stop(); await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("slow worker interrupt acknowledgement cannot block another chat or report premature success", { timeout: 5000 }, async () => {
+  const { dir, config } = await fixture("lark-stop-ack-");
+  const ack = deferred(), ran = deferred(), errors: unknown[] = [];
+  const transport = new FakeTransport();
+  const bot = new BotController({ config, stateDir: dir, transport, onError: e => errors.push(e), workers: {
+    async open() { return { async run(text) { if (text === "other") ran.resolve(); },
+      async interrupt() { await ack.promise; throw new Error("no ack"); }, async close() {} }; }, async close() {},
+  } });
+  let timeout: NodeJS.Timeout | undefined;
+  try {
+    await bot.start(); await bot.receive(msg("active")); await bot.drain();
+    await bot.receive({ ...msg("interrupt"), text: "/stop" });
+    await bot.receive(msg("other", "ou_b"));
+    await Promise.race([ran.promise, new Promise((_, reject) => {
+      timeout = setTimeout(() => reject(new Error("IPC blocked independent chat")), 1500);
+    })]);
+    assert.equal(transport.sends.length, 0);
+    ack.resolve(); await bot.drain();
+    assert.equal(errors.length, 1);
+    assert.equal(transport.sends.length, 1);
+    assert.match(transport.sends[0]!.text, /无法确认/);
+  } finally {
+    clearTimeout(timeout); ack.resolve(); await bot.stop(); await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("controller deduplicates across restart, reuses per-user worker and sends streamed/final replies", async () => {
   const { dir, config } = await fixture("lark-controller-");
   try {

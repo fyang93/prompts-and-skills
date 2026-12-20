@@ -202,11 +202,15 @@ type UserCommandResult = { ok: true; output: string } | { ok: false; failure: Us
 
 export class BotController {
   private active = false;
-  private readonly modelCards = new Map<string, { chatId: string; key: string; ownerId?: string }>();
+  // Only the latest picker per chat is live. A reset or selection retires it.
+  private readonly modelCards = new Map<string, { messageId: string; key: string; ownerId?: string }>();
+  private readonly controlReplies = new Map<string, Promise<void>>();
   private stopping?: Promise<void>;
   private users = new Map<string, HandoffQueue>();
   private readonly running = new Map<string, AbortController>();
-  private seen = new Set<string>();
+  // A flood of denied messages must not evict the IDs of executed tasks.
+  private readonly seen = new Set<string>();
+  private readonly rejected = new Set<string>();
   private admission: Promise<void> = Promise.resolve();
   private readonly chats = new Map<string, string>();
   private readonly channels = new Map<string, { worker: ConversationWorker; output: ChatOutput }>();
@@ -231,11 +235,15 @@ export class BotController {
     if (this.stopping) throw new Error("Lark 控制端正在停止，请稍后重试。");
     if (!this.options.config.enabled) return;
     if (!this.options.config.adminId) throw new Error("请先在本机扫码绑定管理员。");
-    try {
-      const stored = await readPrivateJson(join(this.options.stateDir, "seen.json")) as { appId: string; ids: string[] };
-      if (!stored || !Array.isArray(stored.ids) || stored.ids.some((x) => typeof x !== "string")) throw new Error("seen.json 格式无效，请检查消息去重记录。");
-      if (stored.appId === this.options.config.appId) this.seen = new Set(stored.ids.slice(-10_000));
-    } catch (error) { if (!isMissing(error)) throw error; }
+    for (const [file, ids] of [["seen.json", this.seen], ["rejected.json", this.rejected]] as const) {
+      ids.clear();
+      try {
+        const stored = await readPrivateJson(join(this.options.stateDir, file)) as { appId: string; ids: string[] };
+        if (!stored || !Array.isArray(stored.ids) || stored.ids.some((x) => typeof x !== "string"))
+          throw new Error(`${file} 格式无效，请检查消息去重记录。`);
+        if (stored.appId === this.options.config.appId) for (const id of stored.ids.slice(-10_000)) ids.add(id);
+      } catch (error) { if (!isMissing(error)) throw error; }
+    }
     if (this.stopping) throw new Error("Lark 控制端在启动期间已停止。");
     this.active = true;
     this.startupGate = new Promise<void>((resolve) => { this.openStartupGate = resolve; });
@@ -343,23 +351,25 @@ export class BotController {
       if (this.startupGate) await this.startupGate;
       if (this.active) await this.syncConfig();
       const groupId = message.chatType === "group" ? message.chatId : undefined;
-      if (!this.active || this.seen.has(message.id) || !this.isAllowed(message.userId, groupId)) return;
-      this.seen.add(message.id);
-      while (this.seen.size > 10_000) this.seen.delete(this.seen.values().next().value!);
+      if (!this.active || this.seen.has(message.id) || this.rejected.has(message.id)) return;
+      const allowed = this.isAllowed(message.userId, groupId);
+      const history = allowed ? this.seen : this.rejected;
       try {
-        await writePrivateJson(join(this.options.stateDir, "seen.json"), {
-          appId: this.options.config.appId, ids: [...this.seen],
+        await writePrivateJson(join(this.options.stateDir, allowed ? "seen.json" : "rejected.json"), {
+          appId: this.options.config.appId, ids: [...history, message.id].slice(-10_000),
         });
       } catch (error) {
-        // Keeping the id would swallow this message for good: the platform's own
-        // redelivery carries the same id and would be deduplicated away.
-        this.seen.delete(message.id);
         this.onError(error);
-        void this.options.transport.send(message.chatId,
-          "⚠️ 本地状态写入失败，这条消息没有执行，请重新发送。", message.id).catch(this.onError);
-        return;
+        // Keep denials in memory on disk failure. No work has run yet for an
+        // accepted event, so leave that ID available for a retry.
+        if (allowed) {
+          this.controlReply(message, "⚠️ 本地状态写入失败，这条消息没有执行，请重新发送。");
+          return;
+        }
       }
-      if (!this.active) return;
+      history.add(message.id);
+      if (history.size > 10_000) history.delete(history.values().next().value!);
+      if (!allowed || !this.active) return;
       const key = conversationKey(message);
       // Management is bound to the original event, never a shared worker or model call.
       const intent = parseManagement(message);
@@ -416,18 +426,30 @@ export class BotController {
     return !!adminId && (userId === adminId || allowlist.includes(userId) || (!!groupId && !!groups?.includes(groupId)));
   }
 
+  /** Keep replies ordered per chat without making unrelated input wait for HTTP. */
+  private controlReply(message: IncomingMessage, reply: string | Promise<string>): void {
+    const { chatId, id } = message;
+    const previous = this.controlReplies.get(chatId) ?? Promise.resolve();
+    const task = Promise.all([previous, reply]).then(async ([, text]) => {
+      if (this.active) await this.options.transport.send(chatId, text, id);
+    }).catch(this.onError).finally(() => {
+      if (this.controlReplies.get(chatId) === task) this.controlReplies.delete(chatId);
+    });
+    this.controlReplies.set(chatId, task);
+  }
+
   private async manage(message: IncomingMessage, intent: ManagementIntent): Promise<void> {
-    const { config, stateDir, transport } = this.options;
-    const reply = (text: string) => transport.send(message.chatId, text, message.id);
+    const { config, stateDir } = this.options;
+    const reply = (text: string) => this.controlReply(message, text);
     if (message.userId !== config.adminId) {
-      await reply("只有管理员可以管理授权和推送目标。");
+      reply("只有管理员可以管理授权和推送目标。");
       return;
     }
     if (intent.action === "help") {
-      await reply("请单独发送管理请求，例如：授权 @某人 使用你、允许本群使用你、撤销本群授权、以后把消息推送到这里、清除推送目标。");
+      reply("请单独发送管理请求，例如：授权 @某人 使用你、允许本群使用你、撤销本群授权、以后把消息推送到这里、清除推送目标。");
       return;
     }
-    if (intent.action === "target-status") { await reply(this.describeTarget()); return; }
+    if (intent.action === "target-status") { reply(this.describeTarget()); return; }
     let notice = "";
     try {
       await updateConfig(stateDir, (current) => {
@@ -459,32 +481,37 @@ export class BotController {
       await this.syncConfig();
     } catch (error) {
       this.onError(error);
-      await reply("未能确认配置更新，请在本机检查机器人状态。");
+      reply("未能确认配置更新，请在本机检查机器人状态。");
       return;
     }
     this.options.onNotice?.(notice);
-    await reply(notice);
+    reply(notice);
+  }
+
+  // Dispatch abort immediately, in admission order. Only the reply needs
+  // to wait for the worker's IPC acknowledgement (up to ten seconds).
+  private async interrupt(key: string): Promise<string> {
+    const current = this.running.get(key), worker = this.channels.get(key)?.worker;
+    current?.abort();
+    try { await worker?.interrupt?.(); }
+    catch (error) {
+      this.onError(error);
+      return "无法确认 Pi 是否已停止，请检查对应的 herdr 标签页。";
+    }
+    return current || worker ? "已请求 Pi 中断当前操作；已交给 Pi 的排队消息由 Pi 管理。" : "当前没有会话。";
   }
 
   private async executeCommand(message: IncomingMessage, key: string, value: BotCommand): Promise<void> {
     const { transport, workers } = this.options;
     if (value.name === "stop") {
-      if (value.arg) { await transport.send(message.chatId, "用法：/stop", message.id); return; }
-      const current = this.running.get(key), worker = this.channels.get(key)?.worker;
-      current?.abort();
-      try { await worker?.interrupt?.(); }
-      catch (error) {
-        this.onError(error);
-        await transport.send(message.chatId, "无法确认 Pi 是否已停止，请检查对应的 herdr 标签页。", message.id);
-        return;
-      }
-      await transport.send(message.chatId, current || worker ? "已请求 Pi 中断当前操作；已交给 Pi 的排队消息由 Pi 管理。" : "当前没有会话。", message.id);
+      this.controlReply(message, value.arg ? "用法：/stop" : this.interrupt(key));
       return;
     }
     if (value.name === "new") {
       if (!workers.reset) throw new Error("当前 Pi 会话不支持重置历史。");
       this.channels.get(key)?.output.close(); this.channels.delete(key);
       await workers.reset(key);
+      this.modelCards.delete(message.chatId);
       await transport.send(message.chatId, "已开启新的 Pi 会话。", message.id);
       return;
     }
@@ -492,7 +519,7 @@ export class BotController {
       const current = await workers.getModel?.(key) ?? this.options.defaultModel;
       if (transport.sendCard) {
         const id = await transport.sendCard(message.chatId, modelPickerCard(this.options.availableModels ?? [], current), message.id);
-        this.modelCards.set(id, { chatId: message.chatId, key, ...(message.chatType === "group" ? {} : { ownerId: message.userId }) });
+        this.modelCards.set(message.chatId, { messageId: id, key, ...(message.chatType === "group" ? {} : { ownerId: message.userId }) });
       } else {
         const list = (this.options.availableModels ?? []).slice(0, 80).map((model) => `- ${model.provider}/${model.id}`).join("\n");
         await transport.send(message.chatId, `当前模型：${current ? `${current.provider}/${current.id}` : "未设置"}\n${list}`, message.id);
@@ -511,6 +538,7 @@ export class BotController {
     // command cannot reset or reconfigure another user's private session.
     this.channels.get(key)?.output.close(); this.channels.delete(key);
     await workers.setModel(key, model);
+    this.modelCards.delete(message.chatId);
     await transport.send(message.chatId, `已切换当前会话模型：${model.provider}/${model.id}\n下一条消息将使用该模型继续当前历史。`, message.id);
   }
 
@@ -518,14 +546,16 @@ export class BotController {
   async handleModelCardAction(messageId: string, chatId: string, operatorId: string | undefined, value: unknown): Promise<void> {
     await this.admission;
     if (this.active) await this.syncConfig();
-    const card = this.modelCards.get(messageId), action = parseModelCardAction(value);
-    if (!card || !action || card.chatId !== chatId || card.ownerId && card.ownerId !== operatorId ||
-      !operatorId || !this.active || !this.isAllowed(operatorId, card.ownerId ? undefined : card.chatId)) return;
+    const card = this.modelCards.get(chatId), action = parseModelCardAction(value);
+    if (!card || !action || card.messageId !== messageId || card.ownerId && card.ownerId !== operatorId ||
+      !operatorId || !this.active || !this.isAllowed(operatorId, card.ownerId ? undefined : chatId)) return;
     const queue = this.users.get(card.key);
     if (!queue || queue.count >= 20) return;
     await this.enqueue(queue, async () => {
       await this.syncConfig();
-      if (!this.active || !this.isAllowed(operatorId, card.ownerId ? undefined : card.chatId)) return;
+      // A /new or another selection may have completed while this click waited.
+      if (!this.active || this.modelCards.get(chatId) !== card ||
+          !this.isAllowed(operatorId, card.ownerId ? undefined : chatId)) return;
       const { transport, workers } = this.options;
       if (action.action === "providers" || action.action === "models") {
         const current = await workers.getModel?.(card.key) ?? this.options.defaultModel;
@@ -537,6 +567,7 @@ export class BotController {
       if (!selected || !workers.setModel) return;
       this.channels.get(card.key)?.output.close(); this.channels.delete(card.key);
       await workers.setModel(card.key, selected);
+      this.modelCards.delete(chatId);
       await transport.updateCard?.(messageId, modelSelectedCard(selected));
     });
   }
@@ -799,6 +830,7 @@ export class BotController {
   async drain(): Promise<void> {
     await this.admission;
     await Promise.all([...this.users.values()].map((user) => user.tail));
+    await Promise.all(this.controlReplies.values());
     await Promise.all([...this.channels.values()].map(({ output }) => output.drain()));
   }
 

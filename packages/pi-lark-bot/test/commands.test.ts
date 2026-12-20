@@ -65,6 +65,36 @@ test("/new and /model are scoped to the sender's DM or the current group", async
   } finally { await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 
+test("/new invalidates old model cards including queued clicks without affecting other chats", async () => {
+  const { stateDir, config } = await fixture("lark-card-reset-", ["ou_a", "ou_b"]);
+  let id = 0;
+  const changed: string[] = [];
+  const transport = Object.assign(new Transport(), { async sendCard() { return "m" + ++id; }, async updateCard() {} });
+  let begin!: () => void, release!: () => void, enqueued!: () => void;
+  const bothQueued = new Promise<void>(resolve => { enqueued = resolve; });
+  const entered = new Promise<void>(resolve => { begin = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const bot = new BotController({ config, stateDir, transport,
+    availableModels: [{ provider: "p", id: "fast" }],
+    onStatus() { if (bot.status.queued === 2) enqueued(); },
+    workers: { async open() { throw Error("not a prompt"); }, async close() {},
+      async reset() { begin(); await gate; }, async setModel(key) { changed.push(key); } } });
+  const click = (id: string, who: string) => bot.handleModelCardAction(id, "chat_" + who, who, { action: "set_model", key: "p/fast" });
+  try {
+    await bot.start();
+    for (const who of ["ou_a", "ou_b"]) { await bot.receive(message(who, "/model", who)); await bot.drain(); }
+    await bot.receive(message("new", "/new", "ou_a")); await entered;
+    const queued = click("m1", "ou_a");
+    await Promise.race([bothQueued, queued]);
+    assert.equal(bot.status.queued, 2, "an old click is waiting behind /new");
+    release(); await queued; await bot.drain();
+    await click("m1", "ou_a"); await click("m2", "ou_b");
+    await bot.receive(message("fresh", "/model", "ou_a")); await bot.drain();
+    await click("m3", "ou_a");
+    assert.deepEqual(changed, ["ou_b", "ou_a"]);
+  } finally { release(); await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
+});
+
 test("queued model callbacks wait for handoff and recheck revoked authorization", { timeout: 5000 }, async () => {
   const { stateDir, config } = await fixture("lark-card-queue-", ["ou_owner000"]);
   let release!: () => void, began!: () => void, enqueued!: () => void, changes = 0;
