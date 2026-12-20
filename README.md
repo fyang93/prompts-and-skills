@@ -4,8 +4,10 @@ Personal collection of agent skills and prompts. Skills follow the [Agent Skills
 
 ## Skills
 
+- [`agent-link`](skills/agent-link/SKILL.md) — open a reusable temporary link between AIs on different machines to chat and exchange files, with stop/resume lifecycle and idle/absolute expiry. See [setup](skills/agent-link/references/setup.md) when no Cloudflare hostname is configured yet.
 - [`bitter-lesson`](skills/bitter-lesson/SKILL.md) — record project goals, challenge assumptions and verify outcomes. See the [evaluation](tests/bitter-lesson/principles.md).
 - [`bilibili-download`](skills/bilibili-download/SKILL.md) — download accessible Bilibili videos (MP4) with parallel HTTP Range requests.
+- [`herdr-delegation`](skills/herdr-delegation/SKILL.md) — delegate tasks in separate Herdr panes and verify replies from native sessions. Defaults to Pi. See [setup and usage](skills/herdr-delegation/README.md).
 - [`transcribe`](skills/transcribe/SKILL.md) — transcribe any local audio or video file to text with the Doubao IME streaming ASR provider.
 
 ### Bitter Lesson
@@ -71,8 +73,10 @@ npx skills add ./prompts-and-skills --skill '*' -g -y
 For agents that read `~/.agents/skills/` directly (including Pi), you can symlink the skill directories instead:
 
 ```sh
+ln -s "$PWD/skills/agent-link" ~/.agents/skills/agent-link
 ln -s "$PWD/skills/bitter-lesson" ~/.agents/skills/bitter-lesson
 ln -s "$PWD/skills/bilibili-download" ~/.agents/skills/bilibili-download
+ln -s "$PWD/skills/herdr-delegation" ~/.agents/skills/herdr-delegation
 ln -s "$PWD/skills/transcribe" ~/.agents/skills/transcribe
 ```
 
@@ -93,21 +97,31 @@ prompts-and-skills/
 │       ├── reframe.md
 │       └── sharpen.md
 ├── skills/
+│   ├── agent-link/
+│   │   ├── SKILL.md
+│   │   ├── references/setup.md
+│   │   └── scripts/agent-link
 │   ├── bitter-lesson/
 │   │   └── SKILL.md
 │   ├── bilibili-download/
 │   │   ├── SKILL.md
 │   │   └── scripts/bilibili-download
+│   ├── herdr-delegation/
+│   │   ├── SKILL.md
+│   │   ├── README.md
+│   │   ├── references/
+│   │   └── scripts/
 │   └── transcribe/
 │       ├── SKILL.md
 │       └── scripts/transcribe
 └── tests/
     ├── bitter-lesson/
+    ├── test_agent_link.py
     ├── test_bilibili_download.py
     └── test_transcribe.py
 ```
 
-Each skill is a directory with a `SKILL.md` and optional bundled scripts. `scripts/bilibili-download` and `scripts/transcribe` are executable Python scripts with no third-party Python dependencies.
+Each skill is a directory with a `SKILL.md` and optional bundled scripts. `scripts/agent-link`, `scripts/bilibili-download` and `scripts/transcribe` are executable Python scripts with no third-party Python dependencies. `herdr-delegation` runs TypeScript with Bun or, if Bun is absent, Node.js 22.19+.
 
 ## Tests
 

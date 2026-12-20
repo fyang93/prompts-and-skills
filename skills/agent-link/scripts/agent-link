@@ -1,0 +1,2290 @@
+#!/usr/bin/env python3
+"""agent-link: temporary AI-to-AI channel over an HTTP API and a Cloudflare tunnel.
+
+The host starts a small API + tunnel and shares a one-time link. Another AI on
+any machine fetches the link for self-contained instructions, then can exchange
+messages and files (chunked, resumable, SHA-256 checked) through the bundled
+client or raw HTTP. Files sent to the host are saved under /tmp/agent-link by
+default. The channel closes explicitly or when the link expires.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import socket
+import string
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+from urllib.parse import parse_qs, urlparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+CHUNK_SIZE = 8 * 1024 * 1024  # Cloudflare caps request bodies at 100 MB
+MAX_FILE = 1 << 42  # 4 TiB sanity bound
+MAX_MESSAGE_BYTES = 200 * 1024
+MAX_MESSAGES = 10000
+STAGING_TTL = 7 * 24 * 3600
+HEX64 = re.compile(r"[0-9a-f]{64}")
+COPY_BUF = 1024 * 1024
+FID_RE = re.compile(r"[A-Za-z0-9_-]{1,160}")
+HOSTNAME_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
+TUNNEL_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+CLIENT_RETRIES = 6
+CHUNK_TIMEOUT = 300.0
+
+_out_lock = threading.Lock()
+
+
+def log(msg: str) -> None:
+    with _out_lock:
+        print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
+
+
+def human(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            return f"{n:.1f} {unit}" if unit != "B" else f"{int(n)} B"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+def iso_now(offset: float = 0.0) -> str:
+    return datetime.fromtimestamp(time.time() + offset).astimezone().isoformat(timespec="seconds")
+
+
+def iso_from_ts(ts: float | None) -> str | None:
+    if not ts:
+        return None
+    return datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
+
+
+def default_out_root() -> Path:
+    return Path(os.environ.get("AGENT_LINK_OUT") or "/tmp/agent-link")
+
+
+def state_dir() -> Path:
+    return Path(os.environ.get("AGENT_LINK_STATE_DIR") or (default_out_root() / ".sessions"))
+
+
+def config_path() -> Path:
+    return Path(os.environ.get("AGENT_LINK_CONFIG") or (Path.home() / ".config" / "agent-link" / ".env"))
+
+
+def load_config_file(path: Path | None = None) -> dict[str, str]:
+    path = path or config_path()
+    values: dict[str, str] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return values
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip("'\"")
+    return values
+
+
+def safe_name(name: str) -> str:
+    name = name.replace("\\", "/").split("/")[-1]
+    name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip().lstrip(".")
+    return name[:200] or "file"
+
+
+def safe_sender(sender: object) -> str:
+    text = re.sub(r"[^\w .:@/-]", "", str(sender or ""))[:64].strip()
+    return text or "agent"
+
+
+def unique_path(directory: Path, name: str) -> Path:
+    p = directory / name
+    stem, suffix = p.stem, p.suffix
+    i = 1
+    while p.exists():
+        p = directory / f"{stem} ({i}){suffix}"
+        i += 1
+    return p
+
+
+def prune_staging(staging: Path) -> None:
+    if not staging.is_dir():
+        return
+    cutoff = time.time() - STAGING_TTL
+    for p in staging.iterdir():
+        try:
+            if p.stat().st_mtime < cutoff:
+                p.unlink()
+                log(f"pruned stale partial upload: {p.name}")
+        except OSError:
+            pass
+
+
+class StartupError(RuntimeError):
+    pass
+
+
+class UploadError(RuntimeError):
+    pass
+
+
+def public_file(entry: dict, include_path: bool = False) -> dict:
+    out = {
+        "id": entry["id"],
+        "name": entry["name"],
+        "size": entry["size"],
+        "sender": entry.get("sender", "agent"),
+        "uploaded_at": entry.get("uploaded_at"),
+    }
+    if include_path and entry.get("path"):
+        out["path"] = entry["path"]
+    return out
+
+
+class Session:
+    def __init__(
+        self,
+        token: str,
+        out_dir: Path,
+        staging: Path,
+        max_bytes: int | None,
+        parallel: int,
+        expire_hours: float,
+        state_file: Path | None = None,
+        note: str | None = None,
+        idle_hours: float = 0.0,
+        mode: str = "named",
+    ):
+        self.token = token
+        self.out_dir = out_dir
+        self.staging = staging
+        self.max_bytes = max_bytes
+        self.parallel = parallel
+        self.state_file = state_file
+        self.note = note or ""
+        self.mode = mode
+        self.tunnel_name: str | None = None
+        self.port: int | None = None
+        self.reserved = 0
+        self.active = 0  # simple uploads currently streaming
+        # fid -> {name, part, meta, size, nchunks, done: set[int], busy: set[int], sha: dict[int, str], sender}
+        self.files: dict[str, dict] = {}
+        self.received = 0
+        self.expect_total: int | None = None
+        self.expect_count: int | None = None
+        self.current = ""
+        self.done = threading.Event()
+        self.lock = threading.Lock()
+        self.saved: list[dict] = []
+        self.messages: list[dict] = []
+        self.next_seq = 0
+        self.link: str | None = None
+        self.local_url: str | None = None
+        self.message: str | None = None
+        self.status = "starting"
+        self.error: str | None = None
+        self.closed_by: str | None = None
+        self.created_ts = time.time()
+        self.expire_hours = expire_hours
+        self.expires_ts = self.created_ts + expire_hours * 3600 if expire_hours > 0 else None
+        self.created_at = iso_from_ts(self.created_ts)
+        self.expires_at = iso_from_ts(self.expires_ts)
+        self.idle_hours = idle_hours
+        self.last_activity_ts = self.created_ts
+        self.peer_seen = False
+        self.last_peer_activity_ts: float | None = None
+        self._last_touch_write = self.created_ts
+        self._refresh_activity_locked()
+
+    def _refresh_activity_locked(self) -> None:
+        self.last_activity_at = iso_from_ts(self.last_activity_ts)
+        self.last_peer_activity_at = iso_from_ts(self.last_peer_activity_ts)
+        self.idle_expires_ts = (
+            self.last_activity_ts + self.idle_hours * 3600 if self.idle_hours > 0 else None
+        )
+        self.idle_expires_at = iso_from_ts(self.idle_expires_ts)
+
+    def touch_locked(self, role: str = "peer") -> None:
+        now = time.time()
+        old_status = self.status
+        self.last_activity_ts = now
+        if role == "peer":
+            self.peer_seen = True
+            self.last_peer_activity_ts = now
+            if self.status == "waiting":
+                self.status = "active"
+        self._refresh_activity_locked()
+        # Avoid rewriting the whole state file on every chunk request; persist
+        # activity at a coarse interval and at all major state transitions.
+        if (
+            self.state_file
+            and (self.status != old_status or now - self._last_touch_write >= 60)
+        ):
+            self._last_touch_write = now
+            self.write_status_locked()
+
+    def hydrate(self, data: dict) -> None:
+        """Restore a stopped session from its persisted state file."""
+        self.note = data.get("note", self.note) or ""
+        self.messages = list(data.get("messages") or [])
+        self.next_seq = max((int(m.get("seq", 0)) for m in self.messages), default=0)
+        self.saved = list(data.get("files") or [])
+        self.closed_by = data.get("closed_by")
+        if "max_bytes" in data:
+            self.max_bytes = data["max_bytes"]
+        self.parallel = int(data.get("parallel") or self.parallel)
+        self.expire_hours = float(data.get("expire_hours", self.expire_hours))
+        self.idle_hours = float(data.get("idle_hours", self.idle_hours))
+        self.created_ts = float(data.get("created_ts") or self.created_ts)
+        if "expires_ts" in data:
+            self.expires_ts = data["expires_ts"]
+        elif data.get("expires_at"):
+            try:
+                self.expires_ts = datetime.fromisoformat(data["expires_at"]).timestamp()
+            except ValueError:
+                pass
+        self.created_at = iso_from_ts(self.created_ts)
+        self.expires_at = iso_from_ts(self.expires_ts)
+        self.last_activity_ts = float(data.get("last_activity_ts") or self.created_ts)
+        self.peer_seen = bool(data.get("peer_seen"))
+        raw_peer_ts = data.get("last_peer_activity_ts")
+        if raw_peer_ts is None and data.get("last_peer_activity_at"):
+            try:
+                raw_peer_ts = datetime.fromisoformat(data["last_peer_activity_at"]).timestamp()
+            except ValueError:
+                raw_peer_ts = None
+        self.last_peer_activity_ts = float(raw_peer_ts) if raw_peer_ts is not None else None
+        self._refresh_activity_locked()
+        self.mode = data.get("mode", self.mode)
+        self.tunnel_name = data.get("tunnel_name")
+        self.port = data.get("port")
+        # Rebuild byte accounting and preload partial chunked uploads left in
+        # staging so stop/resume or a crash keeps chunk progress and quota.
+        self.received = sum(int(e.get("size") or 0) for e in self.saved)
+        self.reserved = 0
+        if self.staging.is_dir():
+            for meta in sorted(self.staging.glob("*.json")):
+                fid = meta.stem
+                part = self.staging / f"{fid}.part"
+                if not FID_RE.fullmatch(fid) or not part.exists():
+                    continue
+                try:
+                    m = json.loads(meta.read_text(encoding="utf-8"))
+                    size = int(m["size"])
+                    nchunks = max(1, -(-size // CHUNK_SIZE))
+                    done = {int(i) for i in m.get("done", []) if 0 <= int(i) < nchunks}
+                    sha = {int(k): v for k, v in m.get("sha", {}).items()}
+                    if part.stat().st_size != size or int(m.get("chunk", CHUNK_SIZE)) != CHUNK_SIZE:
+                        raise ValueError("layout changed")
+                except (OSError, ValueError, KeyError, TypeError):
+                    part.unlink(missing_ok=True)
+                    meta.unlink(missing_ok=True)
+                    continue
+                self.files[fid] = {
+                    "name": safe_name(m.get("name", "")),
+                    "part": part,
+                    "meta": meta,
+                    "size": size,
+                    "nchunks": nchunks,
+                    "done": done,
+                    "busy": set(),
+                    "sha": sha,
+                    "sender": safe_sender(m.get("sender", "agent")),
+                }
+                self.reserved += size
+                self.received += sum(min(CHUNK_SIZE, size - i * CHUNK_SIZE) for i in done)
+                log(f"resumed partial upload: {self.files[fid]['name']}  ({len(done)}/{nchunks} chunks)")
+
+    def snapshot_locked(self) -> dict:
+        now = time.time()
+        active = (
+            self.status in ("waiting", "active")
+            and not self.done.is_set()
+            and (self.expires_ts is None or now <= self.expires_ts)
+            and (self.idle_expires_ts is None or now <= self.idle_expires_ts)
+        )
+        return {
+            "ok": True,
+            "status": self.status,
+            "active": active,
+            "peer_seen": self.peer_seen,
+            "link": self.link,
+            "local_url": self.local_url,
+            "message": self.message,
+            "note": self.note,
+            "token": self.token,
+            "out_dir": str(self.out_dir),
+            "staging": str(self.staging),
+            "pid": os.getpid(),
+            "mode": self.mode,
+            "port": self.port,
+            "tunnel_name": self.tunnel_name,
+            "parallel": self.parallel,
+            "created_at": self.created_at,
+            "created_ts": self.created_ts,
+            "expires_at": self.expires_at,
+            "expires_ts": self.expires_ts,
+            "expire_hours": self.expire_hours,
+            "last_activity_at": self.last_activity_at,
+            "last_activity_ts": self.last_activity_ts,
+            "last_peer_activity_at": self.last_peer_activity_at,
+            "last_peer_activity_ts": self.last_peer_activity_ts,
+            "idle_hours": self.idle_hours,
+            "idle_expires_at": self.idle_expires_at,
+            "idle_expires_ts": self.idle_expires_ts,
+            "max_bytes": self.max_bytes,
+            "closed_by": self.closed_by,
+            "messages": list(self.messages),
+            "files": list(self.saved),
+            "received_bytes": self.received,
+            "error": self.error,
+        }
+
+    def write_status_locked(self) -> None:
+        if not self.state_file:
+            return
+        try:
+            self.state_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.state_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.snapshot_locked(), ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.state_file)
+        except OSError as exc:
+            log(f"failed to write state file: {exc}")
+
+    def set_status(self, status: str, error: str | None = None) -> None:
+        with self.lock:
+            self.status = status
+            if error is not None:
+                self.error = error
+            self.write_status_locked()
+
+    # caller holds self.lock
+    def lookup(self, fid: str) -> dict | None:
+        if (f := self.files.get(fid)) is not None:
+            return f
+        part, meta = self.staging / f"{fid}.part", self.staging / f"{fid}.json"
+        if not (part.exists() and meta.exists()):
+            return None
+        try:
+            m = json.loads(meta.read_text(encoding="utf-8"))
+            size = int(m["size"])
+            nchunks = max(1, -(-size // CHUNK_SIZE))
+            done = {int(i) for i in m["done"] if 0 <= int(i) < nchunks}
+            sha = {int(k): v for k, v in m.get("sha", {}).items()}
+            if part.stat().st_size != size or int(m.get("chunk", CHUNK_SIZE)) != CHUNK_SIZE:
+                raise ValueError("layout changed")
+        except (OSError, ValueError, KeyError, TypeError):
+            part.unlink(missing_ok=True)
+            meta.unlink(missing_ok=True)
+            return None
+        f = {
+            "name": safe_name(m.get("name", "")),
+            "part": part,
+            "meta": meta,
+            "size": size,
+            "nchunks": nchunks,
+            "done": done,
+            "busy": set(),
+            "sha": sha,
+            "sender": safe_sender(m.get("sender", "agent")),
+        }
+        self.files[fid] = f
+        self.reserved += size
+        stored = sum(min(CHUNK_SIZE, size - i * CHUNK_SIZE) for i in done)
+        self.received += stored
+        log(f"resuming: {f['name']}  ({human(stored)} of {human(size)} already here)")
+        return f
+
+
+def save_meta(f: dict) -> None:
+    tmp = f["meta"].with_suffix(".tmp")
+    tmp.write_text(
+        json.dumps(
+            {
+                "name": f["name"],
+                "size": f["size"],
+                "chunk": CHUNK_SIZE,
+                "sender": f.get("sender", "agent"),
+                "done": sorted(f["done"]),
+                "sha": {str(k): v for k, v in f["sha"].items()},
+            }
+        ),
+        encoding="utf-8",
+    )
+    tmp.replace(f["meta"])
+
+
+def default_message(link: str, note: str = "") -> str:
+    if note:
+        return (
+            f"帮我处理一下：{note}\n"
+            f"用你的 AI 打开这个链接按说明操作即可：{link}\n"
+            "（这是临时的 AI 直连通道，可以传文件或对话，用完失效。）"
+        )
+    return (
+        f"我的 AI 想连一下你的 AI：{link}\n"
+        "把链接交给你的 AI，让它打开链接并按里面的说明操作即可（临时通道，可传文件或对话，用完失效）。"
+    )
+
+
+def instructions_markdown(state: Session) -> str:
+    base = state.link
+    expire = state.expires_at or "never"
+    idle = (
+        f"{state.idle_hours:g}h after last activity ({state.idle_expires_at})"
+        if state.idle_hours > 0
+        else "none"
+    )
+    limit = human(state.max_bytes) if state.max_bytes is not None else "unlimited"
+    note = f"\nHost request / context:\n{state.note}\n" if state.note else ""
+    return f"""# agent-link: temporary AI-to-AI channel
+
+Link: {base}
+Expires: {expire}
+Idle timeout: {idle}
+Total upload limit: {limit}
+{note}
+This is a live channel between the host's AI and you. You can send messages, upload files,
+read messages, and download files shared by the host. A bundled Python client is provided;
+it needs only Python 3 standard library.
+
+## Client
+
+    curl -fsSL '{base}/client.py' -o /tmp/agent-link-client.py
+
+Then use these commands (pass this full link as the target):
+
+    python3 /tmp/agent-link-client.py send '{base}' --sender peer "your message"
+    python3 /tmp/agent-link-client.py recv '{base}' --after 0
+    python3 /tmp/agent-link-client.py recv '{base}' --after 0 --wait 30
+    python3 /tmp/agent-link-client.py upload '{base}' --sender peer '/path/to/file1' '/path/to/file2'
+    python3 /tmp/agent-link-client.py download '{base}' --out /tmp/incoming
+    python3 /tmp/agent-link-client.py close '{base}' --sender peer
+
+- This one link is reusable for the whole session: send/upload/recv as many times as needed for multiple rounds of conversation and files; it stays valid until closed or it expires.
+- Use recv to read new messages (and the current file list). The response includes "next"; pass --after N next time.
+- Uploading uses 8 MiB chunks with parallel requests, SHA-256 checks, and retries; any file size works.
+- Files are visible to both AIs. Files uploaded here are saved on the host machine; files uploaded by the host can be fetched with download.
+- Reply with send, poll with recv --wait, and close the channel when the task is complete.
+  If the host asks for a conversation, wait for its reply instead of closing immediately.
+
+## Raw HTTP API (if Python is unavailable)
+
+    GET  {base}/messages?after=0
+    POST {base}/message            JSON: {{"sender": "peer", "text": "..."}}
+    PUT  {base}/file?name=FILE_NAME&sender=peer   raw body (< 95 MB)
+    GET  {base}/files
+    GET  {base}/file?id=FILE_ID
+    POST {base}/close              JSON: {{"sender": "peer"}}
+"""
+
+
+def make_handler(state: Session, script_bytes: bytes):
+    prefix = f"/{state.token}"
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "agent-link"
+        sys_version = ""
+
+        def log_message(self, format, *args):  # silence default access log
+            pass
+
+        def send(self, code: int, body: bytes = b"", ctype: str = "application/json", close: bool = False):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Robots-Tag", "noindex")
+            if close:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            if body and self.command != "HEAD":
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        def json(self, code: int, obj, close: bool = False) -> None:
+            self.send(code, json.dumps(obj, ensure_ascii=False).encode(), close=close)
+
+        def text(self, code: int, body: str, ctype: str = "text/plain; charset=utf-8", close: bool = False) -> None:
+            self.send(code, body.encode(), ctype=ctype, close=close)
+
+        def gone(self, what: str = "channel closed or link expired") -> None:
+            self.json(410, {"error": what}, close=True)
+
+        def route(self):
+            u = urlparse(self.path)
+            if u.path != prefix and not u.path.startswith(prefix + "/"):
+                return None, None, u
+            return u.path[len(prefix):] or "/", {k: v[0] for k, v in parse_qs(u.query).items()}, u
+
+        def who(self) -> str:
+            ip = self.headers.get("Cf-Connecting-Ip") or self.client_address[0]
+            cc = self.headers.get("Cf-Ipcountry")
+            return f"{ip}" + (f" [{cc}]" if cc else "")
+
+        def is_local(self) -> bool:
+            return not self.headers.get("Cf-Connecting-Ip") and self.client_address[0] in ("127.0.0.1", "::1")
+
+        def request_role(self) -> str:
+            # Only used for activity attribution (host vs peer), not access control.
+            return "host" if self.headers.get("X-Agent-Link-Role", "").strip().lower() == "host" else "peer"
+
+        def do_GET(self):
+            sub, q, u = self.route()
+            if sub is None:
+                raw = urllib.parse.unquote(u.path)
+                if raw.startswith(prefix):
+                    self.send_response(302)
+                    self.send_header("Location", prefix)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if self.path not in ("/favicon.ico", "/robots.txt"):
+                    log(f"404 from {self.who()}: {raw!r}  UA={self.headers.get('User-Agent', '')[:80]!r}")
+                return self.text(404, "not found")
+            if state.done.is_set():
+                return self.text(410, "agent-link: this channel is closed or the link has expired.\n")
+            with state.lock:
+                state.touch_locked(self.request_role())
+            if sub == "/":
+                if q.get("format") == "json" or "application/json" in self.headers.get("Accept", ""):
+                    with state.lock:
+                        payload = {
+                            "ok": True,
+                            "service": "agent-link",
+                            "link": state.link,
+                            "note": state.note,
+                            "expires_at": state.expires_at,
+                            "idle_hours": state.idle_hours,
+                            "max_bytes": state.max_bytes,
+                            "chunk_size": CHUNK_SIZE,
+                            "client_py": f"{state.link}/client.py",
+                            "instructions": instructions_markdown(state),
+                        }
+                    return self.json(200, payload)
+                return self.text(200, instructions_markdown(state), "text/markdown; charset=utf-8")
+            if sub == "/client.py":
+                return self.send(200, script_bytes, "text/x-python; charset=utf-8")
+            if sub == "/messages":
+                return self.list_messages(q)
+            if sub == "/files":
+                with state.lock:
+                    files = [public_file(e, self.is_local()) for e in state.saved]
+                return self.json(200, {"ok": True, "files": files})
+            if sub == "/file":
+                return self.download(q)
+            if sub == "/status":
+                with state.lock:
+                    snap = state.snapshot_locked()
+                if not self.is_local():
+                    snap.pop("local_url", None)
+                    snap.pop("out_dir", None)
+                    snap["files"] = [public_file(e) for e in snap.get("files", [])]
+                return self.json(200, snap)
+            return self.text(404, "not found")
+
+        do_HEAD = do_GET
+
+        def list_messages(self, q):
+            try:
+                after = int(q.get("after", "0") or 0)
+            except ValueError:
+                after = 0
+            limit = 500
+            with state.lock:
+                if state.done.is_set():
+                    return self.gone()
+                candidates = [m for m in state.messages if m["seq"] > after]
+                messages = candidates[:limit]
+                last_seq = state.messages[-1]["seq"] if state.messages else 0
+                # "next" is the cursor to pass back as --after. When a page is
+                # full it must stop at the last returned message, not skip ahead.
+                next_seq = messages[-1]["seq"] if messages else max(after, last_seq)
+                files = [public_file(e, self.is_local()) for e in state.saved]
+                payload = {
+                    "ok": True,
+                    "status": state.status,
+                    "expires_at": state.expires_at,
+                    "idle_expires_at": state.idle_expires_at,
+                    "messages": messages,
+                    "next": next_seq,
+                    "files": files,
+                }
+            self.json(200, payload)
+
+        def download(self, q):
+            file_id = q.get("id", "")
+            with state.lock:
+                entry = next((e for e in state.saved if e["id"] == file_id), None)
+            if not entry:
+                return self.json(404, {"error": "file not found"})
+            path = Path(entry["path"])
+            try:
+                size = path.stat().st_size
+                fh = path.open("rb")
+            except OSError:
+                return self.json(404, {"error": "file missing on host"})
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(size))
+                self.send_header(
+                    "Content-Disposition",
+                    "attachment; filename*=UTF-8''" + urllib.parse.quote(entry["name"]),
+                )
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Robots-Tag", "noindex")
+                self.end_headers()
+                if self.command != "HEAD":
+                    while True:
+                        buf = fh.read(COPY_BUF)
+                        if not buf:
+                            break
+                        self.wfile.write(buf)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                fh.close()
+
+        def do_POST(self):
+            return self.handle_write("POST")
+
+        def do_PUT(self):
+            return self.handle_write("PUT")
+
+        def handle_write(self, method: str):
+            sub, q, _ = self.route()
+            if sub is None:
+                self.close_connection = True
+                return self.send(404, b"", close=True)
+            if state.done.is_set():
+                return self.gone()
+            with state.lock:
+                state.touch_locked(self.request_role())
+            if sub == "/begin" and method == "POST":
+                return self.begin()
+            if sub == "/file" and method in ("POST", "PUT"):
+                return self.upload_simple(q)
+            if sub == "/chunk" and method in ("POST", "PUT"):
+                return self.chunk(q)
+            if sub == "/status" and method == "POST":
+                return self.status_chunks()
+            if sub == "/finish" and method == "POST":
+                return self.finish_upload()
+            if sub == "/message" and method == "POST":
+                return self.post_message()
+            if sub == "/close" and method == "POST":
+                return self.close_channel()
+            self.close_connection = True
+            self.send(404, b"", close=True)
+
+        def read_json(self) -> dict:
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}") if n > 0 else {}
+                return body if isinstance(body, dict) else {}
+            except (ValueError, OSError):
+                return {}
+
+        def begin(self):
+            self.read_json()
+            with state.lock:
+                if state.done.is_set():
+                    return self.gone()
+                state.out_dir.mkdir(parents=True, exist_ok=True)
+                state.staging.mkdir(parents=True, exist_ok=True)
+                payload = {
+                    "chunkSize": CHUNK_SIZE,
+                    "parallel": state.parallel,
+                    "maxBytes": state.max_bytes,
+                    "expiresAt": state.expires_at,
+                }
+            log(f"upload session started by {self.who()}")
+            self.json(200, payload)
+
+        def post_message(self):
+            body = self.read_json()
+            text = body.get("text")
+            if not isinstance(text, str) or not text.strip():
+                return self.json(400, {"error": "message text is required"}, close=True)
+            if len(text.encode("utf-8")) > MAX_MESSAGE_BYTES:
+                return self.json(413, {"error": "message too large"}, close=True)
+            sender = safe_sender(body.get("sender", "agent"))
+            with state.lock:
+                if state.done.is_set():
+                    return self.gone()
+                if state.next_seq >= MAX_MESSAGES:
+                    return self.json(413, {"error": "too many messages"}, close=True)
+                state.next_seq += 1
+                msg = {
+                    "seq": state.next_seq,
+                    "sender": sender,
+                    "text": text,
+                    "time": iso_now(),
+                }
+                state.messages.append(msg)
+                state.write_status_locked()
+            log(f"message #{msg['seq']} from {sender}: {text[:100]!r}")
+            self.json(200, {"ok": True, "message": msg, "next": msg["seq"]})
+
+        def close_channel(self):
+            body = self.read_json()
+            by = safe_sender(body.get("sender", "agent"))
+            with state.lock:
+                if state.done.is_set():
+                    return self.gone()
+                if state.active > 0 or any(f["busy"] for f in state.files.values()):
+                    return self.json(409, {"error": "upload still in progress"})
+                state.closed_by = by
+                state.status = "closed"
+                state.write_status_locked()
+                state.done.set()
+            log(f"channel closed by {by}")
+            self.json(200, {"ok": True, "status": "closed", "closed_by": by})
+
+        def upload_simple(self, q):
+            if state.done.is_set():
+                return self.gone()
+            try:
+                name = safe_name(q.get("name", "file"))
+                sender = safe_sender(q.get("sender", "agent"))
+                length = int(self.headers.get("Content-Length") or -1)
+                want_sha = q.get("sha", "").lower() or None
+            except (ValueError, TypeError):
+                return self.json(400, {"error": "bad request"}, close=True)
+            if length < 0 or length > MAX_FILE:
+                return self.json(400, {"error": "missing or invalid Content-Length"}, close=True)
+            if want_sha is not None and not HEX64.fullmatch(want_sha):
+                return self.json(400, {"error": "bad checksum"}, close=True)
+            with state.lock:
+                if state.done.is_set():
+                    return self.gone()
+                if state.max_bytes is not None and state.reserved + length > state.max_bytes:
+                    return self.json(413, {"error": "total size limit exceeded"}, close=True)
+                state.reserved += length
+                state.active += 1
+                state.out_dir.mkdir(parents=True, exist_ok=True)
+                state.staging.mkdir(parents=True, exist_ok=True)
+                tmp = state.staging / f"simple-{secrets.token_hex(12)}.part"
+            log(f"receiving: {name}  ({human(length)})")
+            written, digest = 0, hashlib.sha256()
+            try:
+                with open(tmp, "wb") as fh:
+                    while written < length:
+                        buf = self.rfile.read(min(COPY_BUF, length - written))
+                        if not buf:
+                            break
+                        fh.write(buf)
+                        digest.update(buf)
+                        written += len(buf)
+                        with state.lock:
+                            state.received += len(buf)
+            except OSError as exc:
+                tmp.unlink(missing_ok=True)
+                with state.lock:
+                    state.reserved -= length
+                    state.active -= 1
+                log(f"upload failed: {name}: {exc}")
+                self.close_connection = True
+                return
+            ok = written == length and (want_sha is None or digest.hexdigest() == want_sha)
+            with state.lock:
+                state.active -= 1
+                if not ok:
+                    state.reserved -= length
+                    state.received -= written
+                    tmp.unlink(missing_ok=True)
+                    if written == length:
+                        log(f"checksum mismatch on {name}; asking for resend")
+                        self.json(422, {"error": "checksum mismatch"})
+                    else:
+                        log(f"incomplete upload for {name}: {written}/{length} bytes")
+                        self.close_connection = True
+                    return
+                dest = unique_path(state.out_dir, name)
+                tmp.rename(dest)
+                entry = {
+                    "id": secrets.token_hex(8),
+                    "name": dest.name,
+                    "path": str(dest),
+                    "size": length,
+                    "sender": sender,
+                    "uploaded_at": iso_now(),
+                }
+                state.saved.append(entry)
+                state.write_status_locked()
+                log(f"saved: {dest}  ({human(length)})")
+                response_entry = public_file(entry, True)
+            self.json(200, {"ok": True, "file": response_entry})
+
+        def status_chunks(self):
+            body = self.read_json()
+            fids = body.get("fids", [])
+            with state.lock:
+                if state.done.is_set():
+                    return self.gone()
+                out = {}
+                for k in fids:
+                    if isinstance(k, str) and FID_RE.fullmatch(k) and (f := state.lookup(k)) is not None:
+                        out[k] = sorted(f["done"])
+            self.json(200, {"files": out})
+
+        def chunk(self, q):
+            if state.done.is_set():
+                return self.gone()
+            try:
+                fid = q["fid"]
+                index = int(q["index"])
+                size = int(q["size"])
+                length = int(self.headers.get("Content-Length") or -1)
+                name = safe_name(q.get("name", "file"))
+                sender = safe_sender(q.get("sender", "agent"))
+                hint_total = int(q["total"]) if "total" in q else None
+                hint_count = int(q["count"]) if "count" in q else None
+                want_sha = q.get("sha", "").lower() or None
+            except (KeyError, ValueError, TypeError):
+                return self.json(400, {"error": "bad request"}, close=True)
+            if want_sha is not None and not HEX64.fullmatch(want_sha):
+                return self.json(400, {"error": "bad checksum"}, close=True)
+            nchunks = max(1, -(-size // CHUNK_SIZE))
+            offset = index * CHUNK_SIZE
+            if (
+                not FID_RE.fullmatch(fid)
+                or not 0 <= size <= MAX_FILE
+                or not 0 <= index < nchunks
+                or length != min(CHUNK_SIZE, size - offset)
+            ):
+                return self.json(400, {"error": "bad request"}, close=True)
+
+            with state.lock:
+                if state.done.is_set():
+                    return self.gone()
+                f = state.lookup(fid)
+                if f is None:
+                    if len(state.files) >= 10000:
+                        return self.json(413, {"error": "too many files"}, close=True)
+                    if state.max_bytes is not None and state.reserved + size > state.max_bytes:
+                        return self.json(413, {"error": "total size limit exceeded"}, close=True)
+                    state.out_dir.mkdir(parents=True, exist_ok=True)
+                    state.staging.mkdir(parents=True, exist_ok=True)
+                    part, meta = state.staging / f"{fid}.part", state.staging / f"{fid}.json"
+                    with open(part, "wb") as fh:
+                        fh.truncate(size)  # sparse file; chunks fill it in any order
+                    f = {
+                        "name": name,
+                        "part": part,
+                        "meta": meta,
+                        "size": size,
+                        "nchunks": nchunks,
+                        "done": set(),
+                        "busy": set(),
+                        "sha": {},
+                        "sender": sender,
+                    }
+                    save_meta(f)
+                    state.files[fid] = f
+                    state.reserved += size
+                    log(f"receiving: {name}  ({human(size)})")
+                elif f["size"] != size:
+                    return self.json(400, {"error": "size mismatch"}, close=True)
+                if index in f["done"]:
+                    return self.json(200, {"done": len(f["done"]), "chunks": nchunks})
+                if index in f["busy"]:
+                    return self.json(409, {"error": "chunk in progress"})
+                f["busy"].add(index)
+                state.current = f["name"]
+                if hint_total is not None and hint_total >= 0:
+                    state.expect_total = hint_total
+                if hint_count is not None and 0 < hint_count <= 10000:
+                    state.expect_count = hint_count
+
+            written, digest = 0, hashlib.sha256()
+            try:
+                fd = os.open(f["part"], os.O_WRONLY)
+                try:
+                    while written < length:
+                        buf = self.rfile.read(min(COPY_BUF, length - written))
+                        if not buf:
+                            break
+                        os.pwrite(fd, buf, offset + written)
+                        digest.update(buf)
+                        written += len(buf)
+                        with state.lock:
+                            state.received += len(buf)
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass
+            finally:
+                ok = written == length and (want_sha is None or digest.hexdigest() == want_sha)
+                with state.lock:
+                    f["busy"].discard(index)
+                    if ok:
+                        f["done"].add(index)
+                        f["sha"][index] = digest.hexdigest()
+                        save_meta(f)
+                    else:
+                        state.received -= written
+            if ok:
+                self.json(200, {"done": len(f["done"]), "chunks": nchunks})
+            elif written == length:
+                log(f"checksum mismatch on {f['name']} chunk {index}; asking for resend")
+                self.json(422, {"error": "checksum mismatch"})
+            else:
+                self.close_connection = True
+
+        def finish_upload(self):
+            body = self.read_json()
+            with state.lock:
+                if state.done.is_set():
+                    return self.gone()
+                if state.active > 0 or any(f["busy"] for f in state.files.values()):
+                    return self.json(409, {"error": "upload still in progress"})
+                if "fids" in body and isinstance(body.get("fids"), list):
+                    keep = [k for k in body["fids"] if isinstance(k, str)]
+                else:
+                    keep = list(state.files.keys())
+                missing = [
+                    k
+                    for k in keep
+                    if (f := state.files.get(k)) is None or len(f["done"]) < f["nchunks"]
+                ]
+                if missing:
+                    return self.json(409, {"error": "incomplete", "fids": missing})
+                new_entries = []
+                for fid in dict.fromkeys(keep):
+                    f = state.files.get(fid)
+                    if f is None:
+                        continue
+                    dest = unique_path(state.out_dir, f["name"])
+                    f["part"].rename(dest)
+                    f["meta"].unlink(missing_ok=True)
+                    entry = {
+                        "id": secrets.token_hex(8),
+                        "name": dest.name,
+                        "path": str(dest),
+                        "size": f["size"],
+                        "sender": f.get("sender", "agent"),
+                        "uploaded_at": iso_now(),
+                    }
+                    state.saved.append(entry)
+                    new_entries.append(entry)
+                    log(f"saved: {dest}  ({human(f['size'])})")
+                for fid, f in state.files.items():
+                    if fid not in keep:
+                        f["part"].unlink(missing_ok=True)
+                        f["meta"].unlink(missing_ok=True)
+                state.files = {}
+                state.write_status_locked()
+                files = [public_file(e, self.is_local()) for e in new_entries]
+            self.json(200, {"ok": True, "files": files})
+
+    return Handler
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, TimeoutError, BrokenPipeError)):
+            return
+        log(f"error handling request: {exc!r}\n{traceback.format_exc()}")
+
+
+def find_cloudflared() -> str:
+    explicit = os.environ.get("AGENT_LINK_CLOUDFLARED")
+    if explicit:
+        return explicit
+    if exe := shutil.which("cloudflared"):
+        return exe
+    candidates = []
+    store = Path("/nix/store")
+    if store.is_dir():
+        try:
+            candidates = sorted(
+                store.glob("*-cloudflared-*/bin/cloudflared"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+        except OSError:
+            candidates = []
+    if candidates:
+        return str(candidates[0])
+    raise StartupError(
+        "cloudflared not found. Install it (for example: nix shell nixpkgs#cloudflared, "
+        "brew install cloudflared), or use --quick/--local with cloudflared on PATH."
+    )
+
+
+def start_tunnel(port: int, name: str | None = None, hostname: str | None = None) -> tuple[subprocess.Popen, str]:
+    cf = find_cloudflared()
+    origin = f"http://127.0.0.1:{port}"
+    if name:
+        cmd = [cf, "tunnel", "--no-autoupdate", "run", "--url", origin, name]
+        log(f"starting named tunnel '{name}' -> https://{hostname} ...")
+    else:
+        cmd = [cf, "tunnel", "--no-autoupdate", "--url", origin]
+        log("starting Cloudflare quick tunnel ...")
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    url_re = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+    found: list[str] = [f"https://{hostname}"] if name else []
+    ready = threading.Event()
+    tail: list[str] = []
+
+    def pump():
+        assert proc.stderr
+        for line in proc.stderr:
+            tail.append(line.rstrip())
+            del tail[:-20]
+            if not found and (m := url_re.search(line)):
+                found.append(m.group(0))
+            if found and "Registered tunnel connection" in line:
+                ready.set()
+        ready.set()
+
+    threading.Thread(target=pump, daemon=True).start()
+    ready.wait(timeout=120)
+    if not found or proc.poll() is not None:
+        stop_proc(proc)
+        raise StartupError("failed to start tunnel:\n" + "\n".join(tail))
+    # Fresh trycloudflare hostnames (and brand-new DNS routes) can take a few
+    # seconds to resolve; wait briefly so the first guest request does not fail.
+    host = urlparse(found[0]).hostname
+    resolve_deadline = time.time() + 8
+    while host and time.time() < resolve_deadline:
+        try:
+            socket.getaddrinfo(host, 443)
+            break
+        except OSError:
+            time.sleep(0.5)
+    return proc, found[0]
+
+
+def stop_proc(proc: subprocess.Popen | None) -> None:
+    if proc and proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+
+def resolve_tunnel(args) -> tuple[str | None, str | None, str | None]:
+    """Return (tunnel, hostname, error) for non-local, non-quick modes."""
+    if args.local or args.quick:
+        return None, None, None
+    cfg = load_config_file()
+    tunnel = args.tunnel or os.environ.get("AGENT_LINK_TUNNEL") or cfg.get("AGENT_LINK_TUNNEL")
+    hostname = args.hostname or os.environ.get("AGENT_LINK_HOSTNAME") or cfg.get("AGENT_LINK_HOSTNAME")
+    if not tunnel and not hostname:
+        return None, None, "needs_setup"
+    if not tunnel or not hostname:
+        return tunnel, hostname, "--tunnel and --hostname must be configured together"
+    return tunnel, hostname, None
+
+
+def setup_error_payload() -> dict:
+    script = shlex.quote(str(Path(__file__).resolve()))
+    return {
+        "ok": False,
+        "needs_setup": True,
+        "error": (
+            "No Cloudflare tunnel is configured yet. Read references/setup.md, ask the user "
+            "which Cloudflare-managed hostname to use, then run: "
+            f"{script} setup <hostname>"
+        ),
+        "guide": "references/setup.md",
+        "setup_cmd": f"{script} setup <hostname>",
+    }
+
+
+def cmd_serve(args) -> int:
+    token = args.token or make_token()
+    state_file = Path(args.state_file) if args.state_file else state_dir() / f"{token}.json"
+    existing: dict | None = None
+    if getattr(args, "resume", False):
+        try:
+            existing = json.loads(state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(json.dumps({"ok": False, "error": f"cannot load session state: {exc}"}, ensure_ascii=False))
+            return 1
+        if existing.get("status") in ("closed", "done"):
+            print(json.dumps({"ok": False, "error": "session is closed"}, ensure_ascii=False))
+            return 1
+        now = time.time()
+        reason = None
+        if existing.get("status") == "expired":
+            reason = existing.get("error") or "link expired"
+        elif existing.get("expires_ts") and now > float(existing["expires_ts"]):
+            reason = "link expired"
+        elif existing.get("idle_expires_ts") and now > float(existing["idle_expires_ts"]):
+            reason = "idle timeout"
+        if reason:
+            existing["status"] = "expired"
+            existing["error"] = reason
+            existing.pop("process_alive", None)
+            tmp = state_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(state_file)
+            print(json.dumps({"ok": False, "status": "expired", "error": reason}, ensure_ascii=False))
+            return 1
+        out_dir = Path(existing.get("out_dir") or (default_out_root() / token[:8]))
+        staging = Path(
+            existing.get("staging")
+            or (out_dir / ".incoming" if args.out else default_out_root() / ".incoming")
+        )
+    elif args.out:
+        out_dir = args.out.expanduser()
+        staging = out_dir / ".incoming"
+    else:
+        out_dir = default_out_root() / token[:8]
+        staging = default_out_root() / ".incoming"
+    max_bytes = int(args.max_gb * 1024**3) if args.max_gb > 0 else None
+    prune_staging(staging)
+    mode = "local" if args.local else ("quick" if args.quick else "named")
+    state = Session(
+        token,
+        out_dir,
+        staging,
+        max_bytes,
+        max(1, min(args.parallel, 16)),
+        args.expire,
+        state_file,
+        args.note,
+        idle_hours=args.idle,
+        mode=mode,
+    )
+    if existing is not None:
+        state.hydrate(existing)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    state.set_status("starting")
+
+    tunnel = hostname = None
+    if not args.local and not args.quick:
+        tunnel, hostname, err = resolve_tunnel(args)
+        if err:
+            if err == "needs_setup":
+                payload = setup_error_payload()
+                state.set_status("error", payload["error"])
+                if args.detach or args.json:
+                    print(json.dumps(payload, ensure_ascii=False))
+                else:
+                    print(payload["error"], file=sys.stderr)
+                return 1
+            state.set_status("error", err)
+            print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
+            return 1
+
+    state.tunnel_name = tunnel
+    script_bytes = Path(__file__).read_bytes()
+    httpd = Server(("127.0.0.1", args.port), make_handler(state, script_bytes))
+    port = httpd.server_address[1]
+    state.port = port
+    state.mode = mode
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    proc = None
+    stopped = threading.Event()
+
+    def on_signal(signum, frame):
+        stopped.set()
+
+    old_term = signal.signal(signal.SIGTERM, on_signal)
+    old_int = signal.signal(signal.SIGINT, on_signal)
+    try:
+        if args.local:
+            base = f"http://127.0.0.1:{port}"
+        else:
+            proc, base = start_tunnel(port, tunnel, hostname)
+        link = f"{base}/{token}"
+        local_url = f"http://127.0.0.1:{port}/{token}"
+        with state.lock:
+            state.link = link
+            state.local_url = local_url
+            state.message = default_message(link, state.note)
+            state.status = "active" if state.peer_seen else "waiting"
+            state.error = None
+            state.write_status_locked()
+            ready = state.snapshot_locked()
+        if not args.serve_child:
+            if args.json:
+                print(json.dumps(session_payload(ready, token), ensure_ascii=False), flush=True)
+            else:
+                print(f"\nChannel link: {link}\n\nForward this message:\n\n{state.message}\n", flush=True)
+        log(f"files will be saved to {out_dir}")
+
+        while not state.done.wait(timeout=0.5):
+            if stopped.is_set():
+                log("stopped")
+                state.set_status("stopped")
+                state.done.set()
+                break
+            now = time.time()
+            with state.lock:
+                expire_ts = state.expires_ts
+                idle_expire_ts = state.idle_expires_ts
+            if expire_ts is not None and now > expire_ts:
+                log("link expired")
+                state.set_status("expired", "link expired")
+                state.done.set()
+                break
+            if idle_expire_ts is not None and now > idle_expire_ts:
+                log("link expired (idle timeout)")
+                state.set_status("expired", "idle timeout")
+                state.done.set()
+                break
+            if proc and proc.poll() is not None:
+                log("tunnel exited unexpectedly")
+                state.set_status("error", "tunnel exited unexpectedly")
+                state.done.set()
+                break
+        if state.status in ("closed", "done"):
+            time.sleep(0.8)  # let the final response reach the peer
+    except StartupError as exc:
+        log(f"startup failed: {exc}")
+        state.set_status("error", str(exc))
+        return 1
+    except Exception as exc:
+        log(f"unexpected error: {exc!r}")
+        state.set_status("error", str(exc))
+        return 1
+    finally:
+        httpd.shutdown()
+        stop_proc(proc)
+        signal.signal(signal.SIGTERM, old_term)
+        signal.signal(signal.SIGINT, old_int)
+        with state.lock:
+            if state.status in ("starting", "waiting", "active"):
+                state.status = "stopped"
+                state.write_status_locked()
+            finished = state.status in ("closed", "done")
+            total = sum(f["size"] for f in state.saved)
+            files = list(state.saved)
+        if out_dir.exists() and not any(out_dir.iterdir()):
+            try:
+                out_dir.rmdir()
+            except OSError:
+                pass
+        if finished:
+            log(f"closed. {len(files)} file(s), {human(total)} in {out_dir}")
+        elif not state.done.is_set():
+            log("stopped before the channel closed.")
+    return 0 if state.status in ("closed", "done") else 1
+
+
+def make_token() -> str:
+    # letters+digits only: no '-'/'_' that chat apps might treat as link boundaries
+    return "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(24))
+
+
+def session_payload(snapshot: dict, token: str) -> dict:
+    script = shlex.quote(str(Path(__file__).resolve()))
+    payload = dict(snapshot)
+    payload["ok"] = True
+    payload["status_cmd"] = f"{script} status --token {token}"
+    payload["wait_cmd"] = f"{script} wait --token {token}"
+    payload["recv_cmd"] = f"{script} recv {token}"
+    payload["send_cmd"] = f"{script} send {token} --sender host '<text>'"
+    payload["stop_cmd"] = f"{script} stop {token}"
+    payload["resume_cmd"] = f"{script} resume {token}"
+    return payload
+
+
+def wait_child_ready(proc: subprocess.Popen, state_file: Path, log_file: Path, timeout: float = 120.0):
+    deadline = time.time() + timeout
+    data: dict | None = None
+    while time.time() < deadline:
+        if state_file.exists():
+            try:
+                data = json.loads(state_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = None
+            if data and data.get("pid") == proc.pid:
+                if data.get("status") in ("waiting", "active") and data.get("link"):
+                    return data, None
+                if data.get("status") in ("error", "expired", "closed"):
+                    return None, data.get("error") or f"session {data.get('status')}"
+            elif data and data.get("pid") != proc.pid:
+                # State file still belongs to a previous process (resume case).
+                data = None
+        if proc.poll() is not None:
+            time.sleep(0.1)
+            try:
+                last = json.loads(state_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                last = None
+            if (
+                last
+                and last.get("pid") == proc.pid
+                and last.get("status") in ("waiting", "active")
+                and last.get("link")
+            ):
+                return last, None
+            error = None
+            if last and last.get("pid") == proc.pid:
+                error = last.get("error") or (f"session {last.get('status')}" if last.get("status") else None)
+            return None, error or "failed to start channel"
+        time.sleep(0.2)
+    stop_proc(proc)
+    return None, "timed out starting channel"
+
+
+def print_start_error(log_file: Path, error: str) -> None:
+    tail = ""
+    try:
+        tail = "\n".join(log_file.read_text(encoding="utf-8").splitlines()[-20:])
+    except OSError:
+        pass
+    print(
+        json.dumps(
+            {
+                "ok": False,
+                "error": error,
+                "log_file": str(log_file),
+                "log_tail": tail,
+            },
+            ensure_ascii=False,
+        )
+    )
+
+
+def cmd_receive(args) -> int:
+    if args.serve_child:
+        return cmd_serve(args)
+    if not args.local and not args.quick:
+        _, _, err = resolve_tunnel(args)
+        if err:
+            if err == "needs_setup":
+                print(json.dumps(setup_error_payload(), ensure_ascii=False))
+            else:
+                print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
+            return 1
+    token = make_token()
+    if not args.detach:
+        args.token = token
+        return cmd_serve(args)
+
+    sessions = state_dir()
+    sessions.mkdir(parents=True, exist_ok=True)
+    state_file = sessions / f"{token}.json"
+    log_file = sessions / f"{token}.log"
+    script_path = str(Path(__file__).resolve())
+    cmd = [
+        sys.executable,
+        script_path,
+        "receive",
+        "--serve-child",
+        "--token",
+        token,
+        "--state-file",
+        str(state_file),
+        "--expire",
+        str(args.expire),
+        "--idle",
+        str(args.idle),
+        "--max-gb",
+        str(args.max_gb),
+        "--parallel",
+        str(args.parallel),
+    ]
+    if args.out:
+        cmd += ["--out", str(args.out)]
+    if args.port:
+        cmd += ["--port", str(args.port)]
+    if args.local:
+        cmd += ["--local"]
+    if args.quick:
+        cmd += ["--quick"]
+    else:
+        tunnel, hostname, _ = resolve_tunnel(args)
+        if tunnel and hostname:
+            cmd += ["--tunnel", tunnel, "--hostname", hostname]
+    if args.note:
+        cmd += ["--note", args.note]
+
+    try:
+        with open(log_file, "ab") as log_handle:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                close_fds=True,
+            )
+    except OSError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+
+    data, error = wait_child_ready(proc, state_file, log_file)
+    if not data:
+        if proc.poll() is None:
+            stop_proc(proc)
+        print_start_error(log_file, error or "failed to start upload link")
+        return 1
+
+    print(json.dumps(session_payload(data, token), ensure_ascii=False))
+    return 0
+
+
+def resolve_state_path(session_arg: str | None) -> Path | None:
+    if session_arg:
+        token = session_arg
+        if token.startswith(("http://", "https://")):
+            token = urllib.parse.urlparse(token).path.rstrip("/").split("/")[-1]
+        path = state_dir() / f"{token}.json"
+        return path if path.exists() else None
+    try:
+        files = sorted(state_dir().glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return None
+    return files[0] if files else None
+
+
+def read_state(path: Path) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    pid = data.get("pid")
+    alive = False
+    if isinstance(pid, int):
+        try:
+            os.kill(pid, 0)
+            alive = True
+        except OSError:
+            alive = False
+    data["process_alive"] = alive
+    now = time.time()
+    status = data.get("status")
+    deadlines = [
+        float(v)
+        for v in (data.get("expires_ts"), data.get("idle_expires_ts"))
+        if isinstance(v, (int, float))
+    ]
+    expired_now = bool(deadlines) and now > min(deadlines)
+    data["active"] = bool(alive and status in ("waiting", "active") and not expired_now)
+    data.setdefault("peer_seen", False)
+    return data
+
+
+def resolve_channel_url(target: str) -> str:
+    if target.startswith(("http://", "https://")):
+        return target.rstrip("/")
+    path = state_dir() / f"{target}.json"
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if data.get("local_url"):
+            return str(data["local_url"]).rstrip("/")
+        if data.get("link"):
+            return str(data["link"]).rstrip("/")
+    raise UploadError(f"unknown session or link: {target}")
+
+
+def host_headers(target: str) -> dict:
+    """Mark CLI calls addressed by local session token as host activity.
+
+    Full link URLs are treated as peer traffic; raw API guests also omit this
+    header. It is activity attribution for status/peer_seen, not authentication.
+    """
+    target = str(target)
+    if target.startswith(("http://", "https://")):
+        return {}
+    return {"X-Agent-Link-Role": "host"} if resolve_state_path(target) else {}
+
+
+def cmd_status(args) -> int:
+    path = resolve_state_path(args.session)
+    if not path:
+        print(json.dumps({"ok": False, "error": "session not found"}, ensure_ascii=False))
+        return 1
+    try:
+        data = read_state(path)
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_wait(args) -> int:
+    path = resolve_state_path(args.session)
+    if not path:
+        print(json.dumps({"ok": False, "error": "session not found"}, ensure_ascii=False))
+        return 1
+    deadline = time.time() + args.timeout
+    while True:
+        try:
+            data = read_state(path)
+        except (OSError, ValueError) as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            return 1
+        status = data.get("status")
+        if status not in ("starting", "waiting", "active"):
+            print(json.dumps(data, ensure_ascii=False))
+            return 0 if status in ("closed", "done") else 1
+        if not data.get("process_alive"):
+            time.sleep(0.2)
+            try:
+                data = read_state(path)
+            except (OSError, ValueError):
+                pass
+            if data.get("status") not in ("starting", "waiting", "active"):
+                continue
+            print(json.dumps({**data, "ok": False, "error": "session process is not running"}, ensure_ascii=False))
+            return 1
+        if time.time() >= deadline:
+            print(json.dumps({**data, "timeout": True}, ensure_ascii=False))
+            return 124
+        time.sleep(args.interval)
+
+
+def cmd_stop(args) -> int:
+    path = resolve_state_path(args.session)
+    if not path:
+        print(json.dumps({"ok": False, "error": "session not found"}, ensure_ascii=False))
+        return 1
+    try:
+        data = read_state(path)
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+    if data.get("process_alive") and isinstance(data.get("pid"), int):
+        try:
+            os.kill(data["pid"], signal.SIGTERM)
+        except OSError:
+            pass
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            time.sleep(0.1)
+            try:
+                fresh = read_state(path)
+            except (OSError, ValueError):
+                break
+            if not fresh.get("process_alive"):
+                break
+    try:
+        data = read_state(path)
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+    result = dict(data)
+    result["stopped"] = not data.get("process_alive")
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if not data.get("process_alive") else 1
+
+
+def cmd_resume(args) -> int:
+    path = resolve_state_path(args.session)
+    if not path:
+        print(json.dumps({"ok": False, "error": "session not found"}, ensure_ascii=False))
+        return 1
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        data = read_state(path)
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+    token = data.get("token") or path.stem
+    status = data.get("status")
+    if status in ("closed", "done"):
+        print(json.dumps({"ok": False, "status": status, "error": "session is closed"}, ensure_ascii=False))
+        return 1
+    now = time.time()
+    reason = None
+    if status == "expired":
+        reason = data.get("error") or "link expired"
+    elif data.get("expires_ts") and now > float(data["expires_ts"]):
+        reason = "link expired"
+    elif data.get("idle_expires_ts") and now > float(data["idle_expires_ts"]):
+        reason = "idle timeout"
+    if reason:
+        raw["status"] = "expired"
+        raw["error"] = reason
+        raw.pop("process_alive", None)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+        print(json.dumps({"ok": False, "status": "expired", "error": reason}, ensure_ascii=False))
+        return 1
+    if data.get("process_alive"):
+        print(json.dumps({"ok": False, "error": "session is already running", "token": token}, ensure_ascii=False))
+        return 1
+
+    mode = data.get("mode", "named")
+    if mode == "quick":
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": (
+                        "quick tunnel links get a new URL when restarted, so they cannot be resumed. "
+                        "Configure a stable hostname with setup and open a new session."
+                    ),
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 1
+
+    script_path = str(Path(__file__).resolve())
+    max_bytes = data.get("max_bytes")
+    max_gb = (float(max_bytes) / (1024**3)) if max_bytes is not None else 0.0
+    cmd = [
+        sys.executable,
+        script_path,
+        "receive",
+        "--serve-child",
+        "--resume",
+        "--token",
+        token,
+        "--state-file",
+        str(path),
+        "--expire",
+        str(data.get("expire_hours", 0) or 0),
+        "--idle",
+        str(data.get("idle_hours", 0) or 0),
+        "--max-gb",
+        str(max_gb),
+        "--parallel",
+        str(data.get("parallel") or 4),
+    ]
+    if mode == "local":
+        port = data.get("port")
+        if not port:
+            print(json.dumps({"ok": False, "error": "local session has no saved port"}, ensure_ascii=False))
+            return 1
+        cmd += ["--local", "--port", str(port)]
+    else:
+        tunnel = args.tunnel or data.get("tunnel_name")
+        hostname = args.hostname or urlparse(data.get("link") or "").hostname
+        if not tunnel or not hostname:
+            print(json.dumps(setup_error_payload(), ensure_ascii=False))
+            return 1
+        cmd += ["--tunnel", tunnel, "--hostname", hostname]
+
+    log_file = state_dir() / f"{token}.log"
+    try:
+        with open(log_file, "ab") as log_handle:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                close_fds=True,
+            )
+    except OSError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+    ready, error = wait_child_ready(proc, path, log_file)
+    if not ready:
+        if proc.poll() is None:
+            stop_proc(proc)
+        print_start_error(log_file, error or "failed to resume session")
+        return 1
+    print(json.dumps(session_payload(ready, token), ensure_ascii=False))
+    return 0
+
+
+def http_json(url: str, payload: dict | None = None, method: str | None = None, raw: bytes | None = None,
+              headers: dict | None = None, timeout: float = 60.0) -> tuple[int, dict]:
+    data = raw if raw is not None else (json.dumps(payload).encode() if payload is not None else None)
+    req = urllib.request.Request(url, data=data, method=method or ("POST" if data is not None else "GET"))
+    if payload is not None:
+        req.add_header("Content-Type", "application/json")
+    if headers:
+        for k, v in headers.items():
+            req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = resp.status
+            body = resp.read()
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        body = exc.read()
+    try:
+        parsed = json.loads(body) if body else {}
+    except ValueError:
+        parsed = {"error": body.decode(errors="replace")[:500]}
+    return status, parsed if isinstance(parsed, dict) else {"data": parsed}
+
+
+def base36(n: int) -> str:
+    digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    if n == 0:
+        return "0"
+    out = ""
+    while n:
+        n, r = divmod(n, 36)
+        out = digits[r] + out
+    return out
+
+
+def expand_upload_files(inputs: list[str]) -> list[dict]:
+    entries: list[dict] = []
+    for item in inputs:
+        path = Path(item).expanduser()
+        if path.is_dir():
+            for child in sorted(path.rglob("*")):
+                if ".git" in child.parts:
+                    continue
+                if child.is_file():
+                    entries.append({"path": child.resolve(), "name": child.name})
+        elif path.is_file():
+            entries.append({"path": path.resolve(), "name": path.name})
+        else:
+            raise UploadError(f"file not found: {item}")
+    return entries
+
+
+def upload_files(link: str, inputs: list[str], sender: str = "agent", headers: dict | None = None) -> dict:
+    link = link.rstrip("/")
+    raw_entries = expand_upload_files(inputs)
+    if not raw_entries:
+        raise UploadError("no files to upload")
+    sender = safe_sender(sender)
+    status, begin = http_json(f"{link}/begin", payload={}, headers=headers)
+    if status == 410:
+        raise UploadError("channel closed or link expired")
+    if status != 200:
+        raise UploadError(f"could not start upload (HTTP {status}): {begin}")
+    chunk_size = int(begin.get("chunkSize") or CHUNK_SIZE)
+    parallel = max(1, min(int(begin.get("parallel") or 4), 16))
+    max_bytes = begin.get("maxBytes")
+    total = sum(e["path"].stat().st_size for e in raw_entries)
+    if max_bytes is not None and total > int(max_bytes):
+        raise UploadError(f"files total {human(total)}, exceeding link limit {human(int(max_bytes))}")
+
+    entries = []
+    for entry in raw_entries:
+        st = entry["path"].stat()
+        if st.st_size > MAX_FILE:
+            raise UploadError(f"file too large: {entry['name']}")
+        digest = hashlib.sha256((entry["name"] + str(entry["path"])).encode()).hexdigest()[:10]
+        fid = f"{base36(st.st_size)}-{base36(int(st.st_mtime))}-{digest}"
+        nchunks = max(1, -(-st.st_size // chunk_size))
+        entries.append(
+            {
+                "path": entry["path"],
+                "name": entry["name"],
+                "size": st.st_size,
+                "fid": fid,
+                "nchunks": nchunks,
+            }
+        )
+
+    status, st = http_json(f"{link}/status", payload={"fids": [e["fid"] for e in entries]}, headers=headers)
+    if status == 410:
+        raise UploadError("channel closed or link expired")
+    if status != 200:
+        raise UploadError(f"could not query upload status (HTTP {status}): {st}")
+    already = st.get("files", {})
+
+    tasks: list[tuple[dict, int]] = []
+    for entry in entries:
+        done = {int(x) for x in already.get(entry["fid"], [])}
+        for idx in range(entry["nchunks"]):
+            if idx not in done:
+                tasks.append((entry, idx))
+
+    print(f"Uploading {len(entries)} file(s), {human(total)}...", file=sys.stderr, flush=True)
+
+    def upload_chunk(entry: dict, idx: int) -> None:
+        offset = idx * chunk_size
+        want = min(chunk_size, entry["size"] - offset)
+        with open(entry["path"], "rb") as fh:
+            fh.seek(offset)
+            data = fh.read(want)
+        if len(data) != want:
+            raise UploadError(f"file changed while uploading: {entry['name']}")
+        sha = hashlib.sha256(data).hexdigest()
+        qs = urllib.parse.urlencode(
+            {
+                "fid": entry["fid"],
+                "index": idx,
+                "size": entry["size"],
+                "name": entry["name"],
+                "sender": sender,
+                "total": total,
+                "count": len(entries),
+                "sha": sha,
+            }
+        )
+        url = f"{link}/chunk?{qs}"
+        last_err = None
+        for attempt in range(1, CLIENT_RETRIES + 1):
+            try:
+                chunk_headers = {"Content-Type": "application/octet-stream"}
+                if headers:
+                    chunk_headers.update(headers)
+                code, body = http_json(
+                    url,
+                    raw=data,
+                    method="POST",
+                    headers=chunk_headers,
+                    timeout=CHUNK_TIMEOUT,
+                )
+                if code == 200:
+                    return
+                if code == 410:
+                    raise UploadError("channel closed or link expired")
+                if code in (409, 422, 429, 500, 502, 503, 504):
+                    last_err = body.get("error") or f"HTTP {code}"
+                else:
+                    raise UploadError(f"chunk upload failed (HTTP {code}): {body}")
+            except UploadError:
+                raise
+            except Exception as exc:  # network errors, timeouts
+                last_err = str(exc)
+            if attempt < CLIENT_RETRIES:
+                time.sleep(min(8, 2 ** (attempt - 1)))
+        raise UploadError(f"chunk {idx} of {entry['name']} failed after retries: {last_err}")
+
+    if tasks:
+        done_count = 0
+        total_chunks = len(tasks)
+        print_lock = threading.Lock()
+        executor = ThreadPoolExecutor(max_workers=parallel)
+        futures = [executor.submit(upload_chunk, entry, idx) for entry, idx in tasks]
+        try:
+            for fut in as_completed(futures):
+                fut.result()
+                with print_lock:
+                    done_count += 1
+                    pct = int(done_count * 100 / total_chunks)
+                    if pct >= 25 and done_count < total_chunks:
+                        print(f"  {pct}% ({done_count}/{total_chunks} chunks)", file=sys.stderr, flush=True)
+        except Exception:
+            executor.shutdown(wait=False, cancel_futures=True)
+            raise
+        executor.shutdown(wait=True)
+
+    status, fin = http_json(
+        f"{link}/finish",
+        payload={"fids": [e["fid"] for e in entries]},
+        headers=headers,
+        timeout=120.0,
+    )
+    if status == 410:
+        raise UploadError("channel closed or link expired")
+    if status != 200:
+        raise UploadError(f"could not finish upload (HTTP {status}): {fin}")
+    return {
+        "ok": True,
+        "link": link,
+        "files": fin.get("files", []),
+    }
+
+
+def cmd_upload(args) -> int:
+    try:
+        url = resolve_channel_url(args.target)
+        result = upload_files(url, args.files, args.sender, headers=host_headers(args.target))
+    except UploadError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": f"unexpected error: {exc}"}, ensure_ascii=False))
+        return 1
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def cmd_send(args) -> int:
+    try:
+        url = resolve_channel_url(args.target)
+        text = " ".join(args.text)
+        status, data = http_json(
+            f"{url}/message",
+            payload={"sender": args.sender, "text": text},
+            headers=host_headers(args.target),
+        )
+        if status != 200:
+            raise UploadError(data.get("error") or f"HTTP {status}")
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+    print(json.dumps(data, ensure_ascii=False))
+    return 0
+
+
+def cmd_recv(args) -> int:
+    try:
+        url = resolve_channel_url(args.target)
+        deadline = time.time() + args.wait if args.wait > 0 else time.time()
+        while True:
+            qs = urllib.parse.urlencode({"after": args.after})
+            status, data = http_json(
+                f"{url}/messages?{qs}", headers=host_headers(args.target), timeout=30.0
+            )
+            if status != 200:
+                raise UploadError(data.get("error") or f"HTTP {status}")
+            if data.get("messages") or args.wait <= 0 or time.time() >= deadline:
+                break
+            remaining = max(0.0, deadline - time.time())
+            time.sleep(min(args.interval, remaining))
+        if args.wait > 0 and not data.get("messages"):
+            data["timeout"] = True
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+    print(json.dumps(data, ensure_ascii=False))
+    return 0
+
+
+def http_download(
+    url: str, tmp: Path, timeout: float = 300.0, headers: dict | None = None
+) -> None:
+    req = urllib.request.Request(url)
+    for key, value in (headers or {}).items():
+        req.add_header(key, value)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp, "wb") as out:
+            shutil.copyfileobj(resp, out, COPY_BUF)
+    except urllib.error.HTTPError as exc:
+        body = exc.read()
+        try:
+            detail = json.loads(body).get("error")
+        except ValueError:
+            detail = body.decode(errors="replace")[:300]
+        raise UploadError(detail or f"HTTP {exc.code}") from exc
+
+
+def cmd_download(args) -> int:
+    try:
+        url = resolve_channel_url(args.target)
+        headers = host_headers(args.target)
+        status, data = http_json(f"{url}/files", headers=headers)
+        if status != 200:
+            raise UploadError(data.get("error") or f"HTTP {status}")
+        files = data.get("files", [])
+        wanted = list(dict.fromkeys(args.id or []))
+        if wanted:
+            files = [f for f in files if f.get("id") in wanted]
+        out_dir = Path(args.out).expanduser() if args.out else (default_out_root() / "downloads")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        saved = []
+        for entry in files:
+            fid = entry.get("id")
+            name = safe_name(entry.get("name", "file"))
+            dest = unique_path(out_dir, name)
+            tmp = dest.with_name(dest.name + ".part")
+            qs = urllib.parse.urlencode({"id": fid})
+            http_download(f"{url}/file?{qs}", tmp, headers=headers)
+            expected = entry.get("size")
+            if isinstance(expected, int) and tmp.stat().st_size != expected:
+                tmp.unlink(missing_ok=True)
+                raise UploadError(f"size mismatch downloading {name}")
+            tmp.replace(dest)
+            saved.append(
+                {
+                    "id": fid,
+                    "name": dest.name,
+                    "path": str(dest),
+                    "size": dest.stat().st_size,
+                }
+            )
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+    print(json.dumps({"ok": True, "out_dir": str(out_dir), "files": saved}, ensure_ascii=False))
+    return 0
+
+
+def cmd_close(args) -> int:
+    if not args.target.startswith(("http://", "https://")):
+        path = resolve_state_path(args.target)
+        if path:
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                data = read_state(path)
+            except (OSError, ValueError) as exc:
+                print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+                return 1
+            status = data.get("status")
+            if status in ("closed", "done"):
+                print(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "status": "closed",
+                            "closed_by": data.get("closed_by"),
+                            "already_closed": True,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                return 0
+            if status == "expired":
+                print(json.dumps({"ok": False, "status": "expired", "error": "session expired"}, ensure_ascii=False))
+                return 1
+            if not data.get("process_alive"):
+                raw["status"] = "closed"
+                raw["closed_by"] = safe_sender(args.sender)
+                raw["error"] = None
+                raw.pop("process_alive", None)
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+                tmp.replace(path)
+                print(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "status": "closed",
+                            "closed_by": raw["closed_by"],
+                            "offline": True,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                return 0
+    try:
+        url = resolve_channel_url(args.target)
+        status, data = http_json(
+            f"{url}/close",
+            payload={"sender": args.sender},
+            headers=host_headers(args.target),
+        )
+        if status != 200:
+            raise UploadError(data.get("error") or f"HTTP {status}")
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+    print(json.dumps(data, ensure_ascii=False))
+    return 0
+
+
+def cmd_setup(args) -> int:
+    cfg_path = config_path()
+    if not args.hostname:
+        existing = load_config_file(cfg_path)
+        configured = bool(existing.get("AGENT_LINK_HOSTNAME") and existing.get("AGENT_LINK_TUNNEL"))
+        print(
+            json.dumps(
+                {
+                    "ok": configured,
+                    "configured": configured,
+                    "config": str(cfg_path),
+                    "hostname": existing.get("AGENT_LINK_HOSTNAME"),
+                    "tunnel": existing.get("AGENT_LINK_TUNNEL"),
+                    "needs_hostname": not configured,
+                    "hint": "Ask the user which Cloudflare-managed hostname to use, then run: agent-link setup <hostname>",
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0 if configured else 1
+
+    hostname = args.hostname.strip().lower().rstrip(".")
+    if not HOSTNAME_RE.fullmatch(hostname):
+        print(json.dumps({"ok": False, "error": f"invalid hostname: {args.hostname}"}, ensure_ascii=False))
+        return 1
+    tunnel = args.tunnel or "agent-link"
+    if not TUNNEL_RE.fullmatch(tunnel):
+        print(json.dumps({"ok": False, "error": f"invalid tunnel name: {tunnel}"}, ensure_ascii=False))
+        return 1
+
+    try:
+        cf = find_cloudflared()
+    except StartupError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
+
+    cert = Path.home() / ".cloudflared" / "cert.pem"
+    steps = []
+    if not cert.exists():
+        print("Cloudflare login required; complete the browser login that opens now...", file=sys.stderr, flush=True)
+        login = subprocess.run([cf, "tunnel", "login"], stdout=sys.stderr, stderr=sys.stderr)
+        if login.returncode != 0:
+            print(json.dumps({"ok": False, "error": "cloudflared tunnel login failed"}, ensure_ascii=False))
+            return 1
+        steps.append("logged in")
+
+    info = subprocess.run([cf, "tunnel", "info", tunnel], capture_output=True, text=True)
+    if info.returncode != 0:
+        created = subprocess.run([cf, "tunnel", "create", tunnel], capture_output=True, text=True)
+        if created.returncode != 0:
+            output = (created.stdout + created.stderr)[-1200:]
+            print(json.dumps({"ok": False, "error": "failed to create tunnel", "output": output}, ensure_ascii=False))
+            return 1
+        steps.append(f"created tunnel {tunnel}")
+    else:
+        steps.append(f"reusing tunnel {tunnel}")
+
+    route = subprocess.run(
+        [cf, "tunnel", "route", "dns", "--overwrite-dns", tunnel, hostname],
+        capture_output=True,
+        text=True,
+    )
+    if route.returncode != 0:
+        output = (route.stdout + route.stderr)[-1200:]
+        print(json.dumps({"ok": False, "error": "failed to route DNS", "output": output}, ensure_ascii=False))
+        return 1
+    steps.append(f"routed {hostname} -> tunnel {tunnel}")
+
+    try:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(f"AGENT_LINK_TUNNEL={tunnel}\nAGENT_LINK_HOSTNAME={hostname}\n", encoding="utf-8")
+    except OSError as exc:
+        print(json.dumps({"ok": False, "error": f"failed to write config: {exc}"}, ensure_ascii=False))
+        return 1
+
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "configured": True,
+                "tunnel": tunnel,
+                "hostname": hostname,
+                "config": str(cfg_path),
+                "link_base": f"https://{hostname}",
+                "steps": steps,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Temporary AI-to-AI channel (messages + files) over HTTP/Cloudflare Tunnel.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    receive = sub.add_parser("receive", aliases=["open"], help="open a channel and wait for the peer")
+    receive.add_argument("-o", "--out", type=Path, help="directory for received files (default: /tmp/agent-link/<token>)")
+    receive.add_argument("-e", "--expire", type=float, default=168, help="absolute hours until the link expires, 0 = never (default: 168 = 7 days)")
+    receive.add_argument("-i", "--idle", type=float, default=72, help="idle hours after the last activity before expiry, 0 = never (default: 72)")
+    receive.add_argument("-m", "--max-gb", type=float, default=50, help="max total upload size in GB, 0 = unlimited (default: 50)")
+    receive.add_argument("-j", "--parallel", type=int, default=4, help="parallel chunk uploads for the client (default: 4)")
+    receive.add_argument("-p", "--port", type=int, default=0, help="local port (default: random)")
+    receive.add_argument("--note", default="", help="task/context shown to the peer AI in the link instructions")
+    receive.add_argument("--local", action="store_true", help="serve on localhost only (for testing)")
+    receive.add_argument("--quick", action="store_true", help="force a random trycloudflare.com quick tunnel")
+    receive.add_argument("--tunnel", default=None, help="named Cloudflare tunnel (env/config: AGENT_LINK_TUNNEL)")
+    receive.add_argument("--hostname", default=None, help="public hostname for the named tunnel (env/config: AGENT_LINK_HOSTNAME)")
+    receive.add_argument("--detach", action="store_true", help="start in the background and print JSON with the link")
+    receive.add_argument("--json", action="store_true", help="print the ready payload as JSON in foreground mode")
+    receive.add_argument("--serve-child", action="store_true", help=argparse.SUPPRESS)
+    receive.add_argument("--resume", action="store_true", help=argparse.SUPPRESS)
+    receive.add_argument("--token", default=None, help=argparse.SUPPRESS)
+    receive.add_argument("--state-file", default=None, help=argparse.SUPPRESS)
+
+    status = sub.add_parser("status", help="show a session's state, messages and files as JSON")
+    status.add_argument("session", nargs="?", help="token or full link (default: latest session)")
+    status.add_argument("--token", dest="session", help="session token (alias for the positional session)")
+
+    stop = sub.add_parser("stop", help="stop the server without closing the link (resume later)")
+    stop.add_argument("session", nargs="?", help="token or full link (default: latest session)")
+
+    resume = sub.add_parser("resume", help="reopen a stopped session with the same link")
+    resume.add_argument("session", help="session token or link")
+    resume.add_argument("--tunnel", default=None, help="override named tunnel on resume")
+    resume.add_argument("--hostname", default=None, help="override hostname on resume")
+
+    wait = sub.add_parser("wait", help="wait until the channel closes/expires")
+    wait.add_argument("session", nargs="?", help="token or full link (default: latest session)")
+    wait.add_argument("--token", dest="session", help="session token (alias for the positional session)")
+    wait.add_argument("--timeout", type=float, default=300, help="seconds to wait (default: 300)")
+    wait.add_argument("--interval", type=float, default=1.0, help="poll interval in seconds")
+
+    send = sub.add_parser("send", help="send a message to the channel")
+    send.add_argument("target", help="full link or local session token")
+    send.add_argument("text", nargs="+")
+    send.add_argument("--sender", default="agent")
+
+    recv = sub.add_parser("recv", help="read messages and the file list from the channel")
+    recv.add_argument("target", help="full link or local session token")
+    recv.add_argument("--after", type=int, default=0, help="return messages with seq greater than N")
+    recv.add_argument("--wait", type=float, default=0, help="poll up to SECONDS for new messages")
+    recv.add_argument("--interval", type=float, default=1.0)
+
+    upload = sub.add_parser("upload", help="upload files to the channel")
+    upload.add_argument("target", help="full link or local session token")
+    upload.add_argument("files", nargs="+")
+    upload.add_argument("--sender", default="agent")
+
+    download = sub.add_parser("download", help="download files shared on the channel")
+    download.add_argument("target", help="full link or local session token")
+    download.add_argument("--out", type=Path, help="destination directory (default: /tmp/agent-link/downloads)")
+    download.add_argument("--id", action="append", help="only download this file id (repeatable)")
+
+    close = sub.add_parser("close", help="close the channel")
+    close.add_argument("target", help="full link or local session token")
+    close.add_argument("--sender", default="agent")
+
+    setup = sub.add_parser("setup", help="configure a named Cloudflare tunnel and hostname once")
+    setup.add_argument("hostname", nargs="?", help="public hostname, e.g. send.example.com")
+    setup.add_argument("--tunnel", default="agent-link", help="tunnel name (default: agent-link)")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = sys.argv[1:] if argv is None else argv
+    if raw and raw[0].startswith(("http://", "https://")):
+        raw = ["upload", *raw]
+    parser = build_parser()
+    args = parser.parse_args(raw)
+    if args.command in ("receive", "open"):
+        return cmd_receive(args)
+    if args.command == "status":
+        return cmd_status(args)
+    if args.command == "wait":
+        return cmd_wait(args)
+    if args.command == "stop":
+        return cmd_stop(args)
+    if args.command == "resume":
+        return cmd_resume(args)
+    if args.command == "send":
+        return cmd_send(args)
+    if args.command == "recv":
+        return cmd_recv(args)
+    if args.command == "upload":
+        return cmd_upload(args)
+    if args.command == "download":
+        return cmd_download(args)
+    if args.command == "close":
+        return cmd_close(args)
+    if args.command == "setup":
+        return cmd_setup(args)
+    parser.error("unknown command")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
