@@ -185,6 +185,14 @@ def notify_arrival(kind: str, count: int) -> None:
         log(f"desktop notification unavailable: {exc}")
 
 
+def expiry_reason(now: float, absolute: float | None, idle: float | None) -> str | None:
+    if absolute is not None and now > absolute:
+        return "link expired"
+    if idle is not None and now > idle:
+        return "idle timeout"
+    return None
+
+
 class Session:
     def __init__(
         self,
@@ -248,6 +256,18 @@ class Session:
             self.last_activity_ts + self.idle_hours * 3600 if self.idle_hours > 0 else None
         )
         self.idle_expires_at = iso_from_ts(self.idle_expires_ts)
+
+    def ended_locked(self) -> bool:
+        if self.done.is_set():
+            return True
+        reason = expiry_reason(time.time(), self.expires_ts, self.idle_expires_ts)
+        if reason:
+            self.status, self.error = "expired", reason
+            self.done.set()
+            self.write_status_locked()
+            log(reason)
+            return True
+        return False
 
     def touch_locked(self, role: str = "peer") -> None:
         now = time.time()
@@ -441,6 +461,16 @@ class Session:
         return f
 
 
+def pwrite_all(fd: int, data: bytes, offset: int) -> None:
+    remaining = memoryview(data)
+    while remaining:
+        n = os.pwrite(fd, remaining, offset)
+        if n <= 0:
+            raise OSError("chunk write made no progress")
+        offset += n
+        remaining = remaining[n:]
+
+
 def save_meta(f: dict) -> None:
     tmp = f["meta"].with_suffix(".tmp")
     tmp.write_text(
@@ -601,9 +631,9 @@ def make_handler(state: Session):
                 if self.path not in ("/favicon.ico", "/robots.txt"):
                     log(f"404 from {self.who()}: {raw!r}  UA={self.headers.get('User-Agent', '')[:80]!r}")
                 return self.text(404, "not found")
-            if state.done.is_set():
-                return self.text(410, "agent-link: this channel is closed or the link has expired.\n")
             with state.lock:
+                if state.ended_locked():
+                    return self.gone()
                 role = self.request_role()
                 # The startup probe is not activity, even when resuming an idle session.
                 if state.status != "starting" or role != "host":
@@ -726,9 +756,9 @@ def make_handler(state: Session):
             if sub is None:
                 self.close_connection = True
                 return self.send(404, b"", close=True)
-            if state.done.is_set():
-                return self.gone()
             with state.lock:
+                if state.ended_locked():
+                    return self.gone()
                 state.touch_locked(self.request_role())
             if sub == "/begin" and method == "POST":
                 return self.begin()
@@ -831,11 +861,11 @@ def make_handler(state: Session):
                     return self.gone()
                 if state.max_bytes is not None and state.reserved + length > state.max_bytes:
                     return self.json(413, {"error": "total size limit exceeded"}, close=True)
-                state.reserved += length
-                state.active += 1
                 state.out_dir.mkdir(parents=True, exist_ok=True)
                 state.staging.mkdir(parents=True, exist_ok=True)
                 tmp = state.staging / f"simple-{secrets.token_hex(12)}.part"
+                state.reserved += length
+                state.active += 1
             log(f"receiving: {name}  ({human(length)})")
             written, digest = 0, hashlib.sha256()
             try:
@@ -847,32 +877,31 @@ def make_handler(state: Session):
                         fh.write(buf)
                         digest.update(buf)
                         written += len(buf)
-                        with state.lock:
-                            state.received += len(buf)
             except OSError as exc:
-                tmp.unlink(missing_ok=True)
                 with state.lock:
                     state.reserved -= length
                     state.active -= 1
+                tmp.unlink(missing_ok=True)
                 log(f"upload failed: {name}: {exc}")
-                self.close_connection = True
-                return
-            ok = written == length and (want_sha is None or digest.hexdigest() == want_sha)
+                return self.json(500, {"error": "upload failed"}, close=True)
             with state.lock:
                 state.active -= 1
-                if not ok:
+                if written != length or (want_sha and digest.hexdigest() != want_sha):
                     state.reserved -= length
-                    state.received -= written
                     tmp.unlink(missing_ok=True)
                     if written == length:
-                        log(f"checksum mismatch on {name}; asking for resend")
-                        self.json(422, {"error": "checksum mismatch"})
-                    else:
-                        log(f"incomplete upload for {name}: {written}/{length} bytes")
-                        self.close_connection = True
+                        return self.json(422, {"error": "checksum mismatch"})
+                    self.close_connection = True
                     return
-                dest = unique_path(state.out_dir, name)
-                tmp.rename(dest)
+                try:
+                    dest = unique_path(state.out_dir, name)
+                    tmp.rename(dest)
+                except OSError as exc:
+                    state.reserved -= length
+                    tmp.unlink(missing_ok=True)
+                    log(f"cannot save {name}: {exc}")
+                    return self.json(500, {"error": "cannot save upload"}, close=True)
+                state.received += written
                 entry = {
                     "id": secrets.token_hex(8),
                     "name": dest.name,
@@ -952,7 +981,12 @@ def make_handler(state: Session):
                         "sha": {},
                         "sender": sender,
                     }
-                    save_meta(f)
+                    try:
+                        save_meta(f)
+                    except OSError as exc:
+                        part.unlink(missing_ok=True)
+                        log(f"cannot start upload: {exc}")
+                        return self.json(500, {"error": "cannot create checkpoint"}, close=True)
                     state.files[fid] = f
                     state.reserved += size
                     log(f"receiving: {name}  ({human(size)})")
@@ -976,33 +1010,31 @@ def make_handler(state: Session):
                     while written < length:
                         buf = self.rfile.read(min(COPY_BUF, length - written))
                         if not buf:
-                            break
-                        os.pwrite(fd, buf, offset + written)
+                            self.close_connection = True
+                            return
+                        pwrite_all(fd, buf, offset + written)
                         digest.update(buf)
                         written += len(buf)
-                        with state.lock:
-                            state.received += len(buf)
                 finally:
                     os.close(fd)
-            except OSError:
-                pass
+                checksum = digest.hexdigest()
+                if want_sha is not None and checksum != want_sha:
+                    return self.json(422, {"error": "checksum mismatch"})
+                with state.lock:
+                    # Publish only after the checkpoint is on disk. Concurrent chunks
+                    # must retain the same shared file record and busy set.
+                    updated = dict(f, done=f["done"] | {index}, sha={**f["sha"], index: checksum})
+                    save_meta(updated)
+                    f.update(updated)
+                    state.received += written
+                    completed = len(f["done"])
+            except OSError as exc:
+                log(f"cannot store chunk {index}: {exc}")
+                return self.json(500, {"error": "chunk not committed; retry"}, close=True)
             finally:
-                ok = written == length and (want_sha is None or digest.hexdigest() == want_sha)
                 with state.lock:
                     f["busy"].discard(index)
-                    if ok:
-                        f["done"].add(index)
-                        f["sha"][index] = digest.hexdigest()
-                        save_meta(f)
-                    else:
-                        state.received -= written
-            if ok:
-                self.json(200, {"done": len(f["done"]), "chunks": nchunks})
-            elif written == length:
-                log(f"checksum mismatch on {f['name']} chunk {index}; asking for resend")
-                self.json(422, {"error": "checksum mismatch"})
-            else:
-                self.close_connection = True
+            self.json(200, {"done": completed, "chunks": nchunks})
 
         def finish_upload(self):
             body = self.read_json()
@@ -1164,29 +1196,16 @@ def cmd_serve(args) -> int:
     existing: dict | None = None
     if getattr(args, "resume", False):
         try:
-            existing = json.loads(state_file.read_text(encoding="utf-8"))
+            existing = read_state(state_file)
         except (OSError, ValueError) as exc:
             print(json.dumps({"ok": False, "error": f"cannot load session state: {exc}"}, ensure_ascii=False))
             return 1
         if existing.get("status") in ("closed", "done"):
             print(json.dumps({"ok": False, "error": "session is closed"}, ensure_ascii=False))
             return 1
-        now = time.time()
-        reason = None
-        if existing.get("status") == "expired":
-            reason = existing.get("error") or "link expired"
-        elif existing.get("expires_ts") and now > float(existing["expires_ts"]):
-            reason = "link expired"
-        elif existing.get("idle_expires_ts") and now > float(existing["idle_expires_ts"]):
-            reason = "idle timeout"
-        if reason:
-            existing["status"] = "expired"
-            existing["error"] = reason
-            existing.pop("process_alive", None)
-            tmp = state_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(state_file)
-            print(json.dumps({"ok": False, "status": "expired", "error": reason}, ensure_ascii=False))
+        if existing.get("status") == "expired" or existing["process_alive"]:
+            error = existing.get("error") or "session expired or already running"
+            print(json.dumps({"ok": False, "status": existing["status"], "error": error}))
             return 1
         out_dir = Path(existing.get("out_dir") or (default_out_root() / token[:8]))
     else:
@@ -1258,20 +1277,9 @@ def cmd_serve(args) -> int:
                 state.set_status("stopped")
                 state.done.set()
                 break
-            now = time.time()
             with state.lock:
-                expire_ts = state.expires_ts
-                idle_expire_ts = state.idle_expires_ts
-            if expire_ts is not None and now > expire_ts:
-                log("link expired")
-                state.set_status("expired", "link expired")
-                state.done.set()
-                break
-            if idle_expire_ts is not None and now > idle_expire_ts:
-                log("link expired (idle timeout)")
-                state.set_status("expired", "idle timeout")
-                state.done.set()
-                break
+                if state.ended_locked():
+                    break
             if proc and proc.poll() is not None:
                 log("tunnel exited unexpectedly")
                 state.set_status("error", "tunnel exited unexpectedly")
@@ -1495,15 +1503,15 @@ def read_state(path: Path) -> dict:
         except OSError:
             alive = False
     data["process_alive"] = alive
-    now = time.time()
     status = data.get("status")
-    deadlines = [
-        float(v)
-        for v in (data.get("expires_ts"), data.get("idle_expires_ts"))
-        if isinstance(v, (int, float))
-    ]
-    expired_now = bool(deadlines) and now > min(deadlines)
-    data["active"] = bool(alive and status in ("waiting", "active") and not expired_now)
+    # The live owner refreshes idle expiry in memory and checkpoints activity
+    # periodically. Only evaluate that persisted deadline once it has exited.
+    if status in ("waiting", "active", "starting", "stopped", "error"):
+        reason = expiry_reason(time.time(), data.get("expires_ts"),
+                               None if alive else data.get("idle_expires_ts"))
+        if reason:
+            data.update(status="expired", error=reason)
+    data["active"] = alive and data.get("status") in ("waiting", "active")
     data.setdefault("peer_seen", False)
     return data
 
@@ -1629,7 +1637,6 @@ def cmd_resume(args) -> int:
         print(json.dumps({"ok": False, "error": "session not found"}, ensure_ascii=False))
         return 1
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
         data = read_state(path)
     except (OSError, ValueError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
@@ -1639,22 +1646,8 @@ def cmd_resume(args) -> int:
     if status in ("closed", "done"):
         print(json.dumps({"ok": False, "status": status, "error": "session is closed"}, ensure_ascii=False))
         return 1
-    now = time.time()
-    reason = None
     if status == "expired":
-        reason = data.get("error") or "link expired"
-    elif data.get("expires_ts") and now > float(data["expires_ts"]):
-        reason = "link expired"
-    elif data.get("idle_expires_ts") and now > float(data["idle_expires_ts"]):
-        reason = "idle timeout"
-    if reason:
-        raw["status"] = "expired"
-        raw["error"] = reason
-        raw.pop("process_alive", None)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
-        print(json.dumps({"ok": False, "status": "expired", "error": reason}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "status": status, "error": data.get("error") or "link expired"}))
         return 1
     if data.get("process_alive"):
         print(json.dumps({"ok": False, "error": "session is already running", "token": token}, ensure_ascii=False))

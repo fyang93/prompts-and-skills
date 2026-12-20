@@ -68,9 +68,11 @@ def list_jobs(directory):
                     or type(due) is not int or not 0 < due <= MAX_DATE
                     or type(interval) is not int or (interval != 0 and interval < 1000)):
                 continue
-            # The consumer acknowledges recurring jobs by updating only the mtime.
             if interval:
-                last = round(path.stat().st_mtime * 1000)
+                try:
+                    last = int(path.with_suffix(".json.ack").read_text(encoding="ascii"))
+                except FileNotFoundError:
+                    last = path.stat().st_mtime_ns // 1_000_000  # Legacy schedules.
                 if last >= due:
                     due += ((last - due) // interval + 1) * interval
             yield dict(id=path.stem, label=job["label"], due=due, interval=interval)
@@ -95,6 +97,7 @@ def main():
         if path.is_symlink() or not path.is_file():
             raise ValueError("job not found")
         path.unlink()
+        path.with_suffix(".json.ack").unlink(missing_ok=True)
         return {"id": args.id}
 
     key = secrets.token_hex(8)

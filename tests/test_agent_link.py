@@ -1,4 +1,5 @@
 import hashlib
+import io
 import importlib.machinery
 import importlib.util
 import json
@@ -132,6 +133,72 @@ class UnitTests(unittest.TestCase):
         with mock.patch.object(module, "http_json", return_value=(200, wrong)):
             with self.assertRaises(module.StartupError):
                 module.wait_for_public_link(link)
+
+
+class UploadFailureTests(unittest.TestCase):
+    """Exercise handler I/O failures without relying on actual disk exhaustion."""
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, AGENT_LINK_SESSION_ID="", AGENT_LINK_NOTIFY="0"))
+        self.state = module.Session("test", root / "out", root / "parts", None, 1, 0)
+        handler = module.make_handler(self.state)
+        self.h = handler.__new__(handler)
+        self.h.client_address = ("127.0.0.1", 0)
+        self.h.json = mock.Mock()
+        self.data = b"test-data"
+        self.h.headers = {"Content-Length": str(len(self.data))}
+        self.h.rfile = io.BytesIO(self.data)
+        self.q = dict(fid="abc", index="0", size=str(len(self.data)), name="file",
+                      sha=hashlib.sha256(self.data).hexdigest())
+
+    def test_simple_interrupted_read_releases_bytes_and_slot(self):
+        self.h.rfile = mock.Mock()
+        self.h.rfile.read.side_effect = [self.data[:3], OSError("interrupted")]
+        self.h.upload_simple(self.q)
+        self.assertEqual((self.state.received, self.state.reserved, self.state.active), (0, 0, 0))
+        self.assertEqual(self.state.incoming_seq, 0)
+        self.assertEqual(list(self.state.staging.iterdir()), [])
+
+    def test_short_writes_are_completed_before_ack(self):
+        write = os.pwrite
+        with mock.patch.object(os, "pwrite", lambda fd, buf, pos: write(fd, buf[:3], pos)):
+            self.h.chunk(self.q)
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        self.h.read_json = lambda: {"fids": ["abc"]}
+        self.h.finish_upload()
+        self.assertEqual(Path(self.state.saved[0]["path"]).read_bytes(), self.data)
+        self.assertEqual(self.state.received, len(self.data))
+        self.assertEqual(self.state.incoming_seq, 1)
+
+    def check_retry(self):
+        f = self.state.files["abc"]
+        self.assertGreaterEqual(self.h.json.call_args.args[0], 500)
+        self.assertFalse(f["busy"] or f["done"] or f["sha"])
+        self.assertEqual(self.state.received, 0)
+        self.assertEqual(json.loads(f["meta"].read_text())["done"], [])
+        self.h.rfile = io.BytesIO(self.data)
+        self.h.chunk(self.q)
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        self.assertEqual(json.loads(f["meta"].read_text())["done"], [0])
+        self.assertEqual(self.state.received, len(self.data))
+
+    def test_zero_progress_write_is_retryable(self):
+        with mock.patch.object(os, "pwrite", return_value=0):
+            self.h.chunk(self.q)
+        self.check_retry()
+
+    def test_failed_checkpoint_is_retryable(self):
+        save = module.save_meta
+
+        def fail_on_completed_chunk(f):
+            if f["done"]:
+                raise OSError("no space")
+            save(f)
+
+        with mock.patch.object(module, "save_meta", fail_on_completed_chunk):
+            self.h.chunk(self.q)
+        self.check_retry()
 
 
 class ChannelTests(unittest.TestCase):
@@ -532,6 +599,29 @@ class ChannelTests(unittest.TestCase):
         self.cli_json("resume", data["token"])
         self.assertEqual(http_request(url, "PUT", b"b" * 800)[0], 413)
         self.assertEqual(http_request(url, "PUT", b"b" * 224)[0], 200)
+
+    def test_live_owner_wins_over_stale_idle_deadline(self):
+        data = self.start_channel(extra=("--idle", "0.0006"))
+        token = data["token"]
+        for _ in range(5):
+            time.sleep(0.65)
+            self.assertEqual(http_request(data["link"])[0], 200)
+        self.assertTrue(self.cli_json("status", token)["active"])
+        self.assertIn("running", self.cli_json("resume", token, expect=1)["error"])
+        self.assertEqual(self.cli_json("status", token)["status"], "active")
+
+    def test_stopped_expiry_agrees_for_status_wait_and_resume(self):
+        for key in ("expires_ts", "idle_expires_ts"):
+            token = self.start_channel()["token"]
+            self.cli_json("stop", token)
+            path = self.root / "state" / (token + ".json")
+            snapshot = json.loads(path.read_text())
+            snapshot[key] = time.time() - 1
+            path.write_text(json.dumps(snapshot))
+            for cmd in ("status", "wait", "resume"):
+                data = self.cli_json(cmd, token, expect=0 if cmd == "status" else 1)
+                self.assertEqual(data["status"], "expired")
+                self.assertIn("idle" if key.startswith("idle") else "expired", data["error"])
 
     def test_idle_timeout_expires_and_resume_rejects_expired(self):
         data = self.start_channel(extra=("--idle", "0.0001", "--expire", "0"))
