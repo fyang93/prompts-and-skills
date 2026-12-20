@@ -42,14 +42,16 @@ This is guidance, not enforcement. For a hard release condition, run the check a
 Each directory under [`packages/`](packages/) is a separate Pi package with its own manifest, version and bundled resources. Install the package directory, not the repository root.
 
 - [`pi-wake`](packages/pi-wake/) — wake the originating Pi session for timers and background events. Includes the extension, its companion skill and CLI.
+- [`pi-flex-footer`](packages/pi-flex-footer/) — automatically show the active model alongside usage stats on wide terminals and on its own line on narrow terminals.
 
-From a trusted checkout, install just pi-wake for the current user:
+From a trusted checkout, run just the command for the package you want to install for the current user:
 
 ```sh
+pi install "$PWD/packages/pi-flex-footer"
 pi install "$PWD/packages/pi-wake"
 ```
 
-For a single project, run `pi install --local /absolute/path/to/agent-kit/packages/pi-wake` from that project. Keep the checkout available: Pi loads local packages in place. Restart Pi or run `/reload` after installation. See the [package README](packages/pi-wake/README.md) for usage and the planned npm install command.
+For a single project, run `pi install --local /absolute/path/to/agent-kit/packages/<name>` from that project, replacing `<name>` with the package directory name. Keep the checkout available: Pi loads local packages in place. Restart Pi or run `/reload` after installation. See the [pi-flex-footer](packages/pi-flex-footer/README.md) or [pi-wake](packages/pi-wake/README.md) README for usage and the planned npm install command.
 
 ## Prompts
 

@@ -1,5 +1,5 @@
 {
-  "packages": ["../packages/pi-wake"],
+  "packages": ["../packages/pi-wake", "../packages/pi-flex-footer"],
   "skills": ["../skills"],
   "prompts": ["../prompts"]
 }
