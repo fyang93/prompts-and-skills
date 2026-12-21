@@ -35,6 +35,8 @@ export const operations = {
 export function validate(cmd) {
   if (!cmd?.session) throw Error("Missing Pi session.");
   if (!Object.hasOwn(operations, cmd.op)) throw Error("Unknown browse operation.");
+  if (cmd.prose !== undefined && (cmd.op !== "see" || typeof cmd.prose !== "boolean"))
+    throw Error("Prose is a read-only see option.");
   if (cmd.active !== undefined && (cmd.op !== "open" || typeof cmd.active !== "boolean"))
     throw Error("active is a boolean for open only.");
   if (cmd.trusted !== undefined && (typeof cmd.trusted !== "boolean" || !["click","fill","press"].includes(cmd.op)))

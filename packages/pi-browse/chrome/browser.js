@@ -5,7 +5,7 @@ import { page } from "./page.js";
 const stale = "Tab/document changed or unavailable. Run tabs, then see. Verify state before retrying.";
 /** @typedef {import("./protocol.js").Command} Command
  * @typedef {{id:number, session:string, url:string, documentId:string, revision:number,
- *   needsCheck?:string, snapshot?:{query:string,text:string,rows:boolean}, inspecting:number, since?:number, action?:number}} Handle
+ *   routed?:boolean, needsCheck?:string, snapshot?:{query:string,text:string,rows:boolean}, inspecting:number, since?:number, action?:number}} Handle
  * @typedef {{documentId:string, origin:string, pending:Map<string, number>, droppedThrough:number,
  *   log:Map<string, {seq:number, text:string, failure?:number}>}} Watch
  */
@@ -89,9 +89,12 @@ export function createBrowser(api) {
   /** @type {Map<number,string>} */
   const opened = new Map();
 
-  /** @param {number} id */
-  function invalidate(id) {
-    for (const [key, h] of handles) if (h.id === id) handles.delete(key);
+  /** @param {number} id @param {boolean} [routed] */
+  function invalidate(id, routed = false) {
+    for (const [key, h] of handles) if (h.id === id) {
+      h.routed = routed;
+      handles.delete(key);
+    }
     watches.delete(id);
     opened.delete(id);
     void debug?.release(id);
@@ -102,13 +105,14 @@ export function createBrowser(api) {
   api.tabs.onReplaced.addListener((_, old) => removed(old));
   const nav = api.webNavigation;
   /** @param {{frameId:number, tabId:number}} e */
-  const onNavigation = e => { if (e.frameId === 0) invalidate(e.tabId); };
+  const onRoute = e => { if (e.frameId === 0) invalidate(e.tabId, true); };
   nav.onCommitted.addListener(e => {
-    if (e.frameId === 0 && restrictions.get(e.tabId)?.documentId !== e.documentId) restrictions.delete(e.tabId);
-    onNavigation(e);
+    if (e.frameId !== 0) return;
+    if (restrictions.get(e.tabId)?.documentId !== e.documentId) restrictions.delete(e.tabId);
+    invalidate(e.tabId);
   });
-  nav.onHistoryStateUpdated.addListener(onNavigation);
-  nav.onReferenceFragmentUpdated.addListener(onNavigation);
+  nav.onHistoryStateUpdated.addListener(onRoute);
+  nav.onReferenceFragmentUpdated.addListener(onRoute);
 
   // Collect only fetch/XHR metadata for inspected main documents. Never headers,
   // bodies, URL credentials, query strings or requests belonging to another page.
@@ -331,7 +335,7 @@ export function createBrowser(api) {
           // A synchronous history change can invalidate the handle before
           // Chrome delivers the click receipt. Never transfer refs or inspect
           // the destination automatically, even within the same document.
-          if (cmd.op === "click" && !cmd.trusted && !result.error && result.text) {
+          if (h.routed && cmd.op === "click" && !cmd.trusted && !result.error && result.text) {
             const [f,live] = await Promise.all([frame(id),api.tabs.get(id).catch(()=>null)]);
             if (f?.documentId === documentId && live?.url === f.url && !live.pendingUrl &&
                 f.url !== url && new URL(f.url).origin === new URL(url).origin)

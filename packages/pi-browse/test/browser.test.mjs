@@ -83,8 +83,8 @@ test("discard missing, mismatched, late and invalidated execution results; never
 });
 
 test("a click with same-document route change can only hand off to a fresh read", async () => {
-  for (const fault of ["ok","pending","replaced","lost","error"]) {
-    const {api,key,call,frame,events}=fixture();
+  for (const fault of ["ok","pending","replaced","lost","error","disconnect"]) {
+    const {api,key,call,frame,events,run}=fixture();
     const tab=await key();
     await call("see",tab);
     const live=await api.tabs.get();
@@ -93,7 +93,8 @@ test("a click with same-document route change can only hand off to a fresh read"
     api.scripting.executeScript=async()=>{
       attempts++;
       live.url=frame.url="https://example.org/done?token=secret#private";
-      events.route({frameId:0,tabId:41});
+      if (fault==="disconnect") run.disconnect();
+      else events.route({frameId:0,tabId:41});
       if (fault==="pending") live.pendingUrl="https://example.org/wait";
       if (fault==="replaced") frame.documentId="other";
       if (fault==="lost") return [];
@@ -251,6 +252,8 @@ test("prose does not start traffic collection or clear a pending action", async 
   const {run,call,key,api}=fixture();
   const tab=await key();
   const read=()=>run({op:"see",session:"a",tab,prose:true});
+  await assert.rejects(run({op:"rows",session:"a",tab,match:"x",prose:true}),/read-only/);
+  await assert.rejects(run({op:"see",session:"a",tab,prose:"yes"}),/read-only/);
   await read();
   await assert.rejects(call("net",tab),/see first/);
   await assert.rejects(call("click",tab),/see again/);
