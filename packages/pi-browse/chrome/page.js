@@ -10,7 +10,8 @@ export async function page(cmd) {
   // element before mutation. Types disappear when Chrome serializes page().
   /** @typedef {HTMLElement & Partial<Pick<HTMLInputElement, "value"|"name"|"type"|"form"|"labels"|"alt"|"placeholder"|"checked"|"indeterminate"|"readOnly"|"required"|"validity"|"validationMessage"|"autocomplete">> & {href?:string}} Control
    * @typedef {{key:string, root:Document|ShadowRoot, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, region:Element|null, regionKey:string, published:boolean, recheck?:boolean, partial?:{line:string, end:number}, fields:Control[]}} Entry
-   * @typedef {{next:number, views:Map<string, WeakMap<Element, Entry>>, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
+   * @typedef {{session:string,ref:string,nav:WeakRef<HTMLElement>,table:WeakRef<Element>,number:string,next:string}} Pager
+   * @typedef {{next:number, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
   try {
     const { op, ref, session, value, match = "", offset = 0, limit = 4000 } = cmd;
     const samePage = () => cmd.expectedUrl === undefined || location.href === cmd.expectedUrl;
@@ -110,7 +111,7 @@ export async function page(cmd) {
       const options = is(el,"select")
         ? Array.from(el.options, o => [o.value, o.label, o.matches(":disabled")]) : null;
       return JSON.stringify([el.ownerDocument.URL, el.localName, el.type, el.id, el.name, el.href, el.getAttribute("role"),
-        label, options, owner(el)?.action, el.getAttribute("formaction"),
+        label, options, owner(el)?.action, el.getAttribute("formaction"), el.getAttribute("aria-controls"), el.getAttribute("aria-current"),
         html(row) ? [row.id, row.dataset.id, row.dataset.key, row.getAttribute("aria-rowindex"), row.innerText] : null,
         el.checked, el.indeterminate, el.getAttribute("aria-checked"), el.getAttribute("aria-pressed")]);
     }
@@ -466,12 +467,38 @@ export async function page(cmd) {
       }
       return feedback.concat(lines).join("\n");
     }
+    // A pager can replace all of its buttons on each turn. Only inspect a
+    // numeric marker on the original navigation landmark and original table.
+    /** @param {HTMLElement} nav @param {Element} table */
+    function pageNumber(nav, table) {
+      if (!connected(nav) || !visible(nav) || !connected(table) || !visible(table)) return;
+      const markers = nav.querySelectorAll('[aria-current="page"]');
+      const marker = markers[0];
+      if (markers.length !== 1 || !html(marker) || !visible(marker) || marker.childElementCount ||
+          !is(marker,"button") || marker.type !== "button" || marker.form || marker.isContentEditable ||
+          marker.closest("nav") !== nav || marker.ariaControlsElements?.length !== 1 ||
+          marker.ariaControlsElements[0] !== table) return;
+      const n = marker.innerText.trim();
+      if (/^[1-9]\d{0,8}$/.test(n)) return n;
+    }
     if (op === "see" || op === "rows" || op === "near") {
       if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 20000)
         return { error: "Use offset >= 0 and limit 1..20000." };
       if (op === "near" && restriction()) return {text:halt, checked:false, stopped:true, complete:false};
       const anchor = op === "near" ? find(ref) : undefined;
-      if (op === "near" && !anchor) return {error:"Original control unavailable. Use see."};
+      if (op === "near" && !anchor) {
+        const prev = state.pager;
+        if (prev && prev.session === session && prev.ref === ref && cmd.checkRef === ref && !needle && !offset) {
+          const nav = prev.nav.deref(), table = prev.table.deref();
+          const n = nav && table && pageNumber(nav,table);
+          const text = "Page marker: " + prev.number + " → " + n + ".";
+          if (n === prev.next && text.length <= limit) {
+            delete state.pager;
+            return {text,checked:true,stopped:false,complete:false};
+          }
+        }
+        return {error:"Original control unavailable. Use see."};
+      }
       const all = snapshot(anchor);
       const end = offset + limit;
       const more = end < all.length ? `\n… more: ${op} offset=${end}${needle ? " (same match)" : ""}` : "";
@@ -626,6 +653,11 @@ export async function page(cmd) {
       if (!formCurrent(el)) return changed;
       /** @type {{event?:MouseEvent}} */
       const captureResult = {};
+      delete state.pager;
+      const nav = is(el,"button") && el.type === "button" && !el.form && el.matches('[role="link"]')
+        ? el.closest("nav") : null;
+      const table = nav && el.ariaControlsElements?.length === 1 ? el.ariaControlsElements[0] : null;
+      const number = nav && table && is(table,"table") && pageNumber(nav,table);
       /** @param {MouseEvent} e */
       const capture = e => { captureResult.event = e; };
       el.addEventListener("click", capture, true);
@@ -634,6 +666,14 @@ export async function page(cmd) {
       if (!event) return { error: "Click not observed; check with see before retrying." };
       // Let queued microtasks update verification UI without waiting through navigation.
       await Promise.resolve();
+      if (!el.isConnected) {
+        nodes.delete(el);
+        if (number && nav && table && ref) {
+          const next = pageNumber(nav,table);
+          if (next && next !== number)
+            state.pager = {session,ref,nav:new WeakRef(nav),table:new WeakRef(table),number,next};
+        }
+      }
       return afterInput(`Click dispatched${event.defaultPrevented ? " (default prevented)" : ""}; verify with see.`);
     }
 

@@ -521,6 +521,43 @@ inPage("an absent or synthetic event cannot supply a trusted click receipt", asy
   }
 });
 
+inPage("a replaced page button can report a changed page marker but cannot hand off its ref", async () => {
+  for (const fault of ["ok","other session","other ref","form","new nav","new table","hidden","ambiguous","unchanged","challenge"]) {
+    const button = '<button type="button" role="link" aria-controls="grid"';
+    const current = n => button+' aria-current="page">'+n+'</button>';
+    const next = button+'>Next</button>';
+    document.body.innerHTML = '<table id="grid"><tr><td>private cell</td></tr></table><nav>' +
+      current(1)+next+'<textarea>private draft</textarea></nav>';
+    const nav = document.querySelector("nav");
+    if (fault === "form") document.body.appendChild(document.createElement("form")).append(nav);
+    const original = nav.lastElementChild.previousElementSibling;
+    let clicks = 0;
+    nav.addEventListener("click", () => {
+      clicks++;
+      nav.firstElementChild.outerHTML = current(fault === "unchanged" ? 1 : 2);
+      nav.querySelector("button:last-of-type").outerHTML = next;
+      if (fault === "new nav") nav.replaceWith(nav.cloneNode(true));
+      if (fault === "new table") document.querySelector("table").outerHTML='<table id="grid"></table>';
+      if (fault === "hidden") nav.hidden = true;
+      if (fault === "ambiguous") nav.insertAdjacentHTML("beforeend",current(3));
+    });
+    const ref = refOf(await see(fault === "form" ? {} : {match:"Next"}),"Next");
+    check((await run("click",{ref})).text, fault);
+    if (fault === "challenge") document.body.insertAdjacentHTML("beforeend","<h1>Access denied</h1>");
+    const result = await run("near",{ref,checkRef:fault === "other ref" ? "r0" : ref,
+      session:fault === "other session" ? "B" : "A"});
+    if (fault === "ok") {
+      check(result.checked && result.text === "Page marker: 1 → 2.",JSON.stringify(result));
+      check((await run("click",{ref})).error && clicks===1);
+      check(refOf(await see({match:"Next"}),"Next") !== ref);
+      nav.querySelector("button:last-of-type").replaceWith(original);
+      check((await run("click",{ref})).error && clicks===1,"detached button was rearmed");
+    } else {
+      check(!result.checked && !result.text?.includes("private"),fault);
+    }
+  }
+});
+
 inPage("scoped readback reports new controls but keeps neighboring drafts and nested records private", async () => {
   document.body.innerHTML = `
     <article data-id="A"><button>Expand</button>
