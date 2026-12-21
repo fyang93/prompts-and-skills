@@ -4,12 +4,11 @@ import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspectLock, isMissing, readPrivateJson, writePrivateJson } from "./storage.ts";
-import { MAX_PUSH_BYTES, type WorkerResponse } from "./types.ts";
+import { MAX_PUSH_BYTES, type Endpoint, type WorkerResponse } from "./types.ts";
 
 // A byte such as NUL may need six bytes in JSON. Bound the frame separately
 // from the decoded text and leave space for the path and envelope.
 const MAX_FRAME_BYTES = 6 * MAX_PUSH_BYTES + 32 * 1024;
-export type Endpoint = { cwd: string; appId: string; token: string; socket: string; ownerToken: string };
 const failure = (text: string): WorkerResponse => ({ ok: false, text });
 
 /** One outbound-only endpoint, owned by the process holding controller.lock. */

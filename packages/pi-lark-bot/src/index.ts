@@ -2,12 +2,10 @@ import { CONFIG_DIR_NAME, type ExtensionAPI, type ExtensionContext } from "@eare
 import { join } from "node:path";
 import { realpath } from "node:fs/promises";
 import { lstatSync, watch, type FSWatcher } from "node:fs";
-import { createConnection } from "node:net";
-import { acquireLock, inspectLock, isMissing, loadConfig, loadPushTarget, migrateConfig, prepareState, readPrivateJson, saveCredentials, setEnabledFor, updateConfig } from "./storage.ts";
-import type { BotConfigV2 } from "./types.ts";
+import { acquireLock, inspectLock, loadConfig, loadPushTarget, migrateConfig, prepareState, saveCredentials, setEnabledFor, updateConfig } from "./storage.ts";
 import type { BotController } from "./controller.ts";
 import { registerPushTools } from "./push-tools.ts";
-import { pushViaOwner, servePush, type Endpoint } from "./push-ipc.ts";
+import { pushViaOwner, servePush } from "./push-ipc.ts";
 import { requireHerdr } from "./herdr.ts";
 import { missingBotPermissions, permissionInstructions, probeRegistrationDomain } from "./registration.ts";
 
@@ -24,31 +22,6 @@ const missingAdmin = "未绑定管理员，无法启动监听。请在本机重�
 
 function inHerdr(): boolean {
   return process.env.HERDR_ENV === "1" && !!process.env.HERDR_PANE_ID;
-}
-
-// inspectLock conservatively treats a live PID with a missing socket as "running"
-// during startup. Status requires a responding owner, not that PID fallback.
-async function verifiedOwner(stateDir: string, endpoint: { cwd: string; appId: string; socket: string; token: string; ownerToken: string }): Promise<boolean> {
-  const lock = await readPrivateJson(join(stateDir, "controller.lock"), false) as { token?: unknown };
-  if (lock?.token !== endpoint.ownerToken) return false;
-  return new Promise((resolve) => {
-    const socket = createConnection(endpoint.socket); let data = "", done = false;
-    const finish = (ok: boolean) => { if (done) return; done = true; clearTimeout(timer); socket.destroy(); resolve(ok); };
-    const timer = setTimeout(() => finish(false), 1000);
-    socket.setEncoding("utf8");
-    socket.on("connect", () => socket.write(JSON.stringify({ type: "ping", token: endpoint.token, cwd: endpoint.cwd, appId: endpoint.appId }) + "\n"));
-    socket.on("error", () => finish(false)); socket.on("close", () => finish(false));
-    socket.on("data", (chunk: string) => {
-      data += chunk;
-      if (Buffer.byteLength(data) > 4096) { finish(false); return; }
-      const end = data.indexOf("\n"); if (end < 0) return;
-      try {
-        const response = JSON.parse(data.slice(0, end));
-        finish(response.ok === true && response.type === "status" && response.cwd === endpoint.cwd &&
-          response.appId === endpoint.appId && response.socket === endpoint.socket && response.ownerToken === endpoint.ownerToken);
-      } catch { finish(false); }
-    });
-  });
 }
 
 /** Loading only registers commands, tools and hooks; no sockets, timers or auth. */
@@ -69,18 +42,6 @@ export default function larkBot(pi: ExtensionAPI): void {
     statusCwd = undefined;
     if (peerStatus) ctx.ui.setStatus("lark-bot", undefined);
     peerStatus = undefined;
-  }
-  async function refreshPeer(ctx: ExtensionContext, cwd: string, stateDir: string, config: BotConfigV2): Promise<void> {
-    let status: string | undefined;
-    const endpoint = await readPrivateJson(join(stateDir, "push-endpoint.json"), false)
-      .catch((error) => { if (isMissing(error)) return undefined; throw error; }) as Endpoint | undefined;
-    if (endpoint?.cwd === cwd && endpoint.appId === config.appId && typeof endpoint.socket === "string" &&
-      typeof endpoint.token === "string" && typeof endpoint.ownerToken === "string" && await verifiedOwner(stateDir, endpoint)) {
-      status = `🐤 ${config.brand === "lark" ? "Lark" : "Feishu"}`;
-    }
-    if (shuttingDown || controller || statusCwd !== cwd || status === peerStatus) return;
-    peerStatus = status;
-    ctx.ui.setStatus("lark-bot", status);
   }
   // Watch directory entries (config writes are atomic renames). A peer can
   // predate even .pi/; idle projects must not create state or start a poller.
@@ -162,7 +123,16 @@ export default function larkBot(pi: ExtensionAPI): void {
       const lock = await inspectLock(stateDir);
       if (shuttingDown || operation || statusCwd !== cwd) return;
       if (lock.state === "none" || lock.state === "stale") await run("on", ctx, config.appId, true);
-      else await refreshPeer(ctx, cwd, stateDir, config);
+      else {
+        // A live PID alone blocks takeover, but only a verified socket earns a status badge.
+        const peer = lock.peer;
+        const status = peer?.cwd === cwd && peer.appId === config.appId
+          ? `🐤 ${config.brand === "lark" ? "Lark" : "Feishu"}` : undefined;
+        if (!controller && status !== peerStatus) {
+          peerStatus = status;
+          ctx.ui.setStatus("lark-bot", status);
+        }
+      }
     })();
     restoringTask = task;
     try { await task; }

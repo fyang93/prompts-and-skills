@@ -4,9 +4,8 @@ import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { BotConfig, BotConfigV1, BotConfigV2, PushTarget } from "./types.ts";
+import type { BotConfig, BotConfigV1, BotConfigV2, Endpoint, PushTarget } from "./types.ts";
 import { validateCommands } from "./commands.ts";
-import type { Endpoint } from "./push-ipc.ts";
 
 export function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === "ENOENT";
@@ -433,7 +432,9 @@ export async function setEnabledFor(stateDir: string, appId: string, enabled: bo
 }
 
 type Lock = { pid: number; token: string };
-async function probe(stateDir: string, lock: Lock): Promise<"live" | "dead" | "unknown"> {
+type Peer = Pick<Endpoint, "cwd" | "appId">;
+
+async function probe(stateDir: string, lock: Lock): Promise<Peer | "dead" | "unknown"> {
   let endpoint: Endpoint;
   try { endpoint = await readPrivateJson(join(stateDir, "push-endpoint.json"), false) as Endpoint; }
   catch (error) { return isMissing(error) ? "dead" : "unknown"; }
@@ -449,7 +450,7 @@ async function probe(stateDir: string, lock: Lock): Promise<"live" | "dead" | "u
   } catch (error) { if (isMissing(error)) return "dead"; return "unknown"; }
   return new Promise((resolve) => {
     const socket = createConnection(endpoint.socket); let data = "", done = false;
-    const finish = (state: "live" | "dead" | "unknown") => {
+    const finish = (state: Peer | "dead" | "unknown") => {
       if (done) return; done = true; clearTimeout(timer); socket.destroy(); resolve(state);
     };
     const timer = setTimeout(() => finish("unknown"), 1000);
@@ -464,18 +465,19 @@ async function probe(stateDir: string, lock: Lock): Promise<"live" | "dead" | "u
       try {
         const response = JSON.parse(data.slice(0, end));
         finish(response.ok === true && response.type === "status" && response.ownerToken === lock.token &&
-          response.cwd === endpoint.cwd && response.appId === endpoint.appId && response.socket === endpoint.socket ? "live" : "unknown");
+          response.cwd === endpoint.cwd && response.appId === endpoint.appId && response.socket === endpoint.socket
+          ? { cwd: endpoint.cwd, appId: endpoint.appId } : "unknown");
       } catch { finish("unknown"); }
     });
   });
 }
 
-export async function inspectLock(stateDir: string): Promise<{ state: "none" | "running" | "stale" | "invalid"; pid?: number }> {
+export async function inspectLock(stateDir: string): Promise<{ state: "none" | "running" | "stale" | "invalid"; pid?: number; peer?: Peer }> {
   try {
     const record = await readPrivateJson(join(stateDir, "controller.lock"), false) as Lock;
     if (!record || !Number.isSafeInteger(record.pid) || record.pid <= 0 || typeof record.token !== "string") return { state: "invalid" };
     const peer = await probe(stateDir, record);
-    if (peer === "live") return { state: "running", pid: record.pid };
+    if (typeof peer === "object") return { state: "running", pid: record.pid, peer };
     if (peer === "unknown") return { state: "invalid", pid: record.pid }; // unresponsive owners fail closed
     try { process.kill(record.pid, 0); return { state: "running", pid: record.pid }; }
     catch (error) { return { state: (error as NodeJS.ErrnoException).code === "ESRCH" ? "stale" : "running", pid: record.pid }; }

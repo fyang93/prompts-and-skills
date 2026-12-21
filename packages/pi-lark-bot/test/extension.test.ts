@@ -192,6 +192,7 @@ test("linked on persists across launches; two sessions elect one listener; off s
     await push(second, "from non-owner");
     assert.deepEqual(sent, [{ chat: "oc_team", text: "from non-owner" }]);
     const endpoint = await readPrivateJson(join(stateDir, "push-endpoint.json")) as { socket: string; cwd: string; appId: string };
+    assert.deepEqual((await inspectLock(stateDir)).peer, { cwd, appId: endpoint.appId });
     const forged = await new Promise<string>((resolve, reject) => {
       const socket = createConnection(endpoint.socket); let data = "";
       socket.on("error", reject);

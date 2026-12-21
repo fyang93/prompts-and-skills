@@ -86,6 +86,8 @@ export interface PushTarget {
   setAt: string;
 }
 
+export type Endpoint = { cwd: string; appId: string; token: string; socket: string; ownerToken: string };
+
 /** Worker-initiated request over the controller IPC socket. */
 export type WorkerRequest =
   | { action: "push"; text: string }
