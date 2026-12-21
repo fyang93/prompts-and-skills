@@ -294,6 +294,21 @@ inPage("a form's submit handler must not receive an unobserved editor draft", as
   check((await run("click", send)).text && posted.join() === "user edit");
 });
 
+inPage("editor treats a styled placeholder break as empty but preserves multiple paragraphs", async () => {
+  const blank = '<p><br class="ProseMirror-trailingBreak"></p>';
+  document.body.innerHTML = `<div contenteditable aria-label=Chat>${blank}</div>`;
+  const editor = document.querySelector("div");
+  const fill = async () => run("fill", { ref: refOf(await see(), "Chat"), value: "hello" });
+  const result = await fill();
+  check(result.text && editor.innerText === "hello", JSON.stringify(result));
+  editor.innerHTML = `<p>first</p>${blank}<p>last</p>`;
+  check((await see()).includes(JSON.stringify("first\n\nlast")));
+  for (const draft of [blank + blank, '<p><br data-id="42"></p>', '<p contenteditable="false"><br></p>']) {
+    editor.innerHTML = draft;
+    check((await fill()).error && editor.innerHTML === draft);
+  }
+});
+
 inPage("insert literal text in an empty editor without overwriting a draft or attachment", async () => {
   document.body.innerHTML = '<div role=textbox aria-label=Chat contenteditable><p><br></p></div>' +
     '<div contenteditable aria-label=Attachment><img alt="photo"></div><input value="elsewhere">';

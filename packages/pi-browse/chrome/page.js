@@ -185,15 +185,28 @@ export async function page(cmd) {
       return previous.length === live.length &&
         live.every((field, i) => previous[i] === field && observed(field));
     }
+    /** @param {Element} line */
+    function emptyLine(line) {
+      const br = line.firstElementChild;
+      return !line.hasChildNodes() || (line.childNodes.length === 1 && br?.matches("br") &&
+        br.getAttributeNames().every(name => name === "class"));
+    }
+    /** @param {HTMLElement} el */
+    function emptyEditor(el) {
+      const block = el.firstElementChild;
+      return emptyLine(el) || (el.childNodes.length === 1 && block?.matches("p,div") &&
+        !block.hasAttributes() && emptyLine(block));
+    }
     // Chrome inserts a paragraph per line in editors like Quill. innerText
     // adds paragraph spacing, and an empty paragraph uses a placeholder <br>.
     /** @param {HTMLElement} el */
     function editorText(el) {
+      if (emptyLine(el)) return "";
       const lines = [];
       for (const node of el.childNodes) {
         if (!lines.length && isText(node)) lines.push(node.data);
         else if (html(node) && node.matches("p,div") && visible(node))
-          lines.push(node.innerHTML === "<br>" ? "" : node.innerText);
+          lines.push(emptyLine(node) ? "" : node.innerText);
         else return el.innerText;
       }
       return lines.join("\n");
@@ -602,7 +615,7 @@ export async function page(cmd) {
     if (editor) {
       // Insert plain text through the editor's own input path. Never replace
       // existing text, attachments, or a selection in another editing host.
-      if (!editingHost(el) || !/^(?:<br>|<(p|div)>(?:<br>)?<\/\1>)?$/.test(el.innerHTML))
+      if (!editingHost(el) || !emptyEditor(el))
         return { error: "Only empty editors can be filled; preserve the existing draft." };
       if (!value) return { text: "Editor already empty." };
       const selection = el.ownerDocument.getSelection();
