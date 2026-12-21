@@ -324,14 +324,18 @@ export function createBrowser(api) {
       const previous = h.snapshot;
       if (cmd.op === "diff" && previous?.query !== query)
         throw Error("Use see with the same match, offset and limit first.");
-      const rows = cmd.op === "rows" || (cmd.op === "diff" && !!previous?.rows);
+      const rowDiff = cmd.op === "diff" && !!previous?.rows;
+      const rows = cmd.op === "rows" || rowDiff;
+      // A diff can omit the entire new row. Only an explicit read may
+      // consume the pending page-turn evidence.
+      const checkRef = rowDiff ? undefined : h.needsCheck;
       let complete = false, stopped = false, checked = false;
       /** @param {import("./protocol.js").InputPhase} [phase] */
       const inject = async (phase) => {
         // Chrome checks documentId on dispatch as well, closing the getFrame/navigation race.
         const [injection] = await api.scripting.executeScript({
           target,
-          world: "ISOLATED", func: page, args: [{ ...cmd, checkRef:h.needsCheck, phase, op:rows?"rows":cmd.op==="diff"?"see":cmd.op, session: tab + ":" + revision, expectedUrl: url }],
+          world: "ISOLATED", func: page, args: [{ ...cmd, checkRef, phase, op:rows?"rows":cmd.op==="diff"?"see":cmd.op, session: tab + ":" + revision, expectedUrl: url }],
         }).catch(() => { throw new Error(stale); });
         const result = injection?.result;
         if (injection?.documentId !== documentId || !result) throw new Error(stale);
@@ -343,9 +347,11 @@ export function createBrowser(api) {
             const [f,live] = await Promise.all([frame(id),api.tabs.get(id).catch(()=>null)]);
             // Routing already removed h, so disconnect cannot invalidate it again.
             if (epoch === connectionEpoch && f?.documentId === documentId && live?.url === f.url && !live.pendingUrl &&
-                f.url !== url && new URL(f.url).origin === new URL(url).origin)
+                f.url !== url && new URL(f.url).origin === new URL(url).origin) {
+              if (result.text.includes("\nSTOP:")) return result.text;
               return "Route changed. Click dispatched; outcome unknown. Do not repeat. Verify with see tab=" +
                 bind(session,id,f);
+            }
           }
           throw new Error(stale);
         }

@@ -125,29 +125,21 @@ export async function batch(commands: Command[], send: (cmd: Command) => Promise
 
 // Keep read-only extracts in a separate view: hidden controls must not become
 // authorized for subsequent writes. Preserve link text, not interactive refs.
-export function prose(snapshot: string, match?: string, limit = 12000) {
+export function prose(snapshot: string, limit = 12000) {
   const [, ...lines] = snapshot.split("\n");
   if (lines[0]?.startsWith("STOP:")) return lines[0];
   const partial = lines.at(-1)?.startsWith("… more:");
-  if (partial) lines.splice(-2); // omit a possibly clipped control and its paging marker
+  if (partial) {
+    lines.pop();
+    // Preserve a long paragraph or code block, never a clipped control.
+    if (lines.at(-1)?.startsWith("[r")) lines.pop();
+  }
   const text = lines.flatMap(line => {
     const control = /^\[r\d+\] (\S+)\s*(.*)$/.exec(line);
     if (!control) return [line];
     return control[1] === "link" && control[2] ? [control[2]] : [];
   });
-  const needle = match?.trim().toLowerCase();
-  const selected = new Set<number>();
-  if (needle) {
-    for (const [i, line] of text.entries()) {
-      if (!line.toLowerCase().includes(needle)) continue;
-      for (let j = i-6; j <= i+6; j++) selected.add(j);
-    }
-  }
-  const result = text.flatMap((line, i) => {
-    if (!needle) return [line];
-    if (!selected.has(i)) return [];
-    return i && !selected.has(i-1) ? ["…", line] : [line];
-  }).join("\n");
+  const result = text.join("\n");
   return (result.slice(0, limit) || "(no matching prose)") +
     (result.length > limit || partial ? "\nPartial; use see for full page." : "");
 }
@@ -215,10 +207,10 @@ export default function browse(pi: ExtensionAPI) {
         const tab = /^https?:\/\//i.test(args.value) ? args.value : "https://" + args.value;
         const url = new URL(tab);
         if (url.username || url.password) throw Error("Expected a web URL.");
-        const snapshot = await send({ op: "see", tab, session: "prose:" + session, prose: true, limit: 20000 });
+        const snapshot = await send({ op: "see", tab, session: "prose:" + session, prose: true, match: args.match, limit: 20000 });
         if (typeof snapshot !== "string" || !/^\d+-[a-f0-9-]+\n/.test(snapshot))
           throw Error("No unique document. Use tabs.");
-        return { content: [{ type: "text", text: prose(snapshot, args.match, args.limit) }], details: undefined };
+        return { content: [{ type: "text", text: prose(snapshot, args.limit) }], details: undefined };
       }
       const cmd: Command = { ...args, op, session };
       if (["see","diff","rows","near"].includes(op)) cmd.limit ??= preview;

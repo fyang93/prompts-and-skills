@@ -59,13 +59,14 @@ test("batch validates before dispatch, stops at first unknown result and never r
   assert.deepEqual(sent,[fill,fill]);
 });
 
-test("prose preserves nearby context without publishing refs, form values or unmatched pages", () => {
+test("prose strips references and partial controls without exposing form values", () => {
   const snapshot = '123-abc\nGuide\n[r8] link Section\n[r10] text notes "draft"\nname\nA rule';
   assert.equal(prose(snapshot), "Guide\nSection\nname\nA rule");
-  assert.equal(prose(snapshot, "ABSENT"), "(no matching prose)");
-  assert.match(prose(snapshot, "NAME"), /name\nA rule/);
   assert.doesNotMatch(prose(snapshot + "\n[r12] text private\n… more: see offset=20000"), /private/);
-  assert.match(prose(snapshot, undefined, 3), /^Gui\nPartial/);
+  assert.match(prose(snapshot, 3), /^Gui\nPartial/);
+  const longBlock = "header\n" + "match ".repeat(3400) + "\n… more: see offset=20000";
+  assert.match(prose(longBlock, 5), /^match\nPartial/);
+  assert.doesNotMatch(prose("header\n[r4] link partial\n… more: see offset=20"), /partial/);
 });
 
 test("only explicitly staged single files can be sent to the page",async t=>{

@@ -10,7 +10,8 @@ export async function page(cmd) {
   // element before mutation. Types disappear when Chrome serializes page().
   /** @typedef {HTMLElement & Partial<Pick<HTMLInputElement, "value"|"name"|"type"|"form"|"labels"|"alt"|"placeholder"|"checked"|"indeterminate"|"readOnly"|"required"|"validity"|"validationMessage"|"autocomplete">> & {href?:string}} Control
    * @typedef {{key:string, root:Document|ShadowRoot, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, region:Element|null, regionKey:string, published:boolean, recheck?:boolean, partial?:{line:string, end:number}, fields:Control[]}} Entry
-   * @typedef {{next:number, views:Map<string, WeakMap<Element, Entry>>, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
+   * @typedef {{session:string,ref:string,nav:WeakRef<HTMLElement>,table:WeakRef<HTMLTableElement>,rows:WeakSet<Element>,number:string,next:string}} Pager
+   * @typedef {{next:number, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
   try {
     const { op, ref, session, value, match = "", offset = 0, limit = 4000 } = cmd;
     const samePage = () => cmd.expectedUrl === undefined || location.href === cmd.expectedUrl;
@@ -54,7 +55,7 @@ export async function page(cmd) {
     const clean = s => (s || "").replace(/\s+/g, " ").trim();
     const needle = clean(match).toLowerCase();
     /** @param {string} s */
-    const matches = s => op === "rows" || s.toLowerCase().includes(needle);
+    const matches = s => cmd.prose || op === "rows" || s.toLowerCase().includes(needle);
     const records = "tr,li,article,[role=row],[role=listitem]";
     // Numeric identifiers must not select a longer number (e.g. 10 vs 100).
     /** @param {HTMLElement} row */
@@ -110,7 +111,7 @@ export async function page(cmd) {
       const options = is(el,"select")
         ? Array.from(el.options, o => [o.value, o.label, o.matches(":disabled")]) : null;
       return JSON.stringify([el.ownerDocument.URL, el.localName, el.type, el.id, el.name, el.href, el.getAttribute("role"),
-        label, options, owner(el)?.action, el.getAttribute("formaction"),
+        label, options, owner(el)?.action, el.getAttribute("formaction"), el.getAttribute("aria-controls"), el.getAttribute("aria-current"),
         html(row) ? [row.id, row.dataset.id, row.dataset.key, row.getAttribute("aria-rowindex"), row.innerText] : null,
         el.checked, el.indeterminate, el.getAttribute("aria-checked"), el.getAttribute("aria-pressed")]);
     }
@@ -280,7 +281,14 @@ export async function page(cmd) {
     }
     const halt = "STOP: possible access restriction or verification. Leave the page intact; ask the user to check it. Do not retry.";
     const confirm = cmd.phase === "confirm";
-    if (op !== "see" && op !== "rows" && op !== "near" && !(confirm && op === "fill") && restriction()) return {error:halt};
+    const blocked = op !== "see" && op !== "rows" && op !== "near" && restriction();
+    if (blocked && !(confirm && op === "fill")) return {error:halt};
+    // Preserve the receipt so batch records this step but sends no further input.
+    /** @param {string} text */
+    function afterInput(text) {
+      const stopped = confirm ? blocked : restriction();
+      return {text: stopped ? text + "\n" + halt : text};
+    }
 
     // The target may have disappeared in its click handler. Retain only a
     // short-lived receipt in the isolated document, never page markup/events.
@@ -296,7 +304,8 @@ export async function page(cmd) {
 
     if (op === "close") return {text:"No visible verification prompt."};
     const waitingControl = op === "wait" && value === "control";
-    let checked = false, controlFound = false;
+    let checked = false, controlFound = false, newRow = false;
+    const pager = state.pager?.session === session && state.pager.ref === cmd.checkRef ? state.pager : undefined;
     /** @param {Control} [anchor] */
     function snapshot(anchor) {
       const prose = op === "see" && cmd.prose;
@@ -340,6 +349,8 @@ export async function page(cmd) {
           flush();
           inRecord = recordMatch(el);
           if (inRecord) {
+            if (pager && is(el,"tr") && el.parentElement?.localName === "tbody" &&
+                el.closest("table") === pager.table.deref() && !pager.rows.has(el)) newRow = true;
             const index = el.getAttribute("aria-rowindex") ?? (is(el,"tr") ? el.rowIndex + 1 : null);
             lines.push(index === null ? "— record —" : "— row " + index + " —");
           }
@@ -413,6 +424,24 @@ export async function page(cmd) {
         }
       } else if (document.body) walk(document.body);
       flush();
+      if (prose && needle) {
+        // Search rendered prose before paging. Bound the context on both sides:
+        // a single code block may be longer than the entire transport window.
+        const text = feedback.concat(lines).join("\n");
+        // Index the original string: case-folding can change UTF-16 length.
+        const literal = clean(match).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        let result = "", end = 0;
+        for (const hit of text.matchAll(new RegExp(literal, "giu"))) {
+          const i = hit.index;
+          const start = Math.max(end, i-360);
+          if (start > end) result += (end ? "\n" : "") + "…";
+          end = Math.min(text.length, i+hit[0].length+1100);
+          result += text.slice(start,end);
+          if (result.length > offset+limit) break;
+        }
+        if (end && end < text.length) result += "…";
+        return result || "(no matching prose)";
+      }
       // Accumulate only a contiguous prefix of the same control line. A gap,
       // changed description or new draft cannot authorize an unseen suffix.
       let pos = feedback.reduce((sum, s) => sum + s.length + 1, 0);
@@ -441,18 +470,52 @@ export async function page(cmd) {
       }
       return feedback.concat(lines).join("\n");
     }
+    // A pager can replace all of its buttons on each turn. Only inspect a
+    // numeric marker on the original navigation landmark and original table.
+    /** @param {HTMLElement} nav @param {Element} table */
+    function pageNumber(nav, table) {
+      if (!connected(nav) || !visible(nav) || !connected(table) || !visible(table)) return;
+      const markers = nav.querySelectorAll('[aria-current="page"]');
+      const marker = markers[0];
+      if (markers.length !== 1 || !html(marker) || !visible(marker) || marker.childElementCount ||
+          !is(marker,"button") || marker.type !== "button" || marker.form || marker.isContentEditable ||
+          marker.closest("nav") !== nav || marker.ariaControlsElements?.length !== 1 ||
+          marker.ariaControlsElements[0] !== table) return;
+      const n = marker.innerText.trim();
+      if (/^[1-9]\d{0,8}$/.test(n)) return n;
+    }
+    /** @param {Pager} prior */
+    function currentPage(prior) {
+      const nav = prior.nav.deref(), table = prior.table.deref();
+      return nav && table && pageNumber(nav,table) === prior.next;
+    }
     if (op === "see" || op === "rows" || op === "near") {
       if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 20000)
         return { error: "Use offset >= 0 and limit 1..20000." };
       if (op === "near" && restriction()) return {text:halt, checked:false, stopped:true, complete:false};
       const anchor = op === "near" ? find(ref) : undefined;
-      if (op === "near" && !anchor) return {error:"Original control unavailable. Use see."};
+      if (op === "near" && !anchor) {
+        if (pager && pager.ref === ref && !needle && !offset) {
+          const text = "Page marker: " + pager.number + " → " + pager.next + ".";
+          if (currentPage(pager) && text.length <= limit)
+            return {text,checked:false,stopped:false,complete:false};
+          delete state.pager;
+        }
+        return {error:"Original control unavailable. Use see."};
+      }
       const all = snapshot(anchor);
       const end = offset + limit;
       const more = end < all.length ? `\n… more: ${op} offset=${end}${needle ? " (same match)" : ""}` : "";
       const slice = all.slice(offset,end) + more || (all ? "(end)" : needle ? "(no match)" : "(empty)");
       const stopped = restriction();
-      return { text: stopped ? halt + "\n" + slice : slice, checked, stopped, complete: offset === 0 && !more };
+      const complete = offset === 0 && !more;
+      // A marker alone cannot authorize anything. Require a complete explicit
+      // inspection of a newly rendered row of that same table, once.
+      if (pager && op === "rows") {
+        delete state.pager;
+        if (!stopped && complete && newRow && currentPage(pager)) checked = true;
+      }
+      return { text: stopped ? halt + "\n" + slice : slice, checked, stopped, complete };
     }
     if (op === "wait") {
       if (!needle) return { error: "wait requires match." };
@@ -469,16 +532,16 @@ export async function page(cmd) {
     }
 
     const el = find(ref);
-    if (!html(el)) return { error: "Unknown ref; use see." };
+    if (!html(el)) return { error: blocked ? halt : "Unknown ref; use see." };
     const entry = nodes.get(el);
     const current = () => connected(el) && samePage() && visible(el) &&
       sameControl(el, entry);
     if (confirm) {
       if (op !== "fill" || !cmd.trusted || !entry?.published || !current() ||
           !(is(el,"input") || is(el,"textarea")) || el.value !== value)
-        return {error:"Trusted fill not confirmed. Use see before continuing."};
+        return {error:blocked ? halt : "Trusted fill not confirmed. Use see before continuing."};
       entry.draft = draft(el);
-      return {text:"Field value verified."};
+      return afterInput("Field value verified.");
     }
     if (!entry?.published || !current() || entry.draft !== draft(el)) return { error: "Unknown, hidden or stale ref; use see." };
     if (op === "shot") {
@@ -601,13 +664,32 @@ export async function page(cmd) {
       if (!formCurrent(el)) return changed;
       /** @type {{event?:MouseEvent}} */
       const captureResult = {};
+      delete state.pager;
+      const nav = is(el,"button") && el.type === "button" && !el.form && el.matches('[role="link"]')
+        ? el.closest("nav") : null;
+      const target = nav && el.ariaControlsElements?.length === 1 ? el.ariaControlsElements[0] : null;
+      const table = target && is(target,"table") ? target : null;
+      const number = nav && table && pageNumber(nav,table);
+      const rows = number && table && new WeakSet(table.rows);
       /** @param {MouseEvent} e */
       const capture = e => { captureResult.event = e; };
       el.addEventListener("click", capture, true);
       try { el.click(); } finally { el.removeEventListener("click", capture, true); }
       const { event } = captureResult;
       if (!event) return { error: "Click not observed; check with see before retrying." };
-      return { text: `Click dispatched${event.defaultPrevented ? " (default prevented)" : ""}; verify with see.` };
+      // Let queued microtasks update verification UI without waiting through navigation.
+      await Promise.resolve();
+      if (!el.isConnected) {
+        nodes.delete(el);
+        if (number && nav && table && rows && ref) {
+          const next = pageNumber(nav,table);
+          if (next && next !== number) {
+            state.views.delete(session);
+            state.pager = {session,ref,nav:new WeakRef(nav),table:new WeakRef(table),rows,number,next};
+          }
+        }
+      }
+      return afterInput(`Click dispatched${event.defaultPrevented ? " (default prevented)" : ""}; verify with see.`);
     }
 
     if (typeof value !== "string") return { error: "Missing value." };
@@ -627,7 +709,8 @@ export async function page(cmd) {
       const accepted = key("keydown");
       if (!current() || rootOf(el).activeElement !== el) return { error: "Target changed after keydown; verify with see." };
       key("keyup");
-      return { text: `Synthetic key events dispatched${accepted ? "" : " (keydown canceled)"}; no native typing/submit. Verify with see.` };
+      await Promise.resolve();
+      return afterInput(`Synthetic key events dispatched${accepted ? "" : " (keydown canceled)"}; no native typing/submit. Verify with see.`);
     }
 
     if (readonly(el) || entry.draft !== draft(el)) return { error: "Field changed; use see before filling." };
@@ -646,7 +729,7 @@ export async function page(cmd) {
       if (!current() || editorText(el) !== value.replace(/\r\n?/g, "\n"))
         return { error: "Editor text not confirmed; check with see before retrying." };
       entry.draft = draft(el);
-      return { text: "Editor text verified." };
+      return afterInput("Editor text verified.");
     }
     let confirmed;
     if (is(el,"select")) {
@@ -672,7 +755,7 @@ export async function page(cmd) {
     await sleep(0);
     if (!confirmed()) return { error: "Value not confirmed after fill; check with see." };
     entry.draft = draft(el);
-    return { text: "Field value verified." };
+    return afterInput("Field value verified.");
   } catch {
     return { error: "Page operation failed; check state with see before retrying." };
   }
