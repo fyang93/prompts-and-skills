@@ -1,22 +1,30 @@
-// Only a new one-shot session, addressed by the ID returned by this invocation.
+// Verify the initial delegated turn of a fresh, identified interactive session.
 // Never select the newest session, search transcripts for prompts or read a terminal.
+import { resolve, sep } from 'node:path';
+import { digest } from './state.mts';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 
 export function requireData(ok: unknown): asserts ok {
   if (!ok) throw new Error('session_unconfirmed');
 }
 
-export function bounded(path: string) {
+export function bounded(path: string, scope: 'full' | 'recent-lines' = 'full') {
   requireData(realpathSync(path) === path);
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const a = fstatSync(fd);
-    requireData(a.isFile() && a.size > 0 && a.size <= 8 * 1024 * 1024);
-    const bytes = Buffer.alloc(a.size);
-    requireData(readSync(fd, bytes, 0, a.size, 0) === a.size);
+    const limit = 8 * 1024 * 1024;
+    requireData(a.isFile() && a.size > 0 && (a.size <= limit || scope === 'recent-lines'));
+    const offset = Math.max(0, a.size - limit);
+    const bytes = Buffer.alloc(a.size - offset);
+    requireData(readSync(fd, bytes, 0, bytes.length, offset) === bytes.length);
     const b = lstatSync(path);
     requireData(a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.ctimeMs === b.ctimeMs && a.mtimeMs === b.mtimeMs);
-    return new TextDecoder('utf8', { fatal: true }).decode(bytes);
+    // Only parent request evidence can use a suffix. Discard a partial first
+    // record before UTF-8 decoding; native answers always require a full file.
+    const start = offset ? bytes.indexOf(10) + 1 : 0;
+    requireData(!offset || start > 0);
+    return new TextDecoder('utf8', { fatal: true }).decode(bytes.subarray(start));
   } finally { closeSync(fd); }
 }
 
@@ -34,15 +42,37 @@ function text(parts: { type: string; text?: string }[]) {
   return result;
 }
 
-export function claude(raw: string, id: string, task: string) {
+type Task = string | { hash: string; length: number };
+function matches(input: string, expected: Task) {
+  return typeof expected === 'string' ? input === expected :
+    typeof input === 'string' && input.length === expected.length && digest(input) === expected.hash;
+}
+
+export function claude(raw: string, id: string, task: Task) {
   let previous: string | null = null, started = false;
+  const pendingTools = new Map<string, string>();
+  const seen = new Set<string>();
   let finalId: string | undefined;
   const parts: { type: string; text: string }[] = [];
   for (const r of records(raw)) {
     if (!['user', 'assistant', 'attachment', 'progress', 'system'].includes(r.type)) continue;
     if (!r.uuid && r.type !== 'user' && r.type !== 'assistant') continue;
-    requireData(r.sessionId === id && r.cwd === process.cwd() && !r.isSidechain);
-    requireData(r.parentUuid === previous && typeof r.uuid === 'string' && r.uuid && r.uuid !== previous);
+    // Claude records the shell's current directory after each tool call.
+    // Bind the first request to the exact project and allow later cd within it.
+    const root = process.cwd();
+    requireData(r.sessionId === id && !r.isSidechain && (r.cwd === root ||
+      started && typeof r.cwd === 'string' && resolve(r.cwd) === r.cwd && r.cwd.startsWith(root + sep)));
+    requireData(typeof r.uuid === 'string' && r.uuid && !seen.has(r.uuid));
+    seen.add(r.uuid);
+    // Parallel results may be siblings: each references its own tool call
+    // rather than the last JSONL row. Never accept an arbitrary branch.
+    const results = r.type === 'user' && Array.isArray(r.message.content)
+      ? r.message.content.filter((p: { type: string }) => p.type === 'tool_result') : [];
+    if (r.parentUuid !== previous) {
+      requireData(results.length && r.sourceToolAssistantUUID === r.parentUuid &&
+        results.every((p: { tool_use_id: string }) => pendingTools.get(p.tool_use_id) === r.parentUuid));
+    }
+    for (const p of results) requireData(pendingTools.delete(p.tool_use_id));
     previous = r.uuid;
     if (r.isApiErrorMessage) {
       requireData(started && r.type === 'assistant');
@@ -52,8 +82,9 @@ export function claude(raw: string, id: string, task: string) {
     }
     if (r.type === 'user') {
       const body = r.message.content;
+      if (parts.length && (typeof body === 'string' || Array.isArray(body) && body.some(p => p.type === 'text'))) break;
       if (!started) {
-        requireData(body === task || (Array.isArray(body) && body.length === 1 && text(body) === task));
+        requireData(matches(Array.isArray(body) && body.length === 1 ? text(body) : body, task));
         started = true;
       } else requireData(!parts.length && Array.isArray(body) && body.every(p => p.type === 'tool_result'));
     } else if (r.type === 'assistant') {
@@ -61,8 +92,13 @@ export function claude(raw: string, id: string, task: string) {
       requireData(started && role === 'assistant');
       if (stop_reason !== 'end_turn') {
         requireData(!parts.length && (!stop_reason || stop_reason === 'tool_use'));
+        for (const p of content) if (p.type === 'tool_use') {
+          requireData(typeof p.id === 'string' && p.id && !pendingTools.has(p.id));
+          pendingTools.set(p.id, r.uuid);
+        }
         continue;
       }
+      requireData(!pendingTools.size);
       // Claude may persist thinking and text as distinct rows of one final message.
       if (parts.length) requireData(typeof finalId === 'string' && finalId && messageId === finalId);
       requireData(Array.isArray(content) && content.length &&
@@ -74,49 +110,50 @@ export function claude(raw: string, id: string, task: string) {
   return text(parts);
 }
 
-export function codex(raw: string, id: string, task: string, model?: string) {
+export function codex(raw: string, id: string, task: Task, model?: string) {
   const [meta, ...rows] = records(raw);
   requireData(meta.type === 'session_meta' && meta.payload.id === id && meta.payload.cwd === process.cwd());
-  let turn = '', input = false, context = false, done = false, result = '';
+  let turn = '', input = false, context = false, result = '';
   for (const { type, payload: p } of rows) {
     if (type === 'turn_context') {
       requireData(turn && p.turn_id === turn && p.cwd === process.cwd() && (!model || p.model === model));
       context = true;
     }
-    requireData(type !== 'session_meta' && !(done && type === 'response_item'));
+    requireData(type !== 'session_meta');
     if (type !== 'event_msg') continue;
-    requireData(!done && !['error', 'turn_aborted', 'task_aborted'].includes(p.type));
+    requireData(!['error', 'turn_aborted', 'task_aborted'].includes(p.type));
     if (p.type === 'task_started') {
       requireData(!turn && typeof p.turn_id === 'string' && p.turn_id);
       turn = p.turn_id;
     } else if (p.type === 'item_completed') {
       requireData(turn && p.thread_id === id && p.turn_id === turn);
       if (p.item.type === 'UserMessage') {
-        requireData(!input && p.item.content.length === 1 && text(p.item.content) === task);
+        requireData(!input && p.item.content.length === 1 && matches(text(p.item.content), task));
         input = true;
       } else if (p.item.type === 'AgentMessage' && p.item.phase === 'final_answer') {
         requireData(input && !result);
         result = text(p.item.content);
       }
     } else if (p.type === 'task_complete') {
-      requireData(result && p.turn_id === turn && p.last_agent_message === result);
-      done = true;
+      requireData(context && result && p.turn_id === turn && p.last_agent_message === result);
+      return result;
     }
   }
-  requireData(context && done);
-  return result;
+  throw Error('session_unconfirmed');
 }
 
-export function opencode(raw: string, id: string, task: string, model?: string) {
+export function opencode(raw: string, id: string, task: Task, model?: string) {
   // OpenCode stores sessions in SQLite. Use its own export rather than depending on the DB schema.
-  const { info, messages } = JSON.parse(raw);
+  const { info, messages: all } = JSON.parse(raw);
+  const next = all.findIndex((m: { info: { role: string } }, i: number) => i > 0 && m.info.role === 'user');
+  const messages = next < 0 ? all : all.slice(0, next);
   requireData(info.id === id && info.directory === process.cwd() && messages.length >= 2);
   const user = messages[0].info;
   for (const [index, { info: m, parts }] of messages.entries()) {
     requireData(m.sessionID === id && m.id && !m.error &&
       Array.isArray(parts) && parts.every(p => p.sessionID === id && p.messageID === m.id));
     if (!index) {
-      requireData(m.role === 'user' && parts.length === 1 && text(parts) === task);
+      requireData(m.role === 'user' && parts.length === 1 && matches(text(parts), task));
       if (model && m.model) requireData(m.model.providerID + '/' + m.model.modelID === model);
     } else {
       requireData(m.role === 'assistant' && m.parentID === user.id && m.time?.completed &&
@@ -127,15 +164,21 @@ export function opencode(raw: string, id: string, task: string, model?: string) 
   return text(messages.at(-1).parts);
 }
 
-export function agy(raw: string, task: string, model?: string) {
-  const steps = records(raw);
+export function agy(raw: string, task: Task, model?: string) {
+  const all = records(raw);
+  const first = all.findIndex(s => s.type === 'USER_INPUT');
+  const next = all.findIndex((s, i) => i > first && s.type === 'USER_INPUT');
+  const steps = next < 0 ? all : all.slice(0, next);
   requireData(steps.every((step, i) => Number.isSafeInteger(step.step_index) &&
     (!i || step.step_index >= steps[i - 1].step_index)));
   const inputs = steps.filter(s => s.type === 'USER_INPUT');
   const input = inputs[0];
   requireData(inputs.length === 1 && input.status === 'DONE' && input.source === 'USER_EXPLICIT');
   // agy 1.6 wraps the literal request before adding clock and model metadata.
-  const request = '<USER_REQUEST>\n' + task + '\n</USER_REQUEST>';
+  const prefix = '<USER_REQUEST>\n';
+  const body = input.content.slice(prefix.length, prefix.length + task.length);
+  requireData(matches(body, task));
+  const request = prefix + body + '\n</USER_REQUEST>';
   requireData(typeof input.content === 'string' && input.content.startsWith(request));
   const suffix = input.content.slice(request.length);
   requireData((!suffix || suffix.startsWith('\n<ADDITIONAL_METADATA>\n')) && !/<\/?USER_REQUEST>/.test(suffix));

@@ -1,6 +1,7 @@
 // A receipt identifies one appended Pi turn. Never open history to hunt for a matching answer.
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants, createReadStream, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { isAbsolute } from 'node:path';
 
 const maxTurn = 8 * 1024 * 1024;
@@ -12,11 +13,16 @@ function requireTurn(ok: unknown): asserts ok {
   if (!ok) throw new Error('pi_turn_unconfirmed');
 }
 
-export function piAnchor(path: string, prompt: string, expectedSize?: number): string {
+export function piSize(path: string) {
   const file = lstatSync(path, { throwIfNoEntry: false });
   requireTurn(!file || file.isFile());
-  requireTurn(expectedSize === undefined || expectedSize === file?.size);
-  return `p${file?.size ?? 0}-${promptHash(prompt)}`;
+  return file?.size ?? 0;
+}
+
+export function piAnchor(path: string, prompt: string, expectedSize?: number): string {
+  const size = piSize(path);
+  requireTurn(expectedSize === undefined || expectedSize === size);
+  return `p${size}-${promptHash(prompt)}`;
 }
 
 export function piPath(session: { kind: string; source: string; value: string }): string {
@@ -27,30 +33,78 @@ export function piPath(session: { kind: string; source: string; value: string })
   return path;
 }
 
+function matches(content: unknown, expected: string) {
+  const text = typeof content === 'string' ? content :
+    Array.isArray(content) && content.length === 1 && content[0].type === 'text' && content[0].text;
+  return typeof text === 'string' && promptHash(text) === expected;
+}
+
+// Failed, cancelled or oversized turns need no valid answer to be cleaned up.
+// Still reject a different prompt or a second turn (e.g. manual takeover).
+export async function failedTurnEnd(path: string, anchor: string, requirePrompt = false) {
+  const [start, expected] = anchor.slice(1).split('-');
+  const before = lstatSync(path, { throwIfNoEntry: false });
+  if (!before && start === '0' && !requirePrompt) return 0;
+  requireTurn(before && before.isFile() && before.size >= Number(start));
+  let seen = false;
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const input = createReadStream(path, { fd, start: Number(start) });
+  try {
+    for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+      // A malformed record cannot produce a reply. Continue looking for
+      // evidence of takeover even after a damaged or incomplete line.
+      let record;
+      try { record = JSON.parse(line); } catch { continue; }
+      const message = record?.message;
+      if (message?.role !== 'user') continue;
+      requireTurn(!seen && matches(message.content, expected));
+      seen = true;
+    }
+  } finally {
+    input.destroy();
+  }
+  requireTurn(!requirePrompt || seen);
+  const after = lstatSync(path);
+  requireTurn(before.ino === after.ino && before.size === after.size && before.ctimeMs === after.ctimeMs);
+  return after.size;
+}
+
 function answer(data: Buffer, expected: string, model?: string): string {
   requireTurn(data.at(-1) === 10);
   const records = new TextDecoder('utf-8', { fatal: true }).decode(data).slice(0, -1).split('\n');
   let started = false, previous: string | undefined, result: string | undefined;
+  let retry: string | undefined;
   for (const line of records) {
-    const { type, id, parentId, message } = JSON.parse(line);
+    const { type, id, parentId, message, targetId, replacement } = JSON.parse(line);
     if (!started && type === 'session') continue;
     requireTurn(typeof id === 'string' && id && (!started || (parentId === previous && id !== previous)));
     previous = id;
+    // Pi removes a failed attempt before retrying. Only that exact tombstone
+    // can clear the error; never accept arbitrary edits to the conversation.
+    if (retry) {
+      requireTurn(type === 'context_edit' && targetId === retry && replacement === null);
+      retry = undefined;
+      continue;
+    }
     if (metadata.has(type)) continue;
     requireTurn(type === 'message' && result === undefined);
     const { role, content, stopReason } = message;
     if (!started && role === 'system') continue;
     if (!started) {
       requireTurn(role === 'user');
-      const text = typeof content === 'string' ? content :
-        Array.isArray(content) && content.length === 1 && content[0].type === 'text' && content[0].text;
-      requireTurn(typeof text === 'string' && promptHash(text) === expected);
+      requireTurn(matches(content, expected));
       started = true;
       continue;
     }
     if (role === 'toolResult') continue;
+    if (role === 'system' && content === '' &&
+      (Array.isArray(message.toolsAdded) || Array.isArray(message.toolsRemoved))) continue;
     if (model) requireTurn(message.provider + '/' + message.model === model);
     if (role === 'assistant' && stopReason === 'toolUse') continue;
+    if (role === 'assistant' && stopReason === 'error') {
+      retry = id;
+      continue;
+    }
     requireTurn(role === 'assistant' && stopReason === 'stop' && Array.isArray(content));
     requireTurn(content.every(p => p.type === 'thinking' || (p.type === 'text' && typeof p.text === 'string')));
     result = content.filter(p => p.type === 'text').map(p => p.text).join('');
