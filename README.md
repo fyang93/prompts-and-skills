@@ -32,6 +32,7 @@ pi-kit/
 │       ├── reframe.md              # Rewrite requests using domain terms
 │       └── sharpen.md              # Clarify tasks without expanding scope
 └── packages/                       # Pi extensions
+    ├── pi-browse/                  # Use signed-in Chrome tabs (one-time Chrome companion setup)
     ├── pi-codex-plan/              # Show Codex limits, reset credits and announcements
     ├── pi-flex-footer/             # Fit model and usage stats to terminal width (Pi TUI)
     ├── pi-lark-bot/                # Standalone Feishu / Lark bot for Herdr (opt-in, Node.js 22+)
@@ -49,6 +50,8 @@ pi install npm:@norepfy/pi-wake
 pi install --local npm:pi-lark-bot
 ```
 
+Install `pi-browse` from this checkout. It gives processes running as your user access to signed-in pages. Read the [setup and trust boundary](packages/pi-browse/) first.
+
 `pi-wake` includes its skill and CLI and requires Python 3.8+. See [Lark setup](packages/pi-lark-bot/).
 
 ## Local development
@@ -59,6 +62,7 @@ Run the relevant checks from the repository root:
 
 ```sh
 python3 -m unittest discover -s tests  # Skills, pi-flex-footer and pi-wake
+(cd packages/pi-browse && npm ci && npm run typecheck && npm test)
 npm --prefix packages/pi-codex-plan test
 (cd packages/pi-lark-bot && npm ci && npm run typecheck && npm test)
 ```

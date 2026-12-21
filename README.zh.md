@@ -32,6 +32,7 @@ pi-kit/
 │       ├── reframe.md              # 用领域术语重写需求
 │       └── sharpen.md              # 细化任务，不扩大范围
 └── packages/                       # Pi 扩展包
+    ├── pi-browse/                  # 直接操作已登录的 Chrome 标签页（需一次性安装 Chrome 扩展）
     ├── pi-codex-plan/              # 显示 Codex 额度、重置卡和重置预告
     ├── pi-flex-footer/             # 底栏随终端宽度显示模型和用量（Pi TUI）
     ├── pi-lark-bot/                # 飞书 / Lark 机器人（独立安装，herdr + Node.js 22+）
@@ -49,6 +50,8 @@ pi install npm:@norepfy/pi-wake
 pi install --local npm:pi-lark-bot
 ```
 
+`pi-browse` 从本仓库安装，允许本机同一用户的进程读写已登录网页。请先阅读 [安装步骤和信任边界](packages/pi-browse/)。
+
 `pi-wake` 自带技能和命令行脚本，需要 Python 3.8+。参见 [飞书机器人配置](packages/pi-lark-bot/)。
 
 ## 本地开发
@@ -59,6 +62,7 @@ pi install --local npm:pi-lark-bot
 
 ```sh
 python3 -m unittest discover -s tests  # 技能、pi-flex-footer 和 pi-wake
+(cd packages/pi-browse && npm ci && npm run typecheck && npm test)
 npm --prefix packages/pi-codex-plan test
 (cd packages/pi-lark-bot && npm ci && npm run typecheck && npm test)
 ```
