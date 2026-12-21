@@ -32,13 +32,52 @@ test("a hung screenshot is bounded and detached; a late result cannot replace th
     onDetach:event,onEvent:event,attach:async()=>{},detach:async()=>{detached++},
     sendCommand:async()=>++shots===1?first.promise:{data:"next"}
   },30);
-  const shot=()=>debug.run(1,"owner","https://example.org",{op:"shot"},async()=>{},async()=>{throw Error()});
+  const shot=()=>debug.run(1,"owner","https://example.org",{op:"shot"},async()=>{},async()=>'{"hidden":false}');
   await assert.rejects(shot(),/Screenshot timed out/);
   assert.equal(debug.owner(1),undefined);
   assert.equal(detached,1);
   first.resolve({data:"late"});
   assert.equal(await shot(),"next");
   assert.equal(detached,2);
+});
+
+test("hidden shot keeps painting only during capture, including when a trace already owns the debugger", async()=>{
+  for (const fault of ["none","start","capture","stop","navigation"]) {
+    const calls=[];
+    const event={addListener(){}};
+    let moved=false;
+    const debug=debugging({
+      onDetach:event,onEvent:event,attach:async()=>{},detach:async()=>calls.push("detach"),
+      async sendCommand(_,method,args) {
+        calls.push(method);
+        if (method==="Page.startScreencast") {
+          assert.ok(args.maxWidth<=2 && args.maxHeight<=2 && args.everyNthFrame>=1_000_000);
+          if (fault==="navigation") moved=true;
+          if (fault==="start") return new Promise(()=>{});
+        }
+        if (method==="Page.captureScreenshot") {
+          if (fault==="capture") return new Promise(()=>{});
+          return {data:"fresh"};
+        }
+        if (method==="Page.stopScreencast" && fault==="stop") throw Error("stop failed");
+      }
+    },30);
+    const run=op=>debug.run(1,"a","https://example.org",{op},async()=>{
+      if(moved)throw Error("navigated");
+    },async()=>'{"hidden":true}');
+    await run("trace");
+    try {
+      if(fault==="none") assert.equal(await run("shot"),"fresh");
+      else await assert.rejects(run("shot"),/timed out|navigated|cleanup/);
+      assert.equal(calls.filter(m=>m==="Page.captureScreenshot").length,["start","navigation"].includes(fault)?0:1);
+      assert.equal(calls.filter(m=>m==="Page.startScreencast").length,1);
+      assert.equal(calls.filter(m=>m==="Page.stopScreencast").length,["none","stop"].includes(fault)?1:0);
+      assert.equal(calls.filter(m=>m==="detach").length,fault==="none"?0:1);
+      assert.equal(calls.some(m=>m.startsWith("Emulation.")),false);
+      assert.equal(debug.owner(1),fault==="none"?"a":undefined);
+    } finally {await debug.release(1);}
+    debug.assertReloadable();
+  }
 });
 
 test("full shot is explicit, bounded and never scrolls, focuses or falls back to viewport",async()=>{
@@ -49,7 +88,7 @@ test("full shot is explicit, bounded and never scrolls, focuses or falls back to
     sendCommand:async (_,method,params)=>{calls.push([method,params]);return {data:"jpeg"};}
   });
   const run=(value,metrics)=>debug.run(1,"a","https://example.org",{op:"shot",value},async()=>{},
-    async()=>JSON.stringify(metrics));
+    async()=>JSON.stringify(metrics??{hidden:false}));
   const size={width:800,height:4000,dpr:2};
   await run(undefined);
   assert.equal(calls[0][1].captureBeyondViewport,false);
@@ -70,7 +109,7 @@ test("late debugger attachment is quarantined until cleanup",async()=>{
     onDetach:event,onEvent:event,attach:()=>pending.promise,detach:async()=>{detached++},
     sendCommand:async()=>({data:"shot"})
   },30);
-  const shot=()=>debug.run(2,"owner","https://example.org",{op:"shot"},async()=>{},async()=>{throw Error()});
+  const shot=()=>debug.run(2,"owner","https://example.org",{op:"shot"},async()=>{},async()=>'{"hidden":false}');
   await assert.rejects(shot(),/attach timed out/);
   assert.throws(debug.assertReloadable,/Debugger busy/);
   await assert.rejects(shot(),/unresolved/);

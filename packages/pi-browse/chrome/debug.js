@@ -95,7 +95,7 @@ export function debugging(api, timeoutMs) {
       await check();
       return api.sendCommand(target, method, args);
     }
-    let emulating = false, failed = false;
+    let emulating = false, painting = false, failed = false;
     const emulate = "Emulation.setFocusEmulationEnabled";
     try {
       if (op === "trace") {
@@ -106,17 +106,32 @@ export function debugging(api, timeoutMs) {
         return "Tracing for 60s. Read logs, then stop.";
       }
       if (op === "shot") {
-        // One bounded capture. Do not scroll a live page or change its viewport.
+        const {hidden,width,height,dpr} = JSON.parse(await bounded(locate(), "Screenshot target"));
         let clip;
         if (value === "full") {
-          const {width,height,dpr} = JSON.parse(await bounded(locate(), "Page dimensions"));
           if (![width,height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 8192) ||
               width * height > 12_000_000 || !Number.isFinite(dpr) || dpr <= 0)
             throw Error("Unsupported full page dimensions. Use a viewport shot.");
           clip = {x:0,y:0,width,height,scale:1/Math.max(1,dpr)};
         }
+        // Cold hidden tabs may not paint a compositor frame. Keep the
+        // compositor running for one capture without focusing the page.
+        // No stream frames are requested for consumption, stored or forwarded.
+        if (hidden) {
+          await check();
+          painting = true;
+          await bounded(api.sendCommand(target,"Page.startScreencast",{
+            format:"jpeg",quality:1,maxWidth:2,maxHeight:2,everyNthFrame:1_000_000
+          }), "Screenshot setup");
+        }
         const shot = /** @type {{data?:string}} */ (await bounded(send("Page.captureScreenshot",
           {format:"jpeg",quality:75,fromSurface:true,captureBeyondViewport:!!clip,clip}), "Screenshot", 15_000));
+        if (painting) {
+          await check();
+          await bounded(api.sendCommand(target,"Page.stopScreencast",{}), "Screenshot cleanup")
+            .catch(() => { throw Error("Screenshot cleanup failed. Check debugger state."); });
+          painting = false;
+        }
         await check();
         if (!shot?.data) throw Error("No screenshot.");
         return shot.data;
@@ -185,7 +200,10 @@ export function debugging(api, timeoutMs) {
           if (!failed) throw Error("Focus restore failed. Input outcome unknown; verify state and debugger before continuing.");
         }
       }
-      if (!connection.timer && attached.get(id) === connection) await release(id);
+      // On uncertain screenshot setup/capture/stop, detach even during a trace
+      // so no compositor stream or late frame can survive the failed request.
+      if ((!connection.timer || painting) && attached.get(id) === connection)
+        await release(id);
       if (!failed) assertReady(id);
     }
   }

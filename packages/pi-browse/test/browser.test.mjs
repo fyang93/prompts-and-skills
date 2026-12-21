@@ -22,7 +22,8 @@ function fixture(debuggerApi) {
     scripting: {
       executeScript: async options => {
         calls.push(options);
-        return [{ documentId: frame.documentId, result: { text: "ok" } }];
+        const text = options.args?.[0]?.op === "shot" ? '{"hidden":false}' : "ok";
+        return [{ documentId: frame.documentId, result: { text } }];
       },
     },
   };

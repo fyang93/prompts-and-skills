@@ -16,9 +16,11 @@ export async function page(cmd) {
     const samePage = () => cmd.expectedUrl === undefined || location.href === cmd.expectedUrl;
     if (!samePage()) return { error: "Page URL changed; refresh tabs and see." };
     if (op === "shot") {
+      const hidden = document.hidden;
+      if (value !== "full") return {text:JSON.stringify({hidden})};
       const root = document.scrollingElement;
       if (!root) return {error:"Page dimensions unavailable."};
-      return {text:JSON.stringify({width:root.scrollWidth,height:root.scrollHeight,dpr:window.devicePixelRatio})};
+      return {text:JSON.stringify({hidden,width:root.scrollWidth,height:root.scrollHeight,dpr:window.devicePixelRatio})};
     }
     // instanceof against the top realm fails in same-origin subframes.
     /** @param {Node|null|undefined} node @returns {node is HTMLElement} */
