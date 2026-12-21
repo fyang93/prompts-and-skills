@@ -41,22 +41,27 @@ pi-kit/
 
 ## 安装 Pi 扩展
 
-每个扩展都是独立的 npm 包，按需选择下面的命令。飞书机器人仅在信任的项目里安装：
+每个扩展都是独立的 Git 仓库，可以按需安装，无需克隆 pi-kit。旧版用户请先用 `pi list` 确认来源，再用 `pi remove <旧来源>` 移除同名扩展（项目级安装加 `--local`）。
 
 ```sh
-pi install npm:pi-codex-plan
-pi install npm:pi-flex-footer
-pi install npm:@norepfy/pi-wake
-pi install --local npm:pi-lark-bot
+pi install git:github.com/norepfy/pi-codex-plan
+pi install git:github.com/norepfy/pi-flex-footer
+pi install git:github.com/norepfy/pi-wake
+pi install --local git:github.com/norepfy/pi-lark-bot
 ```
 
-`pi-browse` 从本仓库安装，允许本机同一用户的进程读写已登录网页。请先阅读 [安装步骤和信任边界](packages/pi-browse/)。
-
-`pi-wake` 自带技能和命令行脚本，需要 Python 3.8+。参见 [飞书机器人配置](packages/pi-lark-bot/)。
+[pi-wake](https://github.com/norepfy/pi-wake) 需要 Python 3.8+。[飞书机器人](https://github.com/norepfy/pi-lark-bot) 仅在信任的项目里安装。[pi-browse](https://github.com/norepfy/pi-browse) 会让本机同一用户的进程读写已登录网页，请先阅读安装步骤和信任边界。
 
 ## 本地开发
 
-在 `packages/` 下对应的子目录里管理依赖，无需在仓库根目录运行 `npm install`。在 Pi 中信任本项目后，[项目配置](.pi/settings.json) 会加载本地的 `pi-flex-footer` 和 `pi-wake`，替代全局安装的同名 npm 包，同时加载仓库里的技能和提示词。
+`packages/` 下的扩展是 Git 子模块，主仓库固定每个扩展的提交。
+
+```sh
+git clone --recurse-submodules https://github.com/norepfy/pi-kit.git
+cd pi-kit
+```
+
+已有仓库在拉取后执行 `git submodule update --init --recursive`。在 Pi 中信任本项目后，[项目配置](.pi/settings.json) 会加载本地的 pi-flex-footer、pi-wake、技能和提示词。修改扩展时，先在子仓库的分支提交并推送，再在主仓库提交对应的子模块指针。
 
 在仓库根目录按需运行检查：
 

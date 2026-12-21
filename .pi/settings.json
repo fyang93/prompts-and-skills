@@ -3,12 +3,12 @@
     "../packages/pi-flex-footer",
     "../packages/pi-wake",
     {
-      "source": "npm:pi-flex-footer",
+      "source": "git:github.com/norepfy/pi-flex-footer",
       "autoload": false,
       "extensions": ["!extensions/**"]
     },
     {
-      "source": "npm:@norepfy/pi-wake",
+      "source": "git:github.com/norepfy/pi-wake",
       "autoload": false,
       "extensions": ["!extensions/**"],
       "skills": ["!skills/**"]

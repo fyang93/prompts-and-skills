@@ -41,22 +41,27 @@ pi-kit/
 
 ## Install Pi extensions
 
-Each extension is a separate npm package. Run only the commands you need, and install Lark from a trusted project:
+Each extension has its own Git repository. Install only the ones you need. When migrating, check `pi list` and remove the old source with `pi remove <old-source>` first (add `--local` for project installs).
 
 ```sh
-pi install npm:pi-codex-plan
-pi install npm:pi-flex-footer
-pi install npm:@norepfy/pi-wake
-pi install --local npm:pi-lark-bot
+pi install git:github.com/norepfy/pi-codex-plan
+pi install git:github.com/norepfy/pi-flex-footer
+pi install git:github.com/norepfy/pi-wake
+pi install --local git:github.com/norepfy/pi-lark-bot
 ```
 
-Install `pi-browse` from this checkout. It gives processes running as your user access to signed-in pages. Read the [setup and trust boundary](packages/pi-browse/) first.
-
-`pi-wake` includes its skill and CLI and requires Python 3.8+. See [Lark setup](packages/pi-lark-bot/).
+[pi-wake](https://github.com/norepfy/pi-wake) needs Python 3.8+. Install [Lark](https://github.com/norepfy/pi-lark-bot) only in trusted projects. [pi-browse](https://github.com/norepfy/pi-browse) lets processes running as your user access signed-in pages. Read its setup and trust boundary first.
 
 ## Local development
 
-Work in the relevant directory under `packages/`. There’s no root `npm install` step. When you trust this checkout in Pi, [the project settings](.pi/settings.json) load the local copies of `pi-flex-footer` and `pi-wake` instead of their global npm versions, along with the repository’s skills and prompts.
+The extensions under `packages/` are Git submodules pinned to specific commits.
+
+```sh
+git clone --recurse-submodules https://github.com/norepfy/pi-kit.git
+cd pi-kit
+```
+
+For an existing checkout, run `git submodule update --init --recursive` after pulling. When you trust this checkout in Pi, [the project settings](.pi/settings.json) load local pi-flex-footer, pi-wake, skills and prompts. To update an extension, commit and push its branch first, then commit the updated submodule pointer here.
 
 Run the relevant checks from the repository root:
 

@@ -1,0 +1,20 @@
+[submodule "packages/pi-browse"]
+	path = packages/pi-browse
+	url = https://github.com/norepfy/pi-browse.git
+	branch = main
+[submodule "packages/pi-codex-plan"]
+	path = packages/pi-codex-plan
+	url = https://github.com/norepfy/pi-codex-plan.git
+	branch = main
+[submodule "packages/pi-flex-footer"]
+	path = packages/pi-flex-footer
+	url = https://github.com/norepfy/pi-flex-footer.git
+	branch = main
+[submodule "packages/pi-lark-bot"]
+	path = packages/pi-lark-bot
+	url = https://github.com/norepfy/pi-lark-bot.git
+	branch = main
+[submodule "packages/pi-wake"]
+	path = packages/pi-wake
+	url = https://github.com/norepfy/pi-wake.git
+	branch = main
