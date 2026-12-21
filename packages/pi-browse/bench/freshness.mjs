@@ -28,7 +28,7 @@ async function trial(fast) {
     const {extension}=await prepare("browse",env);
     if(fast) {
       const path=extension+"/debug.js", source=readFileSync(path,"utf8");
-      const key="captureBeyondViewport:false";
+      const key="captureBeyondViewport:!!clip";
       assert.equal(source.split(key).length,2);
       writeFileSync(path,source.replace(key,key+",optimizeForSpeed:true"));
     }

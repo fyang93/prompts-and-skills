@@ -1,5 +1,7 @@
 # pi-browse 对照评测
 
+[日常 Chrome：四项配对与三方截图、输入和排障探针](LIVE.md)
+
 [查看按真实模型请求计量的逐轮结果](RESULTS.md)。另见[有界面 Chrome 三方动态控件与截图实测](VISIBILITY.md)（无模型）。
 
 在 Linux 上用同一个 Pi CLI 对照 npm 的 `pi-browser-use-lite@0.8.0` 与工作树的
