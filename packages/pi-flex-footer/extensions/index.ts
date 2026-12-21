@@ -36,6 +36,17 @@ function sessionStats(ctx: ExtensionContext) {
 	return { counts, cost, context: ctx.getContextUsage() };
 }
 
+// Keep fields such as "$0.000 (sub)" together unless one exceeds a whole row.
+function wrapFields(fields: string[], width: number) {
+	const rows: string[] = [];
+	for (const field of fields) {
+		const last = rows.length - 1;
+		if (last >= 0 && visibleWidth(rows[last]) + 1 + visibleWidth(field) <= width) rows[last] += " " + field;
+		else rows.push(...wrapTextWithAnsi(field, width));
+	}
+	return rows;
+}
+
 function usageFields(ctx: ExtensionContext, stats: ReturnType<typeof sessionStats>, auto: boolean) {
 	const { model, modelRegistry, ui: { theme } } = ctx;
 	const { counts, cost, context } = stats;
@@ -79,34 +90,19 @@ export default function (pi: ExtensionAPI) {
 					const name = sm.getSessionName();
 					const location = path + (branch ? ` (${branch})` : "") + (name ? ` • ${name}` : "");
 					const dim = (s: string) => ctx.ui.theme.fg("dim", s);
-					const lines = [dim(location)];
-
 					const auto = pi.getSettings().compaction?.enabled !== false;
-					let left = "";
-					for (const field of usageFields(ctx, cache.stats, auto)) {
-						const next = left ? left + " " + field : field;
-						if (left && visibleWidth(next) > width) {
-							lines.push(left);
-							left = field;
-						} else {
-							left = next;
-						}
-					}
+					const lines = [dim(location), ...wrapFields(usageFields(ctx, cache.stats, auto), width)];
 
-					const id = model?.id || "no-model";
-					const level = !ctx.thinkingLevel || ctx.thinkingLevel === "off" ? "thinking off" : ctx.thinkingLevel;
-					const label = model?.reasoning ? `${id} • ${level}` : id;
-					const available = width - visibleWidth(left);
-					if (visibleWidth(label) + 2 <= available) {
-						const full = model && data.getAvailableProviderCount() > 1 ? `(${model.provider}) ${label}` : label;
-						const right = visibleWidth(full) + 2 <= available ? full : label;
-						lines.push(left + " ".repeat(available - visibleWidth(right)) + dim(right));
-					} else {
-						lines.push(left);
-						// Never spend model columns on the provider or thinking level.
-						const right = visibleWidth(label) <= width ? label : id;
-						lines.push(...wrapTextWithAnsi(right, width).map(dim));
-					}
+					const fields = [model?.id || "no-model"];
+					if (model && data.getAvailableProviderCount() > 1) fields.unshift(`(${model.provider})`);
+					const level = ctx.thinkingLevel ?? "off";
+					if (model?.reasoning) fields.push(level === "off" ? "• thinking off" : `• ${level}`);
+
+					const label = fields.join(" ");
+					const last = lines.length - 1;
+					const gap = width - visibleWidth(lines[last]) - visibleWidth(label);
+					if (gap >= 2) lines[last] += " ".repeat(gap) + dim(label);
+					else lines.push(...wrapFields(fields, width).map(dim));
 
 					const statuses = [...data.getExtensionStatuses()].sort(([a], [b]) => a.localeCompare(b));
 					if (statuses.length) lines.push(statuses.map(([, s]) => s.trim()).join(" "));

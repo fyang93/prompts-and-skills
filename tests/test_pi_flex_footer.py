@@ -27,10 +27,21 @@ class PiFlexFooterTests(unittest.TestCase):
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        termios.tcsetwinsize(slave, (24, 24))
-        model = "gpt-4.1-mini"
-        cmd = ["pi", *agent, "--offline", "--no-session", "--no-approve",
-               "--tui-mode", "fullscreen", "--model", f"openai/{model}", "--api-key", "test"]
+        termios.tcsetwinsize(slave, (24, 16))
+        model = "gpt-5.4-mini"
+        fixture = Path(home) / "usage.ts"
+        fixture.write_text("""
+            export default pi => pi.on("session_start", () => {
+                pi.appendUsage({
+                    kind: "test", provider: "openai", model: "gpt-5.4-mini",
+                    usage: { input: 12000, output: 4000, cacheRead: 15000, cacheWrite: 3000,
+                             totalTokens: 34000, cost: { input: 0.42, output: 0, cacheRead: 0,
+                                                        cacheWrite: 0, total: 0.42 } }
+                });
+            });
+        """)
+        cmd = ["pi", *agent, "--offline", "--no-session", "--no-approve", "-e", str(fixture),
+               "--tui-mode", "fullscreen", "--model", f"openai/{model}:high", "--api-key", "test"]
         pi = self.enterContext(subprocess.Popen(cmd, cwd=home, env=env, stdin=slave,
                                                 stdout=slave, stderr=slave))
         self.addCleanup(pi.kill)
@@ -45,9 +56,11 @@ class PiFlexFooterTests(unittest.TestCase):
                 output += os.read(master, 65536)
                 # Inspect the bottom rows, not startup messages or the window title.
                 plain = re.sub(r"\x1b\[[0-9;]*[mK]", "", output.decode(errors="replace"))
-                rows = re.findall(r"\x1b\[2[234];1H([^\x1b\r\n]*)", plain)
-                if any(model in row and ("%/" in row) == same_line for row in rows):
-                    return
+                rows = re.findall(r"\x1b\[(?:1[89]|2[0-4]);1H([^\x1b\r\n]*)", plain)
+                fields = ("↑12k", "↓4.0k", "R15k", "W3.0k", "$0.420", "%/", "(auto)", model, "high")
+                if all(field in " ".join(rows) for field in fields):
+                    if any(model in row and ("%/" in row) == same_line for row in rows):
+                        return
             self.fail(f"Expected {model} with same_line={same_line}: {rows or output[-500:]}")
 
         check_footer(same_line=False)
