@@ -1,19 +1,18 @@
-# @fyang93/pi-wake
+# @norepfy/pi-wake
 
 Deliver timers and background events to the Pi session that requested them. The package includes a Pi extension, the `pi-wake` skill and its Python 3 CLI. No separate skill install or TypeScript build is needed.
 
 ## Install
 
-From the target project, point Pi at a trusted checkout:
+Requires Python 3.8+ on PATH as `python3` (standard library only).
 
 ```sh
-pkg=/absolute/path/to/agent-kit/packages/pi-wake
-pi install --local "$pkg"
+pi install --local npm:@norepfy/pi-wake
 ```
 
-Omit `--local` to install for the current user. Keep the checkout available. To remove it, run `pi remove --local "$pkg"` with the same scope and path.
+Omit `--local` to install for the current user. To uninstall, run `pi remove --local npm:@norepfy/pi-wake` with the same scope.
 
-Once published to npm, the equivalent project install will be `pi install --local npm:@fyang93/pi-wake`. Choose one source, not both.
+For local development, install a trusted checkout instead: `pi install --local /absolute/path/to/pi-kit/packages/pi-wake`. Keep the checkout available. Do not also load the same extension from the pi-kit Git package.
 
 ## Use
 

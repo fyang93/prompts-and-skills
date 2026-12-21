@@ -62,4 +62,4 @@ Non-Pi jobs share a two-minute limit across the native commands for each task. U
 
 These checks do not validate long-running agent work or every provider. Session layouts vary by version. The 8 MiB read limit can reject large turns or transcripts. Other authorized harnesses have [native guidance](references/native.md), not a generic command runner.
 
-[Evaluation](https://github.com/fyang93/pi-herdr-subagents/blob/b4f671c1a8290e4fa9cd0c93c48cb0c339629af8/experiments/delegation/README.md) · [Archived stateful helper](https://github.com/fyang93/pi-herdr-subagents/blob/b4f671c1a8290e4fa9cd0c93c48cb0c339629af8/experiments/delegation/stateful/herdr-delegation/README.md)
+[Evaluation](https://github.com/norepfy/pi-herdr-subagents/blob/b4f671c1a8290e4fa9cd0c93c48cb0c339629af8/experiments/delegation/README.md) · [Archived stateful helper](https://github.com/norepfy/pi-herdr-subagents/blob/b4f671c1a8290e4fa9cd0c93c48cb0c339629af8/experiments/delegation/stateful/herdr-delegation/README.md)

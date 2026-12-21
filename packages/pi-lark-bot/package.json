@@ -1,14 +1,17 @@
 {
-  "name": "@fyang93/pi-lark-bot",
+  "name": "@norepfy/pi-lark-bot",
   "version": "0.1.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/fyang93/agent-kit.git",
+    "url": "git+https://github.com/norepfy/pi-kit.git",
     "directory": "packages/pi-lark-bot"
   },
   "description": "Opt-in Feishu/Lark bot with independent per-user and per-group pi sessions in herdr",
   "type": "module",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "keywords": [
     "pi-package",
     "lark",

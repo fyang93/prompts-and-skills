@@ -6,13 +6,19 @@
 
 ## 快速开始
 
-这是独立的本地 Pi 包，**不随 agent-kit 默认安装**。准备 Node.js 22+、已配置模型的 Pi 和 [herdr](https://herdr.dev)，将下面的路径替换为实际绝对路径：
+准备 Node.js 22+、已配置模型的 Pi 和 [herdr](https://herdr.dev)。在信任的目标项目目录安装：
 
 ```sh
-cd /absolute/path/to/agent-kit/packages/pi-lark-bot
+pi install --local npm:@norepfy/pi-lark-bot
+```
+
+也可以改用本地源码（两种方式二选一），将下面的路径替换为实际绝对路径：
+
+```sh
+cd /absolute/path/to/pi-kit/packages/pi-lark-bot
 npm ci --omit=dev --omit=peer
 cd /absolute/path/to/target-project
-pi install -l /absolute/path/to/agent-kit/packages/pi-lark-bot
+pi install -l /absolute/path/to/pi-kit/packages/pi-lark-bot
 ```
 
 在 herdr 中从目标项目启动交互式 Pi，信任该项目；已运行的 Pi 先执行 `/reload`。在本机直接输入 **配置 Lark Bot**（或 `/lark-bot link`）。无需模型调用或选择菜单，用将担任管理员的账号扫描官方二维码并确认。若无法验证扫码者身份，管理员保持未绑定，请在本机重试。按本机提示在开放平台确认权限、启用机器人并完成发布后，执行 `/lark-bot on` 开始监听。
@@ -31,4 +37,4 @@ pi install -l /absolute/path/to/agent-kit/packages/pi-lark-bot
 
 ## 开发
 
-在包目录执行 `npm ci` 安装开发依赖，再运行 `npm run typecheck`、`npm test`。测试使用模拟的飞书事件、herdr 和 Worker，不会连接真实飞书账号或模型。基于 MIT 许可的 [pi-lark-bot](https://github.com/fyang93/pi-lark-bot) 适配。
+在包目录执行 `npm ci` 安装开发依赖，再运行 `npm run typecheck`、`npm test`。测试使用模拟的飞书事件、herdr 和 Worker，不会连接真实飞书账号或模型。基于 MIT 许可的 [pi-lark-bot](https://github.com/norepfy/pi-lark-bot) 适配。

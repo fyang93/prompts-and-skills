@@ -1,10 +1,10 @@
 {
-  "name": "@fyang93/pi-wake",
+  "name": "@norepfy/pi-wake",
   "version": "0.1.0",
   "description": "Deliver timers and background events to the originating Pi session.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/fyang93/agent-kit.git",
+    "url": "git+https://github.com/norepfy/pi-kit.git",
     "directory": "packages/pi-wake"
   },
   "keywords": ["pi-package"],

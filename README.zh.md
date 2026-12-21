@@ -1,19 +1,21 @@
-# agent-kit
+# pi-kit
 
 [English](README.md)
+
+本仓库的扩展、技能和提示词仅在 [Pi](https://pi.dev/) 中验证过，不保证在其他 Agent Harness 中可用。如果你使用其他工具，可以按需调整。
 
 ## 安装技能
 
 ```sh
-bunx skills add fyang93/agent-kit --skill transcribe
+bunx skills add norepfy/pi-kit --skill transcribe
 # 没有 Bun 时：
-npx skills add fyang93/agent-kit --skill transcribe
+npx skills add norepfy/pi-kit --skill transcribe
 ```
 
 ## 目录
 
 ```text
-agent-kit/
+pi-kit/
 ├── skills/
 │   ├── agent-link/                 # 收发消息和文件（发起端需 Python 3 + cloudflared，Pi 另需 pi-wake）
 │   ├── bilibili-download/          # 下载 B 站视频为 MP4（Python 3）
@@ -30,6 +32,7 @@ agent-kit/
 │       ├── reframe.md              # 用领域术语重写需求
 │       └── sharpen.md              # 细化任务，不扩大范围
 └── packages/                       # Pi 扩展包
+    ├── pi-codex-plan/              # 显示 Codex 额度、重置卡和重置预告
     ├── pi-flex-footer/             # 底栏随终端宽度显示模型和用量（Pi TUI）
     ├── pi-lark-bot/                # 飞书 / Lark 机器人（独立安装，herdr + Node.js 22+）
     └── pi-wake/                    # 向 Pi 会话发送提醒和后台事件（Python 3）
@@ -37,9 +40,13 @@ agent-kit/
 
 ## 安装 Pi 扩展
 
+按需安装。底栏和提醒可全局使用，飞书机器人仅在信任的项目里安装：
+
 ```sh
-pi install git:github.com/fyang93/agent-kit
-pi config
+pi install npm:@norepfy/pi-codex-plan
+pi install npm:@norepfy/pi-flex-footer
+pi install npm:@norepfy/pi-wake
+pi install --local npm:@norepfy/pi-lark-bot
 ```
 
-默认启用底栏、pi-wake 扩展和 pi-wake 技能。[pi-lark-bot](packages/pi-lark-bot/) 需在信任的项目里单独安装。用 `pi config` 按需开关，运行 `/reload` 生效。
+`pi-wake` 自带技能和命令行脚本，需要 Python 3.8+。参见 [飞书机器人配置](packages/pi-lark-bot/)。若已通过 Git 安装整个仓库，请先用 `pi remove` 移除同一作用域的旧来源，避免重复加载。安装后执行 `/reload`。

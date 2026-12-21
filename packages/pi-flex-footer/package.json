@@ -1,10 +1,10 @@
 {
-  "name": "@fyang93/pi-flex-footer",
+  "name": "@norepfy/pi-flex-footer",
   "version": "0.1.0",
   "description": "Show the active model in Pi's footer and adapt the layout to the terminal width.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/fyang93/agent-kit.git",
+    "url": "git+https://github.com/norepfy/pi-kit.git",
     "directory": "packages/pi-flex-footer"
   },
   "keywords": ["pi-package"],

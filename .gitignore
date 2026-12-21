@@ -6,3 +6,5 @@ __pycache__/
 
 GOAL.md
 node_modules/
+.pi/git/
+.pi/npm/
