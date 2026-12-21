@@ -25,9 +25,9 @@ pi-kit/
 ├── prompts/                        # Pi 斜杠命令
 │   ├── setup-flake.md              # 配置 Nix flake 开发环境（direnv + nix-direnv）
 │   ├── tune-pi-context.md          # 调整上下文上限和 codemode
-│   ├── khazix/
+│   ├── khazix/                     # aka 数字生命卡兹克
 │   │   └── reduce-architecture-entropy.md  # 分步重构并验证架构
-│   └── poteto/
+│   └── poteto/                     # aka Lauren Tan
 │       ├── audit-agent-context.md  # 将智能体指令转为自动检查
 │       ├── reframe.md              # 用领域术语重写需求
 │       └── sharpen.md              # 细化任务，不扩大范围

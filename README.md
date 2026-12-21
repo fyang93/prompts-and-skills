@@ -25,9 +25,9 @@ pi-kit/
 ├── prompts/                        # Pi slash commands
 │   ├── setup-flake.md              # Set up a Nix flake (direnv + nix-direnv)
 │   ├── tune-pi-context.md          # Tune context limits and codemode
-│   ├── khazix/
+│   ├── khazix/                     # aka 数字生命卡兹克
 │   │   └── reduce-architecture-entropy.md  # Refactor in verifiable steps
-│   └── poteto/
+│   └── poteto/                     # aka Lauren Tan
 │       ├── audit-agent-context.md  # Turn agent instructions into checks
 │       ├── reframe.md              # Rewrite requests using domain terms
 │       └── sharpen.md              # Clarify tasks without expanding scope
