@@ -84,7 +84,7 @@ test("discard missing, mismatched, late and invalidated execution results; never
 });
 
 test("a click with same-document route change can only hand off to a fresh read", async () => {
-  for (const fault of ["ok","pending","replaced","lost","error","disconnect"]) {
+  for (const fault of ["ok","pending","replaced","lost","error","disconnect","routeThenDisconnect","disconnectDuringCheck"]) {
     const {api,key,call,frame,events,run}=fixture();
     const tab=await key();
     await call("see",tab);
@@ -96,6 +96,11 @@ test("a click with same-document route change can only hand off to a fresh read"
       live.url=frame.url="https://example.org/done?token=secret#private";
       if (fault==="disconnect") run.disconnect();
       else events.route({frameId:0,tabId:41});
+      if (fault==="routeThenDisconnect") run.disconnect();
+      if (fault==="disconnectDuringCheck") api.tabs.get=async()=>{
+        run.disconnect();
+        return live;
+      };
       if (fault==="pending") live.pendingUrl="https://example.org/wait";
       if (fault==="replaced") frame.documentId="other";
       if (fault==="lost") return [];

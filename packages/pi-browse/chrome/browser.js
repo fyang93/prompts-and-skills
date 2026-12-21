@@ -85,6 +85,7 @@ export function createBrowser(api) {
   /** @type {Map<number,{documentId:string,status:number}>} */
   const restrictions = new Map();
   let sequence = 0;
+  let connectionEpoch = 0;
   const debug = api.debugger && debugging(api.debugger);
   /** @type {Map<number,string>} */
   const opened = new Map();
@@ -235,6 +236,7 @@ export function createBrowser(api) {
     const h = handles.get(tab);
     if (!h || h.session !== session) throw new Error(stale);
     const { id, documentId, url } = h;
+    const epoch = connectionEpoch;
     const write = kind === "write" || cmd.op === "close";
     const pause = () => {
       const block = restrictions.get(id);
@@ -337,7 +339,8 @@ export function createBrowser(api) {
           // the destination automatically, even within the same document.
           if (h.routed && cmd.op === "click" && !cmd.trusted && !result.error && result.text) {
             const [f,live] = await Promise.all([frame(id),api.tabs.get(id).catch(()=>null)]);
-            if (f?.documentId === documentId && live?.url === f.url && !live.pendingUrl &&
+            // Routing already removed h, so disconnect cannot invalidate it again.
+            if (epoch === connectionEpoch && f?.documentId === documentId && live?.url === f.url && !live.pendingUrl &&
                 f.url !== url && new URL(f.url).origin === new URL(url).origin)
               return "Route changed. Click dispatched; outcome unknown. Do not repeat. Verify with see tab=" +
                 bind(session,id,f);
@@ -396,6 +399,7 @@ export function createBrowser(api) {
     debug?.assertReloadable();
   }
   return Object.assign(run, { assertReloadable, disconnect() {
+    connectionEpoch++;
     for (const id of new Set([...handles.values()].map(h=>h.id))) invalidate(id);
     opened.clear();
     watches.clear();
