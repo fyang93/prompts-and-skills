@@ -71,6 +71,23 @@ inPage("live draft, labels, states, feedback, hidden data and character paging",
   check((await run("see", { limit: -1 })).error);
 });
 
+inPage("prose matches before paging, keeps nearby evidence and never arms a control", async () => {
+  document.body.innerHTML = '<p>Unrelated block</p><p>' + 'x'.repeat(24000) + '</p>' +
+    '<p>Earlier evidence</p><h2>Appendix target</h2><p>Later evidence</p>' +
+    '<input value="target draft"><button>target action</button>' +
+    '<div contenteditable>target private</div><p hidden>target hidden</p>';
+  const read = match => see({prose:true, match, limit:20000});
+  const text = await read("TARGET");
+  check(text.includes("Earlier evidence") && text.includes("Appendix target") && text.includes("Later evidence"),text.slice(0,60));
+  check(!/draft|action|private|hidden|Unrelated|more:/.test(text));
+  check(await read("missing") === "(no matching prose)");
+  check((await see({match:"target action"})).includes("[r2]"),"prose changed references");
+  document.body.innerHTML = "<pre>"+"a".repeat(30000)+"needle tail</pre>";
+  check((await read("needle")).includes("needle tail"));
+  document.body.innerHTML = "<p>"+"İ".repeat(3000)+"a.b+() done</p>";
+  check((await read("A.B+()")).includes("a.b+() done"));
+});
+
 inPage("prose reads visible code inside focusable containers without minting refs or leaking form values", async () => {
   document.body.innerHTML = `
     <div tabindex=0><span>const x = </span><code>42;</code></div>

@@ -54,7 +54,7 @@ export async function page(cmd) {
     const clean = s => (s || "").replace(/\s+/g, " ").trim();
     const needle = clean(match).toLowerCase();
     /** @param {string} s */
-    const matches = s => op === "rows" || s.toLowerCase().includes(needle);
+    const matches = s => cmd.prose || op === "rows" || s.toLowerCase().includes(needle);
     const records = "tr,li,article,[role=row],[role=listitem]";
     // Numeric identifiers must not select a longer number (e.g. 10 vs 100).
     /** @param {HTMLElement} row */
@@ -413,6 +413,24 @@ export async function page(cmd) {
         }
       } else if (document.body) walk(document.body);
       flush();
+      if (prose && needle) {
+        // Search rendered prose before paging. Bound the context on both sides:
+        // a single code block may be longer than the entire transport window.
+        const text = feedback.concat(lines).join("\n");
+        // Index the original string: case-folding can change UTF-16 length.
+        const literal = clean(match).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        let result = "", end = 0;
+        for (const hit of text.matchAll(new RegExp(literal, "giu"))) {
+          const i = hit.index;
+          const start = Math.max(end, i-360);
+          if (start > end) result += (end ? "\n" : "") + "…";
+          end = Math.min(text.length, i+hit[0].length+1100);
+          result += text.slice(start,end);
+          if (result.length > offset+limit) break;
+        }
+        if (end && end < text.length) result += "…";
+        return result || "(no matching prose)";
+      }
       // Accumulate only a contiguous prefix of the same control line. A gap,
       // changed description or new draft cannot authorize an unseen suffix.
       let pos = feedback.reduce((sum, s) => sum + s.length + 1, 0);
