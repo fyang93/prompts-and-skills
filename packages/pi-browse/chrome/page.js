@@ -279,7 +279,8 @@ export async function page(cmd) {
     let checked = false, controlFound = false;
     /** @param {Control} [anchor] */
     function snapshot(anchor) {
-      const reading = op === "see" || op === "rows" || op === "near";
+      const prose = op === "see" && cmd.prose;
+      const reading = !prose && (op === "see" || op === "rows" || op === "near");
       /** @type {string[]} */
       const lines = [], feedback = [];
       /** @type {Map<number, Control>} */
@@ -303,6 +304,9 @@ export async function page(cmd) {
           if (el.matches("textarea,select,input:not([type=button],[type=submit],[type=reset])") &&
               (el.value || el.checked) && !observed(el)) return;
         }
+        // Read rendered text nodes, never control labels/values. Focusable
+        // containers (including code viewers) are not necessarily inputs.
+        if (prose && el.matches("button,[role=button],[role=textbox],[role=searchbox],[role=combobox],[role=spinbutton]")) return;
         const display = getComputedStyle(el).display;
         if (display !== "contents" && !visible(el)) return;
         if (waitingControl && el.matches(controls)) {
@@ -322,7 +326,7 @@ export async function page(cmd) {
         }
         const include = op !== "rows" || inRecord;
         // Surface explicit feedback even when it follows thousands of list rows.
-        if (include && op === "see" && el.matches("output,[role=alert],[role=status]") && !el.querySelector(controls)) {
+        if (include && !prose && op === "see" && el.matches("output,[role=alert],[role=status]") && !el.querySelector(controls)) {
           const message = clean(el.innerText);
           if (message && matches(message)) feedback.push(message);
           return;
@@ -343,7 +347,7 @@ export async function page(cmd) {
           }
           if (el.matches("input,textarea,select") || (!el.shadowRoot && !el.querySelector(controls) && !is(el,"iframe"))) return;
         } else if (block) flush();
-        if (include && reading && el.matches("h1,h2,h3,h4,h5,h6,[role=heading]")) line += "# ";
+        if (include && (reading || prose) && el.matches("h1,h2,h3,h4,h5,h6,[role=heading]")) line += "# ";
         const closed = is(el,"details") && !el.open;
         if (is(el,"iframe")) {
           const body = el.contentDocument?.body;

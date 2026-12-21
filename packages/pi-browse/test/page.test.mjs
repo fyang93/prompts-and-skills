@@ -71,6 +71,22 @@ inPage("live draft, labels, states, feedback, hidden data and character paging",
   check((await run("see", { limit: -1 })).error);
 });
 
+inPage("prose reads visible code inside focusable containers without minting refs or leaking form values", async () => {
+  document.body.innerHTML = `
+    <div tabindex=0><span>const x = </span><code>42;</code></div>
+    <p>See <a href="/doc">the guide</a> now.</p>
+    <div role=status><input value="secret" role=link></div>
+    <button>Skip action</button><textarea readonly>secret</textarea>
+    <div contenteditable=true><span>secret</span></div>
+    <select><option>secret</option></select>
+    <div role=textbox>secret</div><span hidden>secret</span>`;
+  const text = await see({prose:true});
+  check(text.includes("const x = 42;") && text.includes("See the guide now."), text);
+  check(!/secret|Skip action|\[r\d+\]/.test(text), text);
+  check((await run("click",{ref:"r1"})).error);
+  check((await see()).includes("[r1] div"), "prose must not consume references");
+});
+
 inPage("same node across reads and reorders, never a clone, recycled node or another session", async () => {
   document.body.innerHTML = "<button>Pay</button><button>Cancel</button>";
   const [pay, cancel] = document.querySelectorAll("button");

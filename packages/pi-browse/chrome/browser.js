@@ -285,7 +285,7 @@ export function createBrowser(api) {
     const revision = h.revision;
     const start = sequence;
     if (kind === "inspect") {
-      if (watches.get(id)?.documentId !== documentId) {
+      if (!cmd.prose && watches.get(id)?.documentId !== documentId) {
         watches.set(id, { documentId, origin:new URL(url).origin, pending: new Map(), droppedThrough: start, log: new Map() });
         trim(watches, 64);
       }
@@ -348,6 +348,7 @@ export function createBrowser(api) {
       }
       if (kind === "inspect") {
         if (revision !== h.revision) throw new Error("Page changed while reading. Use see again.");
+        if (cmd.op === "see" && cmd.prose) return pause() || text;
         h.since ??= start;
         // Reconciliation is a read barrier, not proof of business success.
         if (!stopped && (checked || (complete && !rows && cmd.op !== "near" && !cmd.match))) h.needsCheck = undefined;

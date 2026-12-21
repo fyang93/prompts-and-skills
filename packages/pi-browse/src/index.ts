@@ -201,7 +201,7 @@ export default function browse(pi: ExtensionAPI) {
         const tab = /^https?:\/\//i.test(args.value) ? args.value : "https://" + args.value;
         const url = new URL(tab);
         if (url.username || url.password) throw Error("Expected a web URL.");
-        const snapshot = await send({ op: "see", tab, session: "prose:" + session, limit: 20000 });
+        const snapshot = await send({ op: "see", tab, session: "prose:" + session, prose: true, limit: 20000 });
         if (typeof snapshot !== "string" || !/^\d+-[a-f0-9-]+\n/.test(snapshot))
           throw Error("No unique document. Use tabs.");
         return { content: [{ type: "text", text: prose(snapshot, args.match, args.limit) }], details: undefined };

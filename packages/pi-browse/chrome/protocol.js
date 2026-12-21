@@ -29,7 +29,7 @@ export const operations = {
 };
 
 /** @typedef {{op: keyof typeof operations, session: string, tab?: string, ref?: string,
- * value?: string, match?: string, offset?: number, limit?: number, active?: boolean, trusted?: boolean, file?: string}} Command */
+ * value?: string, match?: string, offset?: number, limit?: number, active?: boolean, trusted?: boolean, file?: string, prose?: boolean}} Command */
 
 /** @param {Command} cmd */
 export function validate(cmd) {

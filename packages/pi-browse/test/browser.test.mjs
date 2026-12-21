@@ -214,6 +214,20 @@ test("network evidence is bounded and belongs to the observed document only", as
   assert.match(log, /last 12 of 40/);
 });
 
+test("prose does not start traffic collection or clear a pending action", async () => {
+  const {run,call,key,api}=fixture();
+  const tab=await key();
+  const read=()=>run({op:"see",session:"a",tab,prose:true});
+  await read();
+  await assert.rejects(call("net",tab),/see first/);
+  await assert.rejects(call("click",tab),/see again/);
+  await call("see",tab);
+  await call("click",tab);
+  api.scripting.executeScript=async()=>[{documentId:"doc1",result:{text:"prose",complete:true,checked:false}}];
+  await read();
+  await assert.rejects(call("click",tab),/Previous action/);
+});
+
 test("URL shorthand only reads a unique document; disconnect invalidates all handles",async()=>{
   const {api,run,call,calls}=fixture();
   const live=await api.tabs.get();
