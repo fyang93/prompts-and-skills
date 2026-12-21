@@ -302,7 +302,7 @@ class Session:
             self.max_bytes = data["max_bytes"]
         self.parallel = int(data.get("parallel") or self.parallel)
         self.expire_hours = float(data.get("expire_hours", self.expire_hours))
-        self.idle_hours = float(data.get("idle_hours", self.idle_hours))
+        self.idle_hours = float(data.get("idle_hours", 0))  # Legacy sessions had no idle timeout.
         self.created_ts = float(data.get("created_ts") or self.created_ts)
         if "expires_ts" in data:
             self.expires_ts = data["expires_ts"]
@@ -1631,7 +1631,7 @@ def cmd_resume(args) -> int:
 
     # Session.hydrate restores saved settings. Preserve the fallback for
     # legacy sessions with no absolute expiry timestamp.
-    options = ["--resume", "--expire", str(data.get("expire_hours") or 0), "--idle", "0"]
+    options = ["--resume", "--expire", str(data.get("expire_hours") or 0)]
     if data.get("mode") == "local":
         port = data.get("port")
         if not port:

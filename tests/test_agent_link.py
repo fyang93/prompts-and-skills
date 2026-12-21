@@ -563,6 +563,8 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(resumed["status"], "active")
         self.assertEqual(resumed["link"], link)
         self.assertFalse(resumed["link_changed"])
+        self.assertEqual((resumed["parallel"], resumed["idle_hours"]), (2, 3))
+        self.assertEqual(resumed["idle_expires_ts"] - resumed["last_activity_ts"], 3 * 3600)
         for key in ("message", "max_bytes", "parallel", "idle_hours", "expires_ts"):
             self.assertEqual(resumed[key], data[key], key)
         self.assertEqual([m["text"] for m in resumed["messages"]], ["before stop"])
@@ -630,9 +632,9 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(final["status"], "closed")
 
     def test_resume_keeps_partial_chunk_progress(self):
-        data = self.start_channel(extra=("--max-gb", "1"))
-        link, token = data["link"], data["token"]
         size = module.CHUNK_SIZE + 100
+        data = self.start_channel(extra=("--max-gb", str((size + 3) / 1024**3)))
+        link, token = data["link"], data["token"]
         fid = "a1b2c3d4e5f6a7b8"
         first = b"x" * module.CHUNK_SIZE
         second = b"y" * 100
@@ -651,6 +653,10 @@ class ChannelTests(unittest.TestCase):
 
         resumed = self.cli_json("resume", token)
         self.assertEqual(resumed["link"], link)
+        # The full partial file must count before any request looks up its FID.
+        self.assertEqual(resumed["max_bytes"], size + 3)
+        self.assertEqual(resumed["received_bytes"], len(first))
+        self.assertEqual(http_request(link + "/file?name=over", "PUT", b"four")[0], 413)
         reply = self.root / "reply.txt"
         reply.write_text("ack")
         self.cli_json("upload", token, reply)
