@@ -335,6 +335,49 @@ class ChannelTests(unittest.TestCase):
 
         self.assertEqual(http_request(link + "/client.py")[0], 404)
 
+    def test_default_link_supports_large_files_without_a_total_quota(self):
+        link = self.start_channel()["link"]
+        code, body, _ = http_request(link + "?format=json")
+        self.assertEqual(code, 200)
+        info = json.loads(body)
+        self.assertIsNone(info["max_bytes"])
+        limit = 50 * 1024**3
+        self.assertEqual(info["max_file_bytes"], limit)
+        self.assertIn("Total upload limit: unlimited", info["instructions"])
+        self.assertIn("Per-file limit: 50 GiB", info["instructions"])
+        self.assertNotIn("95 MB", info["instructions"])
+
+        code, body, _ = http_request(link + "/begin", "POST", b"{}")
+        self.assertEqual(code, 200)
+        begin = json.loads(body)
+        self.assertIsNone(begin["maxBytes"])
+        self.assertEqual(begin["maxFileBytes"], info["max_file_bytes"])
+
+        # Reserve exactly 50 GiB with one chunk of a sparse file. Another file
+        # must still fit: the cap applies to each file, not their combined size.
+        chunk_size = begin["chunkSize"]
+        last = limit // chunk_size - 1
+        url = f"{link}/chunk?fid=large&index={last}&size={limit}&name=large.bin"
+        code, body, _ = http_request(url, "PUT", b"x" * chunk_size)
+        self.assertEqual(code, 200, body)
+        self.assertEqual(json.loads(body), {"done": 1, "chunks": last + 1})
+        self.assertEqual(http_request(link + "/file?name=more", "PUT", b"x")[0], 200)
+
+    def test_oversized_file_rejected_by_both_endpoints_and_client(self):
+        link = self.start_channel()["link"]
+        size = 50 * 1024**3 + 1
+        last = (size - 1) // module.CHUNK_SIZE
+        url = f"{link}/chunk?fid=over&index={last}&size={size}&name=over.bin"
+        self.assertEqual(http_request(url, "PUT", b"x")[0], 413)
+        headers = {"Content-Length": str(size)}
+        self.assertEqual(http_request(link + "/file?name=over", "PUT", b"", headers)[0], 413)
+
+        path = self.root / "over.bin"
+        with path.open("wb") as f:
+            f.truncate(size)
+        with self.assertRaisesRegex(module.UploadError, "50 GiB"):
+            module.upload_files(link, [str(path)])
+
     def test_raw_upload_identifies_client_and_preserves_host_role(self):
         data = self.start_channel()
         with mock.patch.object(urllib.request, "urlopen", wraps=urllib.request.urlopen) as requests:

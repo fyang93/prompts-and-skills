@@ -38,7 +38,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 CHUNK_SIZE = 8 * 1024 * 1024  # Cloudflare caps request bodies at 100 MB
-MAX_FILE = 1 << 42  # 4 TiB sanity bound
+MAX_FILE_GIB = 50
+MAX_FILE = MAX_FILE_GIB * 1024**3
+FILE_LIMIT_ERROR = f"file exceeds the {MAX_FILE_GIB} GiB per-file limit"
 MAX_MESSAGE_BYTES = 200 * 1024
 MAX_MESSAGES = 10000
 STAGING_TTL = 7 * 24 * 3600
@@ -510,20 +512,42 @@ Link: {base}
 Expires: {expire}
 Idle timeout: {idle}
 Total upload limit: {limit}
+Per-file limit: {MAX_FILE_GIB} GiB
 {note}
 Use only HTTP. No installation, downloaded code or login. Keep the full link private.
 Use any HTTP tool (set a User-Agent). If DNS is not ready, retry after a few seconds.
 These are independent examples. Only send files the user has approved. Check HTTP status and JSON.
 
-## Messages and files
+## Send a message
 
-Send a message (POST /message, JSON):
+POST /message with JSON:
     curl -fsS --json '{{"sender":"peer","text":"hello"}}' '{base}/message'
 
-Upload one file under 95 MB (PUT /file, raw bytes; URL-encode the filename):
+## Upload files
+
+Use chunked uploads for files larger than one chunk and for resumable transfers.
+The tunnel limits individual requests. Split the file into requests yourself; the
+recipient gets one file. If a single PUT /file hits a tunnel size limit, use chunks.
+The host is notified on completion; no extra message is required.
+
+1. POST {base}/begin with JSON {{}} for chunkSize ({CHUNK_SIZE} bytes = {CHUNK_SIZE // 1024**2} MiB), parallel,
+   maxFileBytes (per file) and maxBytes (channel total; null means no total quota).
+2. Pick a stable unique FID (1–160 letters, digits, _ or -) per file version.
+   POST {base}/status with JSON {{"fids":["FID"]}} to get completed zero-based
+   chunk indexes in files.FID (missing means none). Reuse FID on resume.
+3. For each missing index, PUT {base}/chunk?fid=FID&index=INDEX&size=TOTAL_BYTES&name=ENCODED_NAME&sha=HEX_SHA256
+   with the raw chunk starting at INDEX * chunkSize. Only the last chunk may be shorter.
+   Use the chunk's SHA-256 in hex. Retry network/429/5xx errors with backoff;
+   on 422 recheck bytes and hash. Query status again after interruption.
+4. POST {base}/finish with JSON {{"fids":["FID"]}} after all chunks arrive.
+   Multiple FIDs are allowed. On 409 check status, retry missing chunks, then finish.
+   Only finished files are shared.
+
+For a small file (up to one chunk), you can instead PUT /file with raw bytes.
+URL-encode the filename and optionally append &sha=HEX_SHA256 for integrity checking:
     curl -fsS -T 'report.pdf' '{base}/file?name=report.pdf&sender=peer'
-Repeat for more files. Optionally append &sha=HEX_SHA256 for integrity checking.
-The host is notified on receipt; no extra message is required.
+
+## Read messages and download files
 
 Read messages and file list (GET /messages, GET /files):
     curl -fsS '{base}/messages?after=0'
@@ -535,20 +559,6 @@ On timeout the response includes "timeout": true. Continue from the returned cur
 
 Download by ID from the file list (GET /file):
     curl -fsS '{base}/file?id=FILE_ID' -o 'received.bin'
-
-## Large or resumable uploads
-
-1. POST {base}/begin with JSON {{}} for chunkSize (8388608 bytes = 8 MiB), parallel and maxBytes.
-2. Pick a stable unique FID (1–160 letters, digits, _ or -) per file version.
-   POST {base}/status with JSON {{"fids":["FID"]}} to get completed zero-based
-   chunk indexes in files.FID (missing means none). Reuse FID on resume.
-3. PUT {base}/chunk?fid=FID&index=INDEX&size=TOTAL_BYTES&name=ENCODED_NAME&sha=HEX_SHA256
-   with the raw chunk starting at INDEX * chunkSize. Only the last chunk may be shorter.
-   Use the chunk's SHA-256 in hex. Retry network/429/5xx errors with backoff;
-   on 422 recheck bytes and hash. Query status again after interruption.
-4. POST {base}/finish with JSON {{"fids":["FID"]}} after all chunks arrive.
-   Multiple FIDs are allowed. On 409 check status, retry missing chunks, then finish.
-   Only finished files are shared.
 
 Reuse the link for the whole conversation. Only when done and authorized, close permanently:
     curl -fsS --json '{{"sender":"peer"}}' '{base}/close'
@@ -649,6 +659,7 @@ def make_handler(state: Session):
                             "expires_at": state.expires_at,
                             "idle_hours": state.idle_hours,
                             "max_bytes": state.max_bytes,
+                            "max_file_bytes": MAX_FILE,
                             "chunk_size": CHUNK_SIZE,
                             "instructions": instructions_markdown(state),
                         }
@@ -796,6 +807,7 @@ def make_handler(state: Session):
                     "chunkSize": CHUNK_SIZE,
                     "parallel": state.parallel,
                     "maxBytes": state.max_bytes,
+                    "maxFileBytes": MAX_FILE,
                     "expiresAt": state.expires_at,
                 }
             log(f"upload session started by {self.who()}")
@@ -852,8 +864,10 @@ def make_handler(state: Session):
                 want_sha = q.get("sha", "").lower() or None
             except (ValueError, TypeError):
                 return self.json(400, {"error": "bad request"}, close=True)
-            if length < 0 or length > MAX_FILE:
+            if length < 0:
                 return self.json(400, {"error": "missing or invalid Content-Length"}, close=True)
+            if length > MAX_FILE:
+                return self.json(413, {"error": FILE_LIMIT_ERROR}, close=True)
             if want_sha is not None and not HEX64.fullmatch(want_sha):
                 return self.json(400, {"error": "bad checksum"}, close=True)
             with state.lock:
@@ -946,11 +960,13 @@ def make_handler(state: Session):
                 return self.json(400, {"error": "bad request"}, close=True)
             if want_sha is not None and not HEX64.fullmatch(want_sha):
                 return self.json(400, {"error": "bad checksum"}, close=True)
+            if size > MAX_FILE:
+                return self.json(413, {"error": FILE_LIMIT_ERROR}, close=True)
             nchunks = max(1, -(-size // CHUNK_SIZE))
             offset = index * CHUNK_SIZE
             if (
                 not FID_RE.fullmatch(fid)
-                or not 0 <= size <= MAX_FILE
+                or size < 0
                 or not 0 <= index < nchunks
                 or length != min(CHUNK_SIZE, size - offset)
             ):
@@ -1054,6 +1070,9 @@ def make_handler(state: Session):
                 ]
                 if missing:
                     return self.json(409, {"error": "incomplete", "fids": missing})
+                # A resumed session may have staged files under an older size limit.
+                if any(state.files[k]["size"] > MAX_FILE for k in keep):
+                    return self.json(413, {"error": FILE_LIMIT_ERROR})
                 new_entries = []
                 for fid in dict.fromkeys(keep):
                     f = state.files.get(fid)
@@ -1798,7 +1817,7 @@ def upload_files(link: str, inputs: list[str], sender: str = "agent", headers: d
     for entry in raw_entries:
         st = entry["path"].stat()
         if st.st_size > MAX_FILE:
-            raise UploadError(f"file too large: {entry['name']}")
+            raise UploadError(f"{entry['name']}: {FILE_LIMIT_ERROR}")
         digest = hashlib.sha256((entry["name"] + str(entry["path"])).encode()).hexdigest()[:10]
         fid = f"{base36(st.st_size)}-{base36(int(st.st_mtime))}-{digest}"
         nchunks = max(1, -(-st.st_size // chunk_size))
@@ -2103,7 +2122,8 @@ def build_parser() -> argparse.ArgumentParser:
     receive.add_argument("-o", "--out", type=Path, help="directory for received files (default: /tmp/agent-link/<token prefix>)")
     receive.add_argument("-e", "--expire", type=float, default=168, help="absolute hours until the link expires, 0 = never (default: 168 = 7 days)")
     receive.add_argument("-i", "--idle", type=float, default=72, help="idle hours after the last activity before expiry, 0 = never (default: 72)")
-    receive.add_argument("-m", "--max-gb", type=float, default=50, help="max total upload size in GB, 0 = unlimited (default: 50)")
+    receive.add_argument("-m", "--max-gb", type=float, default=0,
+                         help=f"total upload quota in GiB (default: 0 = unlimited; {MAX_FILE_GIB} GiB per file)")
     receive.add_argument("-j", "--parallel", type=int, default=4, help="parallel chunk uploads for the client (default: 4)")
     receive.add_argument("-p", "--port", type=int, default=0, help="local port (default: random)")
     receive.add_argument("--note", default="", help="task/context shown to the peer AI in the link instructions")
