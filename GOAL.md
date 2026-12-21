@@ -4,7 +4,7 @@
 
 - 所有需要进入 agent 上下文的信息（包括 skills、指令、架构/规范文档）必须通过 prompts/poteto/audit-agent-context.md 验收。
 - 所有新增或修改的代码必须通过 prompts/khazix/reduce-architecture-entropy.md 验收。
-- `packages/` 下的扩展各自使用独立 Git 仓库，不发布到 npm。先推送对应子仓库，再提交并推送主仓库的子模块指针。
+- `packages/` 下的扩展各自使用独立 Git 仓库。先推送对应子仓库，再提交并推送主仓库的子模块指针。
 
 涉及以下扩展或技能时，先阅读并遵循对应的目标文档。
 
