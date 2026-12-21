@@ -387,6 +387,21 @@ test("failed debugger detach blocks writes across handles, never readback; Chrom
   assert.equal(await call("click",a),"ok");
 });
 
+test("diff cannot substitute for a fresh row inspection after paging", async()=>{
+  const {api,run,key,call}=fixture();
+  const tab=await key();
+  const query=op=>run({op,session:"a",tab,match:"record"});
+  api.scripting.executeScript=async ({args:[c]})=>[{
+    documentId:"doc1",result:{text:"record",complete:true,checked:c.op==="rows" && c.checkRef==="r1"}
+  }];
+  await query("rows");
+  await call("click",tab);
+  assert.match(await query("diff"), /paused/);
+  await assert.rejects(call("click",tab),/Previous action/);
+  assert.equal(await query("rows"),"record");
+  await call("click",tab);
+});
+
 test("near preserves the diff baseline, reports new HTTP failures without URLs, and requires the original target", async()=>{
   const {api,run,key,events}=fixture();
   const tab=await key();
