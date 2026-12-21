@@ -2,7 +2,7 @@
   "packages": [
     "..",
     {
-      "source": "npm:@norepfy/pi-flex-footer",
+      "source": "npm:pi-flex-footer",
       "autoload": false,
       "extensions": ["!extensions/**"]
     },

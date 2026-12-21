@@ -43,10 +43,10 @@ pi-kit/
 Install only what you need. Run the Lark command from a trusted project:
 
 ```sh
-pi install npm:@norepfy/pi-codex-plan
-pi install npm:@norepfy/pi-flex-footer
+pi install npm:pi-codex-plan
+pi install npm:pi-flex-footer
 pi install npm:@norepfy/pi-wake
-pi install --local npm:@norepfy/pi-lark-bot
+pi install --local npm:pi-lark-bot
 ```
 
 `pi-wake` includes its skill and CLI and requires Python 3.8+. See [Lark setup](packages/pi-lark-bot/). If you installed this repository via Git, use `pi remove` on the old source in the same scope before switching to avoid duplicate extensions. Run `/reload` after installation.

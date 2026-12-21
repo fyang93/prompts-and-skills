@@ -29,7 +29,7 @@ official OpenAI schedule; the actual reset still depends on your own Codex quota
 If you installed the Git version, find its source with `pi list` and remove it with `pi remove <source>` first to avoid registering `/codex` twice.
 
 ```bash
-pi install npm:@norepfy/pi-codex-plan
+pi install npm:pi-codex-plan
 ```
 
 Requires a ChatGPT login through **`openai-codex`**: run `/login` and select **OpenAI Codex (legacy)**

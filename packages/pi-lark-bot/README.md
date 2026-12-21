@@ -9,7 +9,7 @@
 准备 Node.js 22+、已配置模型的 Pi 和 [herdr](https://herdr.dev)。在信任的目标项目目录安装：
 
 ```sh
-pi install --local npm:@norepfy/pi-lark-bot
+pi install --local npm:pi-lark-bot
 ```
 
 也可以改用本地源码（两种方式二选一），将下面的路径替换为实际绝对路径：
