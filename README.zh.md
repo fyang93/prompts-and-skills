@@ -40,7 +40,7 @@ pi-kit/
 
 ## 安装 Pi 扩展
 
-按需安装。底栏和提醒可全局使用，飞书机器人仅在信任的项目里安装：
+每个扩展都是独立的 npm 包，按需选择下面的命令。飞书机器人仅在信任的项目里安装：
 
 ```sh
 pi install npm:pi-codex-plan
@@ -50,3 +50,15 @@ pi install --local npm:pi-lark-bot
 ```
 
 `pi-wake` 自带技能和命令行脚本，需要 Python 3.8+。参见 [飞书机器人配置](packages/pi-lark-bot/)。
+
+## 本地开发
+
+在 `packages/` 下对应的子目录里管理依赖，无需在仓库根目录运行 `npm install`。在 Pi 中信任本项目后，[项目配置](.pi/settings.json) 会加载本地的 `pi-flex-footer` 和 `pi-wake`，替代全局安装的同名 npm 包，同时加载仓库里的技能和提示词。
+
+在仓库根目录按需运行检查：
+
+```sh
+python3 -m unittest discover -s tests  # 技能、pi-flex-footer 和 pi-wake
+npm --prefix packages/pi-codex-plan test
+(cd packages/pi-lark-bot && npm ci && npm run typecheck && npm test)
+```

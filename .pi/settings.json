@@ -1,6 +1,7 @@
 {
   "packages": [
-    "..",
+    "../packages/pi-flex-footer",
+    "../packages/pi-wake",
     {
       "source": "npm:pi-flex-footer",
       "autoload": false,

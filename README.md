@@ -40,7 +40,7 @@ pi-kit/
 
 ## Install Pi extensions
 
-Install only what you need. Run the Lark command from a trusted project:
+Each extension is a separate npm package. Run only the commands you need, and install Lark from a trusted project:
 
 ```sh
 pi install npm:pi-codex-plan
@@ -50,3 +50,15 @@ pi install --local npm:pi-lark-bot
 ```
 
 `pi-wake` includes its skill and CLI and requires Python 3.8+. See [Lark setup](packages/pi-lark-bot/).
+
+## Local development
+
+Work in the relevant directory under `packages/`. There’s no root `npm install` step. When you trust this checkout in Pi, [the project settings](.pi/settings.json) load the local copies of `pi-flex-footer` and `pi-wake` instead of their global npm versions, along with the repository’s skills and prompts.
+
+Run the relevant checks from the repository root:
+
+```sh
+python3 -m unittest discover -s tests  # Skills, pi-flex-footer and pi-wake
+npm --prefix packages/pi-codex-plan test
+(cd packages/pi-lark-bot && npm ci && npm run typecheck && npm test)
+```
