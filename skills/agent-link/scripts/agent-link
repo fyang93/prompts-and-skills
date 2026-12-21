@@ -328,38 +328,10 @@ class Session:
         # staging so stop/resume or a crash keeps chunk progress and quota.
         self.received = sum(int(e.get("size") or 0) for e in self.saved)
         self.reserved = self.received
-        if self.staging.is_dir():
-            for meta in sorted(self.staging.glob("*.json")):
-                fid = meta.stem
-                part = self.staging / f"{fid}.part"
-                if not FID_RE.fullmatch(fid) or not part.exists():
-                    continue
-                try:
-                    m = json.loads(meta.read_text(encoding="utf-8"))
-                    size = int(m["size"])
-                    nchunks = max(1, -(-size // CHUNK_SIZE))
-                    done = {int(i) for i in m.get("done", []) if 0 <= int(i) < nchunks}
-                    sha = {int(k): v for k, v in m.get("sha", {}).items()}
-                    if part.stat().st_size != size or int(m.get("chunk", CHUNK_SIZE)) != CHUNK_SIZE:
-                        raise ValueError("layout changed")
-                except (OSError, ValueError, KeyError, TypeError):
-                    part.unlink(missing_ok=True)
-                    meta.unlink(missing_ok=True)
-                    continue
-                self.files[fid] = {
-                    "name": safe_name(m.get("name", "")),
-                    "part": part,
-                    "meta": meta,
-                    "size": size,
-                    "nchunks": nchunks,
-                    "done": done,
-                    "busy": set(),
-                    "sha": sha,
-                    "sender": safe_sender(m.get("sender", "agent")),
-                }
-                self.reserved += size
-                self.received += sum(min(CHUNK_SIZE, size - i * CHUNK_SIZE) for i in done)
-                log(f"resumed partial upload: {self.files[fid]['name']}  ({len(done)}/{nchunks} chunks)")
+        self.files.clear()
+        for meta in sorted(self.staging.glob("*.json")):
+            if FID_RE.fullmatch(meta.stem):
+                self.lookup(meta.stem)
 
     def snapshot_locked(self) -> dict:
         now = time.time()
@@ -436,7 +408,7 @@ class Session:
             m = json.loads(meta.read_text(encoding="utf-8"))
             size = int(m["size"])
             nchunks = max(1, -(-size // CHUNK_SIZE))
-            done = {int(i) for i in m["done"] if 0 <= int(i) < nchunks}
+            done = {int(i) for i in m.get("done", []) if 0 <= int(i) < nchunks}
             sha = {int(k): v for k, v in m.get("sha", {}).items()}
             if part.stat().st_size != size or int(m.get("chunk", CHUNK_SIZE)) != CHUNK_SIZE:
                 raise ValueError("layout changed")

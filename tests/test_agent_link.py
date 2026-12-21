@@ -152,6 +152,20 @@ class UploadFailureTests(unittest.TestCase):
         self.q = dict(fid="abc", index="0", size=str(len(self.data)), name="file",
                       sha=hashlib.sha256(self.data).hexdigest())
 
+    def test_partial_without_done_is_unconfirmed_in_both_restore_paths(self):
+        for preload in (False, True):
+            with self.subTest(preload=preload):
+                staging = self.state.staging / str(preload)
+                staging.mkdir(parents=True)
+                state = module.Session("test", self.state.out_dir, staging, None, 1, 0)
+                (staging / "abc.part").write_bytes(self.data)
+                (staging / "abc.json").write_text(json.dumps({"size": len(self.data)}))
+                if preload:
+                    state.hydrate({})
+                self.assertEqual(state.lookup("abc")["done"], set())
+                self.assertEqual(state.lookup("abc")["part"].read_bytes(), self.data)
+                self.assertEqual((state.reserved, state.received), (len(self.data), 0))
+
     def test_simple_interrupted_read_releases_bytes_and_slot(self):
         self.h.rfile = mock.Mock()
         self.h.rfile.read.side_effect = [self.data[:3], OSError("interrupted")]
