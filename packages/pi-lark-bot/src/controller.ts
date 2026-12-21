@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { CardUpdateRateLimit } from "./types.ts";
 import { isMissing, readConfigSnapshot, readPrivateJson, updateConfig, writePrivateJson } from "./storage.ts";
+import { parseBuiltin, matchConfiguredCommand, hasContext, type BotCommand, type ConfiguredCommandMatch } from "./commands.ts";
 import { parseManagement, type ManagementIntent } from "./management.ts";
 import { MAX_PROMPT_BYTES, conversationKey, type BotCommandConfig, type BotConfigV2, type BotTransport, type IncomingMessage, type ModelSpec, type PushTarget, type ConversationWorker, type WorkerFactory, type WorkerEvent, type WorkerRequest, type WorkerResponse } from "./types.ts";
 import { modelPickerCard, modelSelectedCard, parseModelCardAction } from "./model-card.ts";
@@ -189,14 +190,6 @@ function unsupportedNote(message: IncomingMessage): string {
   return `暂时只能处理文字消息，这条是 ${message.text} 类型。请改用文字重新发送。`;
 }
 
-type BotCommand = { name: "new" | "stop" | "model"; arg: string };
-function command(text: string): BotCommand | undefined {
-  const match = text.trim().match(/^\/(new|stop|model)(?:\s+(.+?))?\s*$/i);
-  if (!match) return undefined;
-  return { name: match[1]!.toLowerCase() as BotCommand["name"], arg: match[2]?.trim() ?? "" } as BotCommand;
-}
-
-interface ConfiguredCommandMatch { name: string; exact: boolean; def: BotCommandConfig }
 type UserCommandFailure = "invalid" | "spawn" | "timeout" | "limit" | "exit" | "aborted";
 type UserCommandResult = { ok: true; output: string } | { ok: false; failure: UserCommandFailure };
 
@@ -214,7 +207,10 @@ export class BotController {
   private admission: Promise<void> = Promise.resolve();
   private readonly chats = new Map<string, string>();
   private readonly channels = new Map<string, { worker: ConversationWorker; output: ChatOutput }>();
-  private pushTarget?: PushTarget;
+  private get pushTarget(): PushTarget | undefined {
+    const { appId, pushTarget } = this.options.config;
+    return pushTarget?.appId === appId ? pushTarget : undefined;
+  }
   private pushBudget: Array<{ at: number; pending: boolean }> = [];
   private readonly onError: (error: unknown) => void;
   private readonly commandKills = new Set<() => void>();
@@ -273,7 +269,6 @@ export class BotController {
 
   private applyConfig(config: BotConfigV2, fingerprint: string): void {
     this.options.config = config;
-    this.pushTarget = config.pushTarget?.appId === config.appId ? config.pushTarget : undefined;
     this.configFingerprint = fingerprint;
   }
 
@@ -374,8 +369,8 @@ export class BotController {
       // Management is bound to the original event, never a shared worker or model call.
       const intent = parseManagement(message);
       if (intent) { await this.manage(message, intent); return; }
-      const botCommand = command(message.text);
-      const configuredCommand = botCommand ? undefined : this.matchConfiguredCommand(message);
+      const botCommand = parseBuiltin(message.text);
+      const configuredCommand = botCommand ? undefined : matchConfiguredCommand(message, this.options.config.commands);
       const run = async () => {
         if (!this.active) return;
         await this.syncConfig();
@@ -387,7 +382,7 @@ export class BotController {
         }
         if (botCommand) { await this.executeCommand(message, key, botCommand); return; }
         if (configuredCommand) {
-          const current = this.matchConfiguredCommand(message);
+          const current = matchConfiguredCommand(message, this.options.config.commands);
           if (!current || current.name !== configuredCommand.name || JSON.stringify(current.def.argv) !== JSON.stringify(configuredCommand.def.argv)) {
             if (this.active) await this.options.transport.send(message.chatId,
               `命令 /${configuredCommand.name} 的配置已变化或已删除，未执行旧任务。`, message.id);
@@ -508,6 +503,7 @@ export class BotController {
       return;
     }
     if (value.name === "new") {
+      if (value.arg || hasContext(message)) { this.controlReply(message, "用法：/new（请单独发送，不带参数、引用或附件。）"); return; }
       if (!workers.reset) throw new Error("当前 Pi 会话不支持重置历史。");
       this.channels.get(key)?.output.close(); this.channels.delete(key);
       await workers.reset(key);
@@ -598,6 +594,8 @@ export class BotController {
 
   /** Send an unsolicited message to the configured target. Never a reply, so it needs no source message. */
   async push(text: string): Promise<WorkerResponse> {
+    // A file watcher is only a hint: a push can arrive before its callback.
+    if (this.active) await this.syncConfig();
     if (!this.active) return { ok: false, text: "Lark 机器人当前未在监听，无法推送。" };
     const target = this.pushTarget;
     if (!target) return { ok: false, text: "尚未配置推送目标，无法推送。" };
@@ -615,7 +613,10 @@ export class BotController {
     this.pushBudget.push(...reservations);
     try {
       for (const [index, part] of parts.entries()) {
+        if (index > 0) await this.syncConfig();
         if (!this.active) return { ok: false, text: "机器人已停止，推送中断。" };
+        if (this.pushTarget?.chatId !== target.chatId || this.pushTarget.chatType !== target.chatType)
+          return { ok: false, text: "推送目标已变化，剩余内容未发送。" };
         await this.options.transport.send(target.chatId, part);
         reservations[index]!.at = Date.now(); reservations[index]!.pending = false;
       }
@@ -626,29 +627,6 @@ export class BotController {
       for (const card of reservations) if (card.pending) { card.at = Date.now(); card.pending = false; }
     }
     return { ok: true, text: `已推送到${target.chatType === "group" ? "群聊" : "私聊"} ${target.chatId}。` };
-  }
-
-  private matchConfiguredCommand(message: IncomingMessage): ConfiguredCommandMatch | undefined {
-    const config = this.options.config;
-    const text = (message.commandText ?? message.text).trim();
-    const match = text.match(/^\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\s+([\s\S]*))?$/);
-    if (match) {
-      const name = match[1]!;
-      const def = config.commands[name];
-      if (def) return { name, exact: match[2] === undefined, def };
-      return undefined;
-    }
-    // Directly constructed messages without commandText may carry rendered post
-    // markers such as "[文件: ...]"; recognize a leading configured command so
-    // attached commands are still rejected instead of reaching the model.
-    if (message.commandText === undefined && message.resourceReferences?.length) {
-      const prefix = text.match(/^\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?=$|[^A-Za-z0-9_-])/);
-      if (prefix) {
-        const def = config.commands[prefix[1]!];
-        if (def) return { name: prefix[1]!, exact: false, def };
-      }
-    }
-    return undefined;
   }
 
   private redactOutput(text: string): string {
@@ -676,7 +654,7 @@ export class BotController {
 
   private async executeConfiguredCommand(message: IncomingMessage, match: ConfiguredCommandMatch): Promise<void> {
     const label = `/${match.name}`;
-    if (message.parentMessageId || message.quotedText || message.resourceReferences?.length || message.attachments?.length) {
+    if (hasContext(message)) {
       await this.options.transport.send(message.chatId, `${label} 不接受引用或附件，未执行命令。`, message.id);
       return;
     }

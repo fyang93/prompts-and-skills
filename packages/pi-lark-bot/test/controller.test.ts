@@ -764,6 +764,33 @@ test("a persisted push target never carries over to another app", async () => {
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test("push reads the current target before sending and never reroutes a partial push", async () => {
+  const { dir, config } = await fixture("lark-push-current-", { pushTarget: teamTarget });
+  const transport = new FakeTransport(), file = join(dir, "config.json");
+  const bot = new BotController({ config, stateDir: dir, transport, workers: {
+    async open() { throw new Error("unused"); }, async close() {},
+  } });
+  try {
+    await bot.start();
+    await writePrivateJson(file, { ...config, pushTarget: null });
+    assert.equal((await bot.push("cleared")).ok, false);
+    assert.equal(transport.sends.length, 0);
+    const target = { ...teamTarget, chatId: "oc_next" };
+    await writePrivateJson(file, { ...config, pushTarget: target });
+    const send = transport.send.bind(transport);
+    transport.send = async (...args) => {
+      const id = await send(...args);
+      await writePrivateJson(file, config);
+      return id;
+    };
+    assert.equal((await bot.push("x".repeat(15_000))).ok, false);
+    assert.deepEqual(transport.sends.map(s => s.chat), ["oc_next"]);
+    await writePrivateJson(file, { ...config, enabled: false });
+    assert.equal((await bot.push("disabled")).ok, false);
+    assert.equal(transport.sends.length, 1);
+  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test("pushes are rate limited and truncated, and stop with the listener", async () => {
   const { dir, config } = await fixture("lark-push-limit-", { pushTarget: teamTarget });
   try {

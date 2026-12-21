@@ -4,7 +4,8 @@ import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { BotCommandConfig, BotConfig, BotConfigV1, BotConfigV2, PushTarget } from "./types.ts";
+import type { BotConfig, BotConfigV1, BotConfigV2, PushTarget } from "./types.ts";
+import { validateCommands } from "./commands.ts";
 import type { Endpoint } from "./push-ipc.ts";
 
 export function isMissing(error: unknown): boolean {
@@ -46,25 +47,6 @@ export async function writePrivateJson(path: string, value: unknown): Promise<vo
   } finally { await handle.close(); }
   try { await rename(temp, path); }
   finally { await unlink(temp).catch(() => {}); }
-}
-
-const COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-
-function validateCommands(value: unknown): Record<string, BotCommandConfig> {
-  if (value === undefined) return {};
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("机器人配置无效：commands 必须是以命令名为键的对象。");
-  const commands: Record<string, BotCommandConfig> = {};
-  for (const [name, raw] of Object.entries(value)) {
-    const spec = raw as { argv?: unknown } | null;
-    if (!COMMAND_NAME.test(name)) throw new Error("机器人配置无效：命令名称无效，只能包含字母、数字、下划线和连字符。");
-    if (!spec || typeof spec !== "object" || !Array.isArray(spec.argv) ||
-      spec.argv.length === 0 || spec.argv.length > 64 ||
-      spec.argv.some((arg) => typeof arg !== "string" || !arg || arg.length > 4096 || arg.includes("\0"))) {
-      throw new Error(`机器人配置无效：命令 ${name} 的 argv 必须是非空字符串数组。`);
-    }
-    commands[name] = { argv: [...spec.argv as string[]] };
-  }
-  return commands;
 }
 
 export function isUserOpenId(value: unknown): value is string {
