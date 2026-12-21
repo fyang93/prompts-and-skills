@@ -398,6 +398,24 @@ class Session:
             self.write_status_locked()
 
     # caller holds self.lock
+    def fits_quota_locked(self, size: int) -> bool:
+        return self.max_bytes is None or self.reserved + size <= self.max_bytes
+
+    def commit_file_locked(self, part: Path, name: str, size: int, sender: str) -> dict:
+        dest = unique_path(self.out_dir, name)
+        part.rename(dest)
+        entry = {
+            "id": secrets.token_hex(8),
+            "name": dest.name,
+            "path": str(dest),
+            "size": size,
+            "sender": sender,
+            "uploaded_at": iso_now(),
+        }
+        self.saved.append(entry)
+        log(f"saved: {dest}  ({human(size)})")
+        return entry
+
     def lookup(self, fid: str) -> dict | None:
         if (f := self.files.get(fid)) is not None:
             return f
@@ -845,7 +863,7 @@ def make_handler(state: Session):
             with state.lock:
                 if state.done.is_set():
                     return self.gone()
-                if state.max_bytes is not None and state.reserved + length > state.max_bytes:
+                if not state.fits_quota_locked(length):
                     return self.json(413, {"error": "total size limit exceeded"}, close=True)
                 state.out_dir.mkdir(parents=True, exist_ok=True)
                 state.staging.mkdir(parents=True, exist_ok=True)
@@ -880,25 +898,14 @@ def make_handler(state: Session):
                     self.close_connection = True
                     return
                 try:
-                    dest = unique_path(state.out_dir, name)
-                    tmp.rename(dest)
+                    entry = state.commit_file_locked(tmp, name, length, sender)
                 except OSError as exc:
                     state.reserved -= length
                     tmp.unlink(missing_ok=True)
                     log(f"cannot save {name}: {exc}")
                     return self.json(500, {"error": "cannot save upload"}, close=True)
                 state.received += written
-                entry = {
-                    "id": secrets.token_hex(8),
-                    "name": dest.name,
-                    "path": str(dest),
-                    "size": length,
-                    "sender": sender,
-                    "uploaded_at": iso_now(),
-                }
-                state.saved.append(entry)
                 arrivals = self.save_arrivals_locked("file", [entry])
-                log(f"saved: {dest}  ({human(length)})")
                 response_entry = public_file(entry, self.is_local())
             self.json(200, {"ok": True, "file": response_entry})
             notify_arrival("file", arrivals)
@@ -951,7 +958,7 @@ def make_handler(state: Session):
                 if f is None:
                     if len(state.files) >= 10000:
                         return self.json(413, {"error": "too many files"}, close=True)
-                    if state.max_bytes is not None and state.reserved + size > state.max_bytes:
+                    if not state.fits_quota_locked(size):
                         return self.json(413, {"error": "total size limit exceeded"}, close=True)
                     state.out_dir.mkdir(parents=True, exist_ok=True)
                     state.staging.mkdir(parents=True, exist_ok=True)
@@ -1047,25 +1054,15 @@ def make_handler(state: Session):
                     return self.json(413, {"error": FILE_LIMIT_ERROR})
                 new_entries = []
                 for fid in dict.fromkeys(keep):
-                    f = state.files.get(fid)
-                    if f is None:
-                        continue
-                    dest = unique_path(state.out_dir, f["name"])
-                    f["part"].rename(dest)
-                    f["meta"].unlink(missing_ok=True)
-                    entry = {
-                        "id": secrets.token_hex(8),
-                        "name": dest.name,
-                        "path": str(dest),
-                        "size": f["size"],
-                        "sender": f.get("sender", "agent"),
-                        "uploaded_at": iso_now(),
-                    }
-                    state.saved.append(entry)
+                    f = state.files[fid]
+                    entry = state.commit_file_locked(f["part"], f["name"], f["size"], f["sender"])
+                    del state.files[fid]
                     new_entries.append(entry)
-                    log(f"saved: {dest}  ({human(f['size'])})")
-                for fid in keep:
-                    state.files.pop(fid, None)
+                    try:
+                        f["meta"].unlink(missing_ok=True)
+                    except OSError as exc:
+                        # Without the renamed .part, this checkpoint cannot be resumed.
+                        log(f"cannot remove checkpoint for {fid}: {exc}")
                 arrivals = self.save_arrivals_locked("file", new_entries)
                 files = [public_file(e, self.is_local()) for e in new_entries]
             self.json(200, {"ok": True, "files": files})

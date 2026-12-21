@@ -174,6 +174,37 @@ class UploadFailureTests(unittest.TestCase):
         self.assertEqual(self.state.incoming_seq, 0)
         self.assertEqual(list(self.state.staging.iterdir()), [])
 
+    def test_raw_and_chunked_share_quota_and_file_publication(self):
+        self.state.max_bytes = 2 * len(self.data)
+        self.h.upload_simple(self.q)
+        self.h.rfile = io.BytesIO(self.data)
+        self.h.chunk(self.q)
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        self.h.upload_simple(self.q)
+        self.assertEqual(self.h.json.call_args.args[0], 413)
+        self.h.chunk(dict(self.q, fid="over"))
+        self.assertEqual(self.h.json.call_args.args[0], 413)
+        self.h.read_json = lambda: {"fids": ["abc", "abc"]}
+        self.h.finish_upload()
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        self.assertEqual(self.state.incoming_seq, 2)
+        self.assertEqual(self.state.received, self.state.reserved)
+        first, second = self.state.saved
+        self.assertEqual((first["name"], second["name"]), ("file", "file (1)"))
+        self.assertEqual(first.keys(), second.keys())
+        for entry in self.state.saved:
+            self.assertEqual(Path(entry["path"]).read_bytes(), self.data)
+
+    def test_stale_checkpoint_cleanup_does_not_hide_committed_file(self):
+        self.h.chunk(self.q)
+        self.h.read_json = lambda: {"fids": ["abc"]}
+        with mock.patch.object(Path, "unlink", side_effect=OSError("cleanup failed")):
+            self.h.finish_upload()
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        self.assertEqual(self.state.incoming_seq, 1)
+        self.assertIsNone(self.state.lookup("abc"))
+        self.assertEqual(Path(self.state.saved[0]["path"]).read_bytes(), self.data)
+
     def test_short_writes_are_completed_before_ack(self):
         write = os.pwrite
         with mock.patch.object(os, "pwrite", lambda fd, buf, pos: write(fd, buf[:3], pos)):
