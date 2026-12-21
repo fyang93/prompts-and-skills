@@ -15,6 +15,11 @@ export async function page(cmd) {
     const { op, ref, session, value, match = "", offset = 0, limit = 4000 } = cmd;
     const samePage = () => cmd.expectedUrl === undefined || location.href === cmd.expectedUrl;
     if (!samePage()) return { error: "Page URL changed; refresh tabs and see." };
+    if (op === "shot") {
+      const root = document.scrollingElement;
+      if (!root) return {error:"Page dimensions unavailable."};
+      return {text:JSON.stringify({width:root.scrollWidth,height:root.scrollHeight,dpr:window.devicePixelRatio})};
+    }
     // instanceof against the top realm fails in same-origin subframes.
     /** @param {Node|null|undefined} node @returns {node is HTMLElement} */
     const html = node => !!node && node instanceof (node.ownerDocument?.defaultView?.HTMLElement ?? HTMLElement);

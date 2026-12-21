@@ -106,8 +106,17 @@ export function debugging(api, timeoutMs) {
         return "Tracing for 60s. Read logs, then stop.";
       }
       if (op === "shot") {
+        // One bounded capture. Do not scroll a live page or change its viewport.
+        let clip;
+        if (value === "full") {
+          const {width,height,dpr} = JSON.parse(await bounded(locate(), "Page dimensions"));
+          if (![width,height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 8192) ||
+              width * height > 12_000_000 || !Number.isFinite(dpr) || dpr <= 0)
+            throw Error("Unsupported full page dimensions. Use a viewport shot.");
+          clip = {x:0,y:0,width,height,scale:1/Math.max(1,dpr)};
+        }
         const shot = /** @type {{data?:string}} */ (await bounded(send("Page.captureScreenshot",
-          {format:"jpeg",quality:75,fromSurface:true,captureBeyondViewport:false}), "Screenshot", 15_000));
+          {format:"jpeg",quality:75,fromSurface:true,captureBeyondViewport:!!clip,clip}), "Screenshot", 15_000));
         await check();
         if (!shot?.data) throw Error("No screenshot.");
         return shot.data;

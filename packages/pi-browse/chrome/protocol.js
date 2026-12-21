@@ -48,6 +48,8 @@ export function validate(cmd) {
     if (typeof value !== "string" || (!value && !(cmd.op === "fill" && key === "value")))
       throw Error(`${cmd.op} requires ${key}.`);
   }
+  if (cmd.op === "shot" && cmd.value !== undefined && cmd.value !== "full")
+    throw Error("Omit value for viewport or use full.");
   if (cmd.op === "wait" && cmd.value !== undefined && cmd.value !== "control")
     throw Error("Omit value for text or use control.");
   return rule.kind;

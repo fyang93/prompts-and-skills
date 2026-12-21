@@ -41,6 +41,28 @@ test("a hung screenshot is bounded and detached; a late result cannot replace th
   assert.equal(detached,2);
 });
 
+test("full shot is explicit, bounded and never scrolls, focuses or falls back to viewport",async()=>{
+  const {debugging}=await import("../chrome/debug.js");
+  const calls=[];
+  const event={addListener(){}};
+  const debug=debugging({
+    onDetach:event,onEvent:event,attach:async()=>{},detach:async()=>{},
+    sendCommand:async (_,method,params)=>{calls.push([method,params]);return {data:"jpeg"};}
+  });
+  const run=(value,metrics)=>debug.run(1,"a","https://example.org",{op:"shot",value},async()=>{},
+    async()=>JSON.stringify(metrics));
+  const size={width:800,height:4000,dpr:2};
+  await run(undefined);
+  assert.equal(calls[0][1].captureBeyondViewport,false);
+  assert.equal(calls[0][1].clip,undefined);
+  await run("full",size);
+  assert.deepEqual(calls[1][1].clip,{x:0,y:0,width:800,height:4000,scale:0.5});
+  assert.equal(calls[1][1].captureBeyondViewport,true);
+  for (const metrics of [{...size,height:99999},{...size,width:8000},{...size,dpr:0},{...size,width:-1}])
+    await assert.rejects(run("full",metrics),/dimensions/);
+  assert.deepEqual(calls.map(c=>c[0]),["Page.captureScreenshot","Page.captureScreenshot"]);
+});
+
 test("late debugger attachment is quarantined until cleanup",async()=>{
   const {debugging} = await import("../chrome/debug.js");
   const pending=Promise.withResolvers();

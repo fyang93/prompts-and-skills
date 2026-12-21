@@ -146,6 +146,19 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   const view3 = await call("see",owned);
   const gate = ref(view3,"Trusted");
   assert.ok((await call("shot", owned)).startsWith("/9j"));
+  await chrome.evaluate(target, `document.body.lastElementChild.style.background="#10ce48";
+    scrollTo(0,200);true`);
+  const full = await call("shot",owned,{value:"full"});
+  assert.equal(await chrome.evaluate(target, `(async()=>{
+    const image = new Image();
+    image.src="data:image/jpeg;base64,${full}";
+    await image.decode();
+    const ctx=document.createElement("canvas").getContext("2d");
+    ctx.drawImage(image,0,100-image.height);
+    const [r,g,b]=ctx.getImageData(50,50,1,1).data;
+    return scrollY===200 && image.height===document.scrollingElement.scrollHeight && g>180 && r<50 && b<110;
+  })()`),true);
+  await chrome.evaluate(target,"scrollTo(0,0);true");
   await call("trace",owned,{value:"quantity"});
   await call("hover",owned,{ref:gate});
   assert.match(await call("diff",owned),/Hovered/);
