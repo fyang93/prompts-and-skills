@@ -50,15 +50,11 @@ class HerdrDelegationTests(unittest.TestCase):
 
         agents = {agent["pane_id"]: agent for agent in snapshot["agents"]}
         tabs = {tab["tab_id"]: tab["label"] for tab in snapshot["tabs"]}
-        for job, expected in zip(jobs, [label, label, "pi"], strict=True):
-            agent = agents[job["pane"]]
-            # Herdr's default Agent row prefers display metadata over its live name.
-            with self.subTest(pane=job["pane"]):
-                self.assertEqual(tabs[agent["tab_id"]], expected)
-                self.assertEqual(
-                    agent.get("display_agent") or agent.get("name") or agent.get("agent"),
-                    expected,
-                )
+        launched = [agents[job["pane"]] for job in jobs]
+        titles = [tabs[agent["tab_id"]] for agent in launched]
+        self.assertEqual(titles[:2], [label, label])
+        self.assertRegex(titles[2], r"^[1-9][0-9]*$")
+        self.assertEqual([agent["display_agent"] for agent in launched], ["pi"] * 3)
 
 
 if __name__ == "__main__":

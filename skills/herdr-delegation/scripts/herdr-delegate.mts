@@ -33,7 +33,7 @@ const receiptPattern = /^[a-z][a-z0-9_-]{0,31}\.pi\.p\d{1,16}-[a-f0-9]{24}\.[a-f
 const launchHelp = `From the project inside local Herdr:
   batch --label TITLE TASK [--label TITLE TASK ...]   (parallel, input order)
   run --label TITLE --task TEXT
-Give each task a short public name for the tab and sidebar (no secrets). Use one --label per task or omit all.`;
+Use short public tab titles, distinct words first (no secrets). One --label per task or omit all.`;
 const help = `Pi default. Pi options: --name NAME (run), --async (run/batch/ask), --keep, -- PI_ARGS...
   collect RECEIPT [RECEIPT ...] [--keep]
   pending   (live Pi receipts and interrupted results; collect with original parent)
@@ -291,7 +291,7 @@ async function main() {
   }
   const args = kind === 'pi' ? await piArgs(native, model) : [];
   const jobs = tasks.map((task, i) => delegate({
-    title: titles?.[i] ?? values.name ?? (batch ? kind + '-' + (i + 1) : kind),
+    title: titles?.[i] ?? values.name,
     ...values, command, kind, model, task, name: values.name ?? 'hd-' + randomBytes(6).toString('hex'), native: args,
   }, parent));
   return batch ? Promise.all(jobs) : jobs[0];
@@ -305,9 +305,9 @@ async function delegate(job: Job, parent: Pane) {
   let hasPointer = false;
   const newTab = async (...options: string[]) => {
     check(parent.workspace_id && parent.tab_id, 'wrong_parent');
-    check(job.title, 'invalid_label');
+    const label = job.title ? ['--label', job.title] : [];
     const { tab, root_pane: root } = await herdr<CreatedTab>('tab', 'create', '--workspace', parent.workspace_id,
-      '--no-focus', '--label', job.title, '--cwd', cwd, ...options);
+      '--no-focus', ...label, '--cwd', cwd, ...options);
     check(tab?.tab_id && tab.tab_id !== parent.tab_id && tab.workspace_id === parent.workspace_id &&
       tab.pane_count === 1 && tab.focused === false && root?.tab_id === tab.tab_id &&
       root.workspace_id === parent.workspace_id && root.focused === false && root.cwd === cwd &&
@@ -315,7 +315,7 @@ async function delegate(job: Job, parent: Pane) {
     pane = root.pane_id;
     // Presentation belongs to the pane; the unique agent name stays in the receipt.
     await herdr('pane', 'report-metadata', pane, '--source', 'herdr-delegation',
-      '--agent', kind, '--display-agent', job.title);
+      '--agent', kind, '--display-agent', kind);
     return pane;
   };
   try {
