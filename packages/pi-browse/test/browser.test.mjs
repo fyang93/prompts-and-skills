@@ -28,8 +28,20 @@ function fixture() {
   const run = createBrowser(api);
   const call = (op, tab, session = "a") => run({ session, op, tab, ref: "r1", value: "value" });
   const key = async session => (await call("tabs", undefined, session)).split(" ")[0];
-  return { api, call, calls, key, events, frame };
+  return { api, run, call, calls, key, events, frame };
 }
+
+test("open creates a background tab unless explicitly asked to activate it", async () => {
+  const { api, run } = fixture();
+  const tab = await api.tabs.get();
+  tab.status = "complete";
+  const created = [];
+  api.tabs.create = async options => { created.push(options); return tab; };
+  for (const options of [{}, { active: true }, { active: false }]) {
+    await run({ session: "a", op: "open", value: tab.url, ...options });
+  }
+  assert.deepEqual(created, [false, true, false].map(active => ({ url: tab.url, active })));
+});
 
 test("only a live document handle from the calling session may dispatch", async () => {
   const { api, call, calls, key, frame } = fixture();
@@ -78,11 +90,35 @@ test("a concurrent write is rejected, and other sessions must read again", async
   api.scripting.executeScript = async opts => { await promise; return exec(opts); };
   const first = call("fill", a);
   await assert.rejects(call("click", a), /busy/);
+  await assert.rejects(call("see", a), /busy/);
+  await assert.rejects(call("see", b, "b"), /busy/);
   resolve();
   await first;
   await assert.rejects(call("click", b, "b"), /see again/);
   await call("see", b, "b");
   assert.equal(await call("click", b, "b"), "ok");
+});
+
+test("a same-handle write fails immediately until all snapshots settle, even on error", async () => {
+  const { api, call, calls, key } = fixture();
+  const tab = await key();
+  await call("see", tab);
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const exec = api.scripting.executeScript;
+  api.scripting.executeScript = async opts => {
+    api.scripting.executeScript = exec;
+    started.resolve();
+    await finish.promise;
+    return exec(opts);
+  };
+  const snapshot = call("see", tab);
+  await started.promise;
+  assert.equal(await call("see", tab), "ok");
+  await assert.rejects(call("fill", tab), /busy/);
+  assert.equal(calls.length, 2);
+  finish.reject(Error("disconnected"));
+  await assert.rejects(snapshot, /Verify state/);
+  assert.equal(await call("click", tab), "ok");
 });
 
 test("a late snapshot cannot re-enable another session after a write", async () => {
@@ -130,12 +166,37 @@ test("network windows are per session and use start order, not completion order"
   assert.doesNotMatch(await call("net", b, "b"), /200|204|422/);
 });
 
+test("a slow failure resurfaces in default net without changing its observation or action window", async () => {
+  const { call, key, events, run } = fixture();
+  const a = await key(), b = await key("b");
+  const request = id => ({ tabId: 41, documentId: "doc1", method: "POST",
+    url: "https://example.org/save", requestId: String(id) });
+  await call("see", a);
+  events.start(request(1));
+  await call("click", a);
+  for (let i = 2; i <= 41; i++) {
+    events.start(request(i));
+    events.done({ ...request(i), statusCode: 200 });
+  }
+  await call("see", b, "b");
+  events.done({ ...request(1), statusCode: 500 });
+  const log = await call("net", a);
+  assert.match(log, /^#1 POST 500/m);
+  assert.match(log, /^\+ #41 POST 200/m);
+  assert.match(log, /truncated/i);
+  assert.equal(await call("net", b, "b"), "No matching fetch/XHR observed.");
+  const full = await run({ op: "net", session: "a", tab: a, limit: 40 });
+  assert.equal(full.match(/#\d+ POST/g).length, 40);
+  assert.match(await run({ op: "net", session: "a", tab: a, match: "missing" }), /truncated/i);
+});
+
 test("network evidence is bounded and belongs to the observed document only", async () => {
   const { call, key, events } = fixture();
   const tab = await key();
   const e = { tabId: 41, documentId: "doc1", method: "POST", url: "https://example.org/save?q=private" };
-  events.done({ ...e, requestId: 1, statusCode: 200 });
+  events.start({ ...e, requestId: 1 });
   await call("see", tab);
+  events.done({ ...e, requestId: 1, statusCode: 200 });
   events.failed({ ...e, requestId: 2, error: "blocked", documentId: "subframe" });
   events.done({ ...e, tabId: 42, requestId: 3, statusCode: 404 });
   events.start({ ...e, requestId: 4 });
@@ -146,5 +207,8 @@ test("network evidence is bounded and belongs to the observed document only", as
     events.start({ ...e, requestId: i });
     events.failed({ ...e, requestId: i, error: "blocked" });
   }
-  assert.equal((await call("net", tab)).split("\n").length, 12);
+  const log = await call("net", tab);
+  assert.equal(log.match(/^#\d+ POST blocked/gm).length, 12);
+  assert.match(log, /truncated/i);
+  assert.match(log, /last 12 of 40/);
 });

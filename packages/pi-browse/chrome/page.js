@@ -1,7 +1,7 @@
 // Serialized by executeScript into the document's ISOLATED world. Light DOM only;
 // visibility isn't hit testing, and DOM events aren't trusted keyboard/mouse input.
 // see pages the current snapshot (UTF-16 offsets); wait polls visible text, not field values.
-// fill supports native text-like fields and single selects, not rich editors.
+// fill supports text-like fields, single selects and plain text in empty editing hosts.
 // press sends keydown/up with KeyboardEvent.key, not native defaults such as submit.
 // Unchanged nodes can still acquire new JS handlers. Always verify application effects.
 /** @param {import("./protocol.js").Command & {expectedUrl?:string}} cmd */
@@ -9,7 +9,7 @@ export async function page(cmd) {
   // Native controls share a small optional surface; narrow to a concrete
   // element before mutation. Types disappear when Chrome serializes page().
   /** @typedef {HTMLElement & Partial<Pick<HTMLInputElement, "value"|"name"|"type"|"form"|"labels"|"alt"|"placeholder"|"checked"|"indeterminate"|"readOnly"|"required"|"validity"|"validationMessage"|"autocomplete">> & {href?:string}} Control
-   * @typedef {{key:string, draft:string|boolean|undefined, ref:string, published:boolean, fields:Control[]}} Entry
+   * @typedef {{key:string, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, published:boolean, partial?:{line:string, end:number}, fields:Control[]}} Entry
    * @typedef {{next:number, views:Map<string, WeakMap<Element, Entry>>}} State */
   try {
     const { op, ref, session, value, match = "", offset = 0, limit = 4000 } = cmd;
@@ -50,25 +50,44 @@ export async function page(cmd) {
       if (label && text && label !== text) return label + " " + text;
       return label || text || clean(button ? el.value : el.alt || el.placeholder || el.title || el.name || el.id);
     }
+    // A native control's null form (e.g. unmatched form=) is authoritative.
+    // Only controls without a form property use their surrounding form.
+    /** @param {Control} el */
+    const owner = el => el.form === undefined ? el.closest("form") : el.form;
     /** @param {Control} el */
     function identity(el, label = name(el)) {
       const row = el.closest("tr,li,[role=row]");
+      // fill accepts labels and values. Bind both, including unselected options;
+      // selecting an existing option changes only the draft, not this mapping.
+      const options = el instanceof HTMLSelectElement
+        ? Array.from(el.options, o => [o.value, o.label, o.matches(":disabled")]) : null;
       return JSON.stringify([el.localName, el.type, el.id, el.name, el.href, el.getAttribute("role"),
-        label, el.form?.action, el.getAttribute("formaction"), row instanceof HTMLElement ? row.innerText : null,
+        label, options, owner(el)?.action, el.getAttribute("formaction"), row instanceof HTMLElement ? row.innerText : null,
         el.checked, el.indeterminate, el.getAttribute("aria-checked"), el.getAttribute("aria-pressed")]);
+    }
+    /** @param {Control} el @param {Entry|undefined} entry */
+    function sameControl(el, entry, key = identity(el)) {
+      return entry?.key === key && entry.owner === owner(el);
     }
     // Don't cache passwords. For those fields only an empty/nonempty change is detectable.
     /** @param {Control} el */
     const password = el => el.type === "password" || /^(new|current)-password$/.test(el.autocomplete ?? "");
+    /** @param {HTMLElement} el */
+    const editingHost = el => el.isContentEditable && !el.parentElement?.isContentEditable;
     /** @param {Control} el */
-    const draft = el => password(el) ? Boolean(el.value) : el.value;
+    function draft(el) {
+      if (el instanceof HTMLSelectElement) return JSON.stringify(Array.from(el.selectedOptions, o => o.index));
+      if (password(el)) return Boolean(el.value);
+      return editingHost(el) ? el.innerHTML : el.value;
+    }
     /** @param {Control} el @param {string} label */
     function reference(el, label) {
       const key = identity(el, label);
       const old = nodes.get(el);
-      if (old?.key === key && old.draft === draft(el)) return old.ref;
+      const value = draft(el);
+      if (old && sameControl(el, old, key) && old.draft === value) return old.ref;
       const id = "r" + state.next++;
-      nodes.set(el, { key, draft: draft(el), ref: id, published: false, fields: [] });
+      nodes.set(el, { key, owner: owner(el), draft: value, ref: id, published: false, fields: [] });
       return id;
     }
     /** @param {Element} el */
@@ -83,19 +102,23 @@ export async function page(cmd) {
     // Compare live controls, not FormData (which can trigger page listeners).
     /** @param {Control} el */
     function fields(el) {
-      const form = el.form ?? el.closest("form");
+      const form = owner(el);
       if (!form) return [];
       const known = formFields.get(form);
       if (known) return known;
       const live = Array.from(form.elements).filter(node => node instanceof HTMLElement)
         .filter(node => node.matches("input,textarea,select") && visible(node) && !disabled(node));
+      // Editing hosts aren't in form.elements, but submit handlers can read them.
+      for (const node of form.querySelectorAll("[contenteditable]")) {
+        if (node instanceof HTMLElement && editingHost(node) && visible(node) && !disabled(node)) live.push(node);
+      }
       formFields.set(form, live);
       return live;
     }
     /** @param {Control} el */
     function observed(el) {
       const entry = nodes.get(el);
-      return entry?.published && entry.key === identity(el) && entry.draft === draft(el);
+      return entry?.published && sameControl(el, entry) && entry.draft === draft(el);
     }
     /** @param {Control} el */
     function formCurrent(el) {
@@ -105,6 +128,19 @@ export async function page(cmd) {
       const live = fields(el);
       return previous.length === live.length &&
         live.every((field, i) => previous[i] === field && observed(field));
+    }
+    // Chrome inserts a paragraph per line in editors like Quill. innerText
+    // adds paragraph spacing, and an empty paragraph uses a placeholder <br>.
+    /** @param {HTMLElement} el */
+    function editorText(el) {
+      const lines = [];
+      for (const node of el.childNodes) {
+        if (!lines.length && node instanceof Text) lines.push(node.data);
+        else if (node instanceof HTMLElement && node.matches("p,div") && visible(node))
+          lines.push(node.innerHTML === "<br>" ? "" : node.innerText);
+        else return el.innerText;
+      }
+      return lines.join("\n");
     }
     /** @param {Control} el @param {string} label */
     function describe(el, label) {
@@ -121,7 +157,7 @@ export async function page(cmd) {
       } else if (el.localName === "textarea" || (input && !/^(submit|button|reset|image|file)$/.test(el.type))) {
         parts.push(JSON.stringify(el.value));
       } else if (el.isContentEditable) {
-        parts.push(JSON.stringify(el.innerText));
+        parts.push(JSON.stringify(editorText(el)));
       }
       if (disabled(el)) parts.push("disabled");
       if (readonly(el)) parts.push("readonly");
@@ -183,17 +219,24 @@ export async function page(cmd) {
       if (reading && title && matches(title)) feedback.push(title);
       if (document.body) walk(document.body);
       flush();
-      // Building the snapshot is not observation. A reference only becomes
-      // actionable when its complete control line was actually returned.
+      // Accumulate only a contiguous prefix of the same control line. A gap,
+      // changed description or new draft cannot authorize an unseen suffix.
       let pos = feedback.reduce((sum, s) => sum + s.length + 1, 0);
       for (const [index, line] of lines.entries()) {
         if (pos >= offset + limit) break;
         const el = candidates.get(index);
-        if (el && pos >= offset && pos + line.length <= offset + limit) {
+        if (el && pos + line.length > offset) {
           const entry = nodes.get(el);
           if (!entry) throw Error("Control disappeared");
-          entry.published = true;
-          entry.fields = fields(el);
+          const prefix = entry.partial?.line === line ? entry.partial.end : 0;
+          const end = offset + limit - pos;
+          if (offset <= pos + prefix && end > prefix) {
+            if (end >= line.length) {
+              entry.published = true;
+              entry.fields = fields(el);
+              entry.partial = undefined;
+            } else entry.partial = { line, end };
+          }
         }
         pos += line.length + 1;
       }
@@ -220,9 +263,10 @@ export async function page(cmd) {
 
     const el = Array.from(document.querySelectorAll(controls)).find(node => ref && nodes.get(node)?.ref === ref);
     if (!(el instanceof HTMLElement)) return { error: "Unknown ref; use see." };
+    const entry = nodes.get(el);
     const current = () => el?.isConnected && el.ownerDocument === document && samePage() && visible(el) &&
-      nodes.get(el)?.key === identity(el);
-    if (!current() || !observed(el)) return { error: "Unknown, hidden or stale ref; use see." };
+      sameControl(el, entry);
+    if (!entry?.published || !current() || entry.draft !== draft(el)) return { error: "Unknown, hidden or stale ref; use see." };
     if (disabled(el)) return { error: "Control disabled." };
     const changed = { error: "Form changed or fields not observed. Read the form with see before acting." };
     if (op === "click") {
@@ -242,7 +286,9 @@ export async function page(cmd) {
     if (op === "fill" && readonly(el)) return { error: "Control readonly." };
     const fillable = el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement ||
       (el instanceof HTMLInputElement && /^(text|search|url|email|tel|password|number|date|time|datetime-local|month|week)$/.test(el.type));
-    if (op !== "press" && (op !== "fill" || !fillable)) return { error: "Fill needs a text field or select." };
+    const editor = editingHost(el);
+    if (op !== "press" && (op !== "fill" || !(fillable || editor)))
+      return { error: "Fill needs a text field, single select or empty editor." };
     if (op === "press" && !formCurrent(el)) return changed;
     el.focus();
     if (!current() || disabled(el) || document.activeElement !== el) return { error: "Focus failed or target changed; use see." };
@@ -256,8 +302,24 @@ export async function page(cmd) {
       return { text: `Synthetic key events dispatched${accepted ? "" : " (keydown canceled)"}; no native typing/submit. Verify with see.` };
     }
 
-    const entry = nodes.get(el);
-    if (!entry || readonly(el) || entry.draft !== draft(el)) return { error: "Field changed; use see before filling." };
+    if (readonly(el) || entry.draft !== draft(el)) return { error: "Field changed; use see before filling." };
+    if (editor) {
+      // Insert plain text through the editor's own input path. Never replace
+      // existing text, attachments, or a selection in another editing host.
+      if (!editingHost(el) || !/^(?:<br>|<(p|div)>(?:<br>)?<\/\1>)?$/.test(el.innerHTML))
+        return { error: "Only empty editors can be filled; preserve the existing draft." };
+      if (!value) return { text: "Editor already empty." };
+      const selection = document.getSelection();
+      if (!selection) return { error: "Cannot select editor." };
+      selection.selectAllChildren(el);
+      if (!document.execCommand("insertText", false, value))
+        return { error: "Editor rejected input; check with see." };
+      await sleep(0);
+      if (!current() || editorText(el) !== value.replace(/\r\n?/g, "\n"))
+        return { error: "Editor text not confirmed; check with see before retrying." };
+      entry.draft = draft(el);
+      return { text: "Editor text verified." };
+    }
     let confirmed;
     if (el instanceof HTMLSelectElement) {
       const options = Array.from(el.options).filter(o => o.value === value || o.label === value);

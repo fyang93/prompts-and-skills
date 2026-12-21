@@ -18,6 +18,10 @@ test("Pi advertises the worker contract; invalid writes fail before dispatch", (
       assert.throws(() => validate({ ...valid, op, [name]: undefined }));
     }
   }
+  assert.equal(schema.properties.active.type, "boolean");
+  assert.equal(validate({ ...valid, op: "open", active: true }), "open");
+  assert.throws(() => validate({ ...valid, op: "open", active: "false" }));
+  assert.throws(() => validate({ ...valid, op: "see", active: true }));
   assert.equal(validate({ ...valid, op: "fill", value: "" }), "write");
   assert.throws(() => validate({ ...valid, op: "press", value: "" }));
   assert.throws(() => validate({ ...valid, op: "toString" }));

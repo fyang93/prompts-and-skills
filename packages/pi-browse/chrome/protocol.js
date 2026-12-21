@@ -14,12 +14,14 @@ export const operations = {
 };
 
 /** @typedef {{op: keyof typeof operations, session: string, tab?: string, ref?: string,
- * value?: string, match?: string, offset?: number, limit?: number}} Command */
+ * value?: string, match?: string, offset?: number, limit?: number, active?: boolean}} Command */
 
 /** @param {Command} cmd */
 export function validate(cmd) {
   if (!cmd?.session) throw Error("Missing Pi session.");
   if (!Object.hasOwn(operations, cmd.op)) throw Error("Unknown browse operation.");
+  if (cmd.active !== undefined && (cmd.op !== "open" || typeof cmd.active !== "boolean"))
+    throw Error("active is a boolean for open only.");
   const rule = operations[cmd.op];
   for (const key of rule.requires) {
     const value = cmd[key];

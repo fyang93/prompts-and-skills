@@ -4,8 +4,9 @@ import { page } from "./page.js";
 const stale = "Tab/document changed or unavailable. Run tabs, then see. Verify state before retrying.";
 /** @typedef {import("./protocol.js").Command} Command
  * @typedef {{id:number, session:string, url:string, documentId:string, revision:number,
- *   since?:number, action?:number}} Handle
- * @typedef {{documentId:string, log:Map<string, {seq:number, text:string}>}} Watch
+ *   inspecting:number, since?:number, action?:number}} Handle
+ * @typedef {{documentId:string, pending:Map<string, number>, droppedThrough:number,
+ *   log:Map<string, {seq:number, text:string}>}} Watch
  */
 
 /** @param {string | undefined} url */
@@ -18,7 +19,7 @@ const matches = (s, filter) => !filter || s.toLowerCase().includes(filter.toLowe
 /** @template K, V @param {Map<K,V>} map @param {number} max */
 function trim(map, max) {
   if (map.size > max) {
-    for (const key of map.keys()) { map.delete(key); break; }
+    for (const [key, value] of map) { map.delete(key); return value; }
   }
 }
 
@@ -56,14 +57,23 @@ export function createBrowser(api) {
   function observe(e, start) {
     const watch = watches.get(e.tabId);
     if (!watch || watch.documentId !== e.documentId) return;
-    // Completion alone cannot date a request: it may predate the observer.
-    const previous = watch.log.get(e.requestId);
-    if (!start && !previous) return;
-    const seq = previous?.seq ?? ++sequence;
+    // Keep start order independently of the display window. Redirects reuse
+    // request IDs; a completion without a known start may predate observation.
+    const { requestId } = e;
+    const seq = watch.pending.get(requestId) ?? (start ? ++sequence : undefined);
+    if (seq === undefined) return;
+    watch.pending.delete(requestId);
+    if (start) {
+      watch.pending.set(requestId, seq);
+      trim(watch.pending, 128);
+    }
     const url = new URL(e.url);
     const status = "error" in e ? e.error : "statusCode" in e ? e.statusCode : "pending";
-    watch.log.set(e.requestId, { seq, text: `#${e.requestId} ${e.method} ${status} ${short(url.origin + url.pathname, 180)}` });
-    trim(watch.log, 40);
+    // Show recent updates, but use the original start for session and action boundaries.
+    watch.log.delete(requestId);
+    watch.log.set(requestId, { seq, text: `#${requestId} ${e.method} ${status} ${short(url.origin + url.pathname, 180)}` });
+    const dropped = trim(watch.log, 40);
+    if (dropped) watch.droppedThrough = Math.max(watch.droppedThrough, dropped.seq);
   }
   api.webRequest.onBeforeRequest.addListener(e => { observe(e, true); return undefined; }, filter);
   api.webRequest.onCompleted.addListener(e => observe(e, false), filter);
@@ -81,7 +91,7 @@ export function createBrowser(api) {
       if (h.session === session && h.id === id && h.documentId === documentId && h.url === url) return key;
     }
     const key = id + "-" + crypto.randomUUID().slice(0, 13);
-    handles.set(key, { session, id, documentId, url, revision: 0, since: undefined, action: undefined });
+    handles.set(key, { session, id, documentId, url, revision: 0, inspecting: 0 });
     trim(handles, 2048);
     return key;
   }
@@ -100,9 +110,9 @@ export function createBrowser(api) {
   }
 
   /** @param {Command} cmd */
-  async function open({ session, value = "" }) {
+  async function open({ session, value = "", active = false }) {
     if (!web(value) || !URL.canParse(value)) throw new Error("open needs an http(s) URL in value.");
-    const { id } = await api.tabs.create({ url: value, active: false });
+    const { id } = await api.tabs.create({ url: value, active });
     if (id == null) throw new Error(stale);
     for (let n = 0; n < 60; n++) {
       const t = await api.tabs.get(id).catch(() => null);
@@ -130,20 +140,24 @@ export function createBrowser(api) {
 
     if (kind === "log") {
       const watch = watches.get(id);
-      const log = watch?.documentId === documentId && watch.log;
       const { since, action } = h;
-      if (!log || since === undefined) throw new Error("Use see first to start observing this document.");
-      const lines = [...log.values()].filter(r => r.seq > since && matches(r.text, cmd.match))
-        .slice(-Math.min(cmd.limit ?? 12, 40))
-        .map(r => action !== undefined && r.seq > action ? "+ " + r.text : r.text);
-      if (!lines.length) return "No matching fetch/XHR observed.";
+      if (watch?.documentId !== documentId || since === undefined)
+        throw new Error("Use see first to start observing this document.");
+      const rows = [...watch.log.values()].filter(r => r.seq > since && matches(r.text, cmd.match));
+      const limit = cmd.limit ?? 12;
+      const lines = rows.slice(-limit).map(r => action !== undefined && r.seq > action ? "+ " + r.text : r.text);
+      if (!lines.length) return watch.droppedThrough > since
+        ? "No matching fetch/XHR in retained history (truncated)." : "No matching fetch/XHR observed.";
       if (action !== undefined) lines.unshift("Page traffic (+ started since last action began; cause unknown)");
+      if (watch.droppedThrough > since) lines.push("History truncated.");
+      if (rows.length > limit) lines.push(`Showing last ${limit} of ${rows.length} retained matches.`);
       return lines.join("\n");
     }
 
     const write = kind === "write";
     if (write && h.since === undefined) throw new Error("Use see again before acting (new target or another session acted).");
-    if (busy.has(id)) throw new Error("Tab busy. Verify state with see before continuing.");
+    if (busy.has(id) || (write && h.inspecting > 0))
+      throw new Error("Tab busy. Verify state with see before continuing.");
     if (write) {
       busy.add(id);
       h.action = sequence;
@@ -156,9 +170,12 @@ export function createBrowser(api) {
     // A read already in flight must not re-enable an invalidated handle.
     const revision = h.revision;
     const start = sequence;
-    if (kind === "inspect" && watches.get(id)?.documentId !== documentId) {
-      watches.set(id, { documentId, log: new Map() });
-      trim(watches, 64);
+    if (kind === "inspect") {
+      if (watches.get(id)?.documentId !== documentId) {
+        watches.set(id, { documentId, pending: new Map(), droppedThrough: start, log: new Map() });
+        trim(watches, 64);
+      }
+      h.inspecting++;
     }
     try {
       // Chrome checks documentId on dispatch as well, closing the getFrame/navigation race.
@@ -176,6 +193,7 @@ export function createBrowser(api) {
       }
       return result.text;
     } finally {
+      if (kind === "inspect") h.inspecting--;
       if (write) busy.delete(id);
     }
   };
