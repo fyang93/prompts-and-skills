@@ -280,7 +280,14 @@ export async function page(cmd) {
     }
     const halt = "STOP: possible access restriction or verification. Leave the page intact; ask the user to check it. Do not retry.";
     const confirm = cmd.phase === "confirm";
-    if (op !== "see" && op !== "rows" && op !== "near" && !(confirm && op === "fill") && restriction()) return {error:halt};
+    const blocked = op !== "see" && op !== "rows" && op !== "near" && restriction();
+    if (blocked && !(confirm && op === "fill")) return {error:halt};
+    // Preserve the receipt so batch records this step but sends no further input.
+    /** @param {string} text */
+    function afterInput(text) {
+      const stopped = confirm ? blocked : restriction();
+      return {text: stopped ? text + "\n" + halt : text};
+    }
 
     // The target may have disappeared in its click handler. Retain only a
     // short-lived receipt in the isolated document, never page markup/events.
@@ -487,16 +494,16 @@ export async function page(cmd) {
     }
 
     const el = find(ref);
-    if (!html(el)) return { error: "Unknown ref; use see." };
+    if (!html(el)) return { error: blocked ? halt : "Unknown ref; use see." };
     const entry = nodes.get(el);
     const current = () => connected(el) && samePage() && visible(el) &&
       sameControl(el, entry);
     if (confirm) {
       if (op !== "fill" || !cmd.trusted || !entry?.published || !current() ||
           !(is(el,"input") || is(el,"textarea")) || el.value !== value)
-        return {error:"Trusted fill not confirmed. Use see before continuing."};
+        return {error:blocked ? halt : "Trusted fill not confirmed. Use see before continuing."};
       entry.draft = draft(el);
-      return {text:"Field value verified."};
+      return afterInput("Field value verified.");
     }
     if (!entry?.published || !current() || entry.draft !== draft(el)) return { error: "Unknown, hidden or stale ref; use see." };
     if (op === "shot") {
@@ -625,7 +632,8 @@ export async function page(cmd) {
       try { el.click(); } finally { el.removeEventListener("click", capture, true); }
       const { event } = captureResult;
       if (!event) return { error: "Click not observed; check with see before retrying." };
-      return { text: `Click dispatched${event.defaultPrevented ? " (default prevented)" : ""}; verify with see.` };
+      await sleep(0);
+      return afterInput(`Click dispatched${event.defaultPrevented ? " (default prevented)" : ""}; verify with see.`);
     }
 
     if (typeof value !== "string") return { error: "Missing value." };
@@ -645,7 +653,8 @@ export async function page(cmd) {
       const accepted = key("keydown");
       if (!current() || rootOf(el).activeElement !== el) return { error: "Target changed after keydown; verify with see." };
       key("keyup");
-      return { text: `Synthetic key events dispatched${accepted ? "" : " (keydown canceled)"}; no native typing/submit. Verify with see.` };
+      await sleep(0);
+      return afterInput(`Synthetic key events dispatched${accepted ? "" : " (keydown canceled)"}; no native typing/submit. Verify with see.`);
     }
 
     if (readonly(el) || entry.draft !== draft(el)) return { error: "Field changed; use see before filling." };
@@ -664,7 +673,7 @@ export async function page(cmd) {
       if (!current() || editorText(el) !== value.replace(/\r\n?/g, "\n"))
         return { error: "Editor text not confirmed; check with see before retrying." };
       entry.draft = draft(el);
-      return { text: "Editor text verified." };
+      return afterInput("Editor text verified.");
     }
     let confirmed;
     if (is(el,"select")) {
@@ -690,7 +699,7 @@ export async function page(cmd) {
     await sleep(0);
     if (!confirmed()) return { error: "Value not confirmed after fill; check with see." };
     entry.draft = draft(el);
-    return { text: "Field value verified." };
+    return afterInput("Field value verified.");
   } catch {
     return { error: "Page operation failed; check state with see before retrying." };
   }

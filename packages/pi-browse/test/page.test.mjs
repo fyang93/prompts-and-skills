@@ -469,6 +469,35 @@ inPage("wait follows delayed visible enabled controls, not private drafts or hid
   check(document.querySelector("p") && message.text === "Text found.");
 });
 
+inPage("fill, press and click report STOP on the triggering step", async () => {
+  const missed = [];
+  for (const [op,event] of [["fill","input"],["press","keydown"],["click","click"]]) {
+    document.body.innerHTML = '<input aria-label="Query"><p>429 Too Many Requests</p><div role="alert" hidden>429 Too Many Requests</div>';
+    const ref = refOf(await see(), "Query");
+    const field = document.querySelector("input");
+    field.addEventListener(event, () => queueMicrotask(() => document.querySelector("div").hidden = false));
+    const result = await run(op,{ref,value:op === "press" ? "Enter" : "test"});
+    if (!result.text?.includes("\nSTOP:")) missed.push([op,result]);
+  }
+  check(!missed.length, JSON.stringify(missed));
+});
+
+inPage("trusted fill confirmation catches newly visible verification", async () => {
+  document.body.innerHTML = '<input aria-label="Query"><input name="captcha" hidden>';
+  const ref = refOf(await see(), "Query");
+  const args = {ref,value:"test",trusted:true};
+  check((await run("fill",args)).text);
+  document.querySelector("input").value = args.value;
+  document.querySelector("[hidden]").hidden = false;
+  const result = await run("fill",{...args,phase:"confirm"});
+  check(result.text?.includes("\nSTOP:"), JSON.stringify(result));
+  document.querySelector("input").remove();
+  for (const op of ["fill","click"]) {
+    const missing = await run(op,{...args,phase:"confirm"});
+    check(missing.error?.startsWith("STOP:"), JSON.stringify(missing));
+  }
+});
+
 inPage("an absent or synthetic event cannot supply a trusted click receipt", async () => {
   document.body.innerHTML="<button>One</button>";
   const ref=refOf(await see(),"One");
