@@ -103,23 +103,9 @@ function permits(parent: RequestPane) {
   return parentState(parent.pane_id, parent.agent_session?.value);
 }
 
-// Accept an affirmative directive at the start of a direct user message,
-// not a name anywhere in pasted logs, quotes, or a negative sentence.
-// The parent still has to attest to intent. Ambiguous prose needs clarification.
-function directive(text: string, kind: string, ongoing: boolean) {
-  const line = text.trim().split(/\r?\n/, 1)[0];
-  const scope = /^(?:(?:本|这次|当前)(?:会话|对话)(?:中|内)?\s*|(?:for (?:this|the) session)[,:]?\s+)/i.exec(line);
-  if (ongoing && !scope) return;
-  const command = /^(?:请\s*)?(?:(?:允许|授权)\s*)?(?:(?:gemini\s*)?用|使用|让|调用|委派给|(?:please\s+)?(?:use|ask|delegate to|allow)\s+)\s*/i;
-  const body = line.slice(scope?.[0].length ?? 0);
-  const start = command.exec(body);
-  if (!start) return;
-  const args = body.slice(start[0].length);
-  const names = /^[a-z][\w-]*(?:\s*(?:、|,|，|和|与|及|&|\band\b)\s*[a-z][\w-]*)*/i.exec(args)?.[0];
-  if (names?.toLowerCase().match(/[a-z][\w-]*/g)?.includes(kind)) return args.slice(names.length);
-}
-
-function userGrant(parent: RequestPane, kind: string, requested?: string, origin?: string, ongoing = false): Grant {
+// --user-requested is the Pi parent's attestation of intent, not a language
+// classifier. Verify provenance and identifiers; never infer a standing grant.
+function userGrant(parent: RequestPane, kind: string, requested: string | undefined, scope: 'once' | 'session', origin?: string): Grant {
   const session = parent.agent_session;
   if (parent.tokens?.hd_parent || session?.agent !== 'pi') throw Error('user_request_unconfirmed');
   const path = piPath(session);
@@ -129,25 +115,43 @@ function userGrant(parent: RequestPane, kind: string, requested?: string, origin
   for (const { id, parentId, type, message } of entries.reverse()) {
     if (!id || id !== next || type === 'session') break;
     next = parentId;
-    if (origin && !messages.length && id !== origin) continue;
-    if (type === 'compaction') break;
-    if (type !== 'message') continue;
+    if (type !== 'message') {
+      if (!origin && type === 'compaction') break;
+      continue;
+    }
     const { role, stopReason, content } = message;
-    if (role === 'assistant' && stopReason !== 'toolUse') break;
+    if (!origin && role === 'assistant' && stopReason !== 'toolUse') break;
     if (role !== 'user') continue;
-    const parts = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
-    for (const part of parts) if (part.type === 'text') messages.push([id, part.text]);
+    const text = typeof content === 'string' ? content :
+      content.filter((part: { type: string }) => part.type === 'text').map((part: { text: string }) => part.text).join('\n');
+    if (text.trim() === 'hd revoke --kind ' + kind) break;
+    if (origin && id !== origin) continue;
+    messages.push([id, text]);
+    if (scope === 'session') break;
   }
-  const requests = messages.map(([, text]) => directive(text, kind, ongoing || !!origin))
-    .filter(s => s !== undefined);
-  if (!requests.length) throw Error('user_request_unconfirmed');
-  if (requested !== undefined && (!model.test(requested) ||
-    !requests.some(s => {
-      const explicit = /^\s*(?:--model|model|模型)\s*[:=：]?\s*([\w./:@+-]+)/i.exec(s);
-      if (explicit) return explicit[1] === requested;
-      return /[0-9-]/.test(requested) && /^\s+([\w./:@+-]+)/.exec(s)?.[1] === requested;
-    }))) throw Error('model_not_allowed');
-  return { pane: parent.pane_id, turn: digest(JSON.stringify([path, messages, kind, requested])), origin: messages[0][0] };
+  if (requested !== undefined && !model.test(requested)) throw Error('model_not_allowed');
+  if (scope === 'session') {
+    const command = 'hd permit --kind ' + kind + (requested ? ' --model ' + requested : '');
+    if (messages[0]?.[1].trim() !== command) throw Error('user_request_unconfirmed');
+  } else {
+    // Check whole identifiers against the registry, not how the user joined
+    // them. Unrelated paths, addresses and compound names aren't evidence.
+    const names = messages.flatMap(([, text]) => [...text.matchAll(/[\w@+-]+(?:[./:][\w@+-]+)*/g)])
+      .flatMap(({ 0: token, input, index }) => {
+        const ids = token.toLowerCase().split(/[^\w-]+/);
+        if (!ids.includes(kind) || !ids.every(id => id === 'pi' || nativeTargets.has(id))) return [];
+        return [{ last: ids.at(-1), suffix: input.slice(index + token.length) }];
+      });
+    if (!names.length) throw Error('user_request_unconfirmed');
+    if (requested && !names.some(({ last, suffix }) => {
+      if (last !== kind) return false;
+      const id = /^[ \t]+(?:(--model)[ \t]+)?([\w./:@+-]+)/.exec(suffix);
+      if (!id || (!id[1] && !/[0-9-]/.test(requested))) return false;
+      return id[2] === requested || id[2] === requested + '.';
+    })) throw Error('model_not_allowed');
+  }
+  return { pane: parent.pane_id, turn: digest(JSON.stringify([path, messages, kind, requested, scope])),
+    origin: scope === 'session' ? messages[0][0] : undefined };
 }
 
 export function sessionPermission(parent: RequestPane, kind: string, action: 'permit' | 'revoke', requested?: string) {
@@ -159,23 +163,20 @@ export function sessionPermission(parent: RequestPane, kind: string, action: 'pe
     return { status: 'revoked', kind };
   }
   if (!configuration().implicit) throw Error('configured_harness_list');
-  const grant = userGrant(parent, kind, requested, undefined, true);
+  const grant = userGrant(parent, kind, requested, 'session');
   state.write(key, { ...grant, model: requested });
   return { status: 'permitted', kind, model: requested, scope: 'session' };
 }
 
-export function authorize(kind: string, requested?: string, parent?: RequestPane, explicit = true): { model?: string; grant?: Grant } {
+export function authorize(kind: string, requested?: string, parent?: RequestPane, explicit = false): { model?: string; grant?: Grant } {
   const { harnesses, pending, implicit } = configuration();
   if (pending) throw new Error('project_approval_required');
   if (implicit && parent && nativeTargets.has(kind)) {
-    if (explicit) {
-      const { pane, turn } = userGrant(parent, kind, requested);
-      return { model: requested, grant: { pane, turn } };
-    }
+    if (explicit) return { model: requested, grant: userGrant(parent, kind, requested, 'once') };
     const saved = permits(parent).read('permit-' + kind);
     if (!saved?.origin) throw Error('target_disabled');
     if (requested !== undefined && requested !== saved.model) throw Error('model_not_allowed');
-    const grant = userGrant(parent, kind, saved.model, saved.origin);
+    const grant = userGrant(parent, kind, saved.model, 'session', saved.origin);
     if (grant.turn !== saved.turn || grant.origin !== saved.origin) throw Error('user_request_unconfirmed');
     return { model: saved.model, grant };
   }
@@ -192,10 +193,10 @@ export function resourceHelp(resources: Resources, implicit: boolean, parent?: R
     lines.push('Interactive run/batch: use --async then collect RECEIPT, or allow ' + (nativeSeconds + 30) + 's for a synchronous call. pending lists recoverable receipts.');
   }
   if (implicit) lines.push(
-    'Only for a direct request starting with e.g. "Use agy" or "让 Claude 和 agy" in this Pi turn:',
+    'Only for an explicit request in this Pi turn (not mentions, questions, quotes or refusals):',
     '  run --user-requested --kind <' + [...nativeTargets].join('|') + '> --label TITLE --task TEXT',
-    'One run per reviewer, in parallel. Omit --model unless the user named an exact ID.',
-    'Only for explicit ongoing consent ("本会话允许用 agy" or "For this session, use agy"): permit --kind NAME [--model ID] in that turn. Then use run --kind NAME in this session and cwd. On withdrawal: revoke --kind NAME.');
+    'Omit --model unless the user named an exact ID (e.g. agy --model ID).',
+    'Session grant: only on the exact user message "hd permit --kind NAME [--model ID]", run permit with those options. On withdrawal: revoke --kind NAME.');
   if (implicit && parent) for (const kind of nativeTargets) {
     try {
       const { model, grant } = authorize(kind, undefined, parent, false);
