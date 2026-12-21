@@ -548,7 +548,7 @@ export async function page(cmd) {
         if (!to) return {error:"Use target ref as value."};
         const end = point(to);
         if (!end) return {error:"Covered drop target. Inspect the page with see."};
-        return {text:JSON.stringify({...start,toX:end.x,toY:end.y})};
+        return {text:JSON.stringify({...start,toX:end.x,toY:end.y,hidden:document.hidden})};
       }
       return {text:JSON.stringify({...start,hidden:document.hidden,focused:keyboard && rootOf(el).activeElement === el})};
     }

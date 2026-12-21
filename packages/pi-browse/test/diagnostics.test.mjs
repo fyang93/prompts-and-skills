@@ -1,4 +1,5 @@
 import test from "node:test";
+import {debugging} from "../chrome/debug.js";
 import assert from "node:assert/strict";
 import {diagnostics} from "../chrome/diagnostics.js";
 
@@ -24,7 +25,6 @@ test("trace isolates tabs, ignores old events and exposes only one requested fie
 });
 
 test("a hung screenshot is bounded and detached; a late result cannot replace the next capture",async()=>{
-  const {debugging} = await import("../chrome/debug.js");
   const first=Promise.withResolvers();
   let shots=0, detached=0;
   const event={addListener(){}};
@@ -42,7 +42,6 @@ test("a hung screenshot is bounded and detached; a late result cannot replace th
 });
 
 test("full shot is explicit, bounded and never scrolls, focuses or falls back to viewport",async()=>{
-  const {debugging}=await import("../chrome/debug.js");
   const calls=[];
   const event={addListener(){}};
   const debug=debugging({
@@ -64,7 +63,6 @@ test("full shot is explicit, bounded and never scrolls, focuses or falls back to
 });
 
 test("late debugger attachment is quarantined until cleanup",async()=>{
-  const {debugging} = await import("../chrome/debug.js");
   const pending=Promise.withResolvers();
   let detached=0;
   const event={addListener(){}};
@@ -83,8 +81,30 @@ test("late debugger attachment is quarantined until cleanup",async()=>{
   debug.assertReloadable();
 });
 
+test("hidden drag rechecks both targets after focus and releases focus once",async()=>{
+  for(const blocked of [false,true]){
+    const calls=[];
+    const event={addListener(){}};
+    const debug=debugging({
+      onDetach:event,onEvent:event,attach:async()=>{},detach:async()=>{},
+      sendCommand:async (_,method,args)=>{calls.push(args.type??args.enabled)}
+    });
+    let checks=0;
+    const drag=debug.run(1,"a","https://example.org",{op:"drag"},async()=>{},async()=>{
+      if(++checks===2 && blocked) throw Error("Stale target");
+      return JSON.stringify({x:10,y:10,toX:60,toY:60,hidden:checks===1});
+    });
+    if(blocked) {
+      await assert.rejects(drag,/Stale target/);
+      assert.deepEqual(calls,[true,false]);
+    } else {
+      await drag;
+      assert.deepEqual(calls.filter(v=>v!=="mouseMoved"),[true,"mousePressed","mouseReleased",false]);
+    }
+  }
+});
+
 test("hidden trusted click: never replay; failed focus cleanup stops trace and quarantines writes until detached",async()=>{
-  const {debugging}=await import("../chrome/debug.js");
   for (const fault of ["enable","restore","detach","none"]) {
     const calls=[];
     const detached=Promise.withResolvers();

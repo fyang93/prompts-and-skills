@@ -126,7 +126,7 @@ export function debugging(api, timeoutMs) {
       if (op === "press" && !Object.hasOwn(keys,value)) throw Error("Unsupported trusted key.");
       await check();
       let point = JSON.parse(await locate());
-      if (point.hidden && op === "click") {
+      if (point.hidden && (op === "click" || op === "drag")) {
         // Focus/visibility handlers can change the form or replace the target.
         // Check before emulation, then resolve the original ref again afterwards.
         await check();
