@@ -516,7 +516,7 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(leftovers, [])
 
     def test_stop_resume_preserves_link_history_and_offline_close(self):
-        data = self.start_channel(note="resume lifecycle")
+        data = self.start_channel(note="resume lifecycle", extra=("--parallel", "2", "--idle", "3", "--expire", "9"))
         link, token = data["link"], data["token"]
         peer_file = self.root / "before.txt"
         peer_file.write_text("before", encoding="utf-8")
@@ -532,6 +532,8 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(resumed["status"], "active")
         self.assertEqual(resumed["link"], link)
         self.assertFalse(resumed["link_changed"])
+        for key in ("message", "max_bytes", "parallel", "idle_hours", "expires_ts"):
+            self.assertEqual(resumed[key], data[key], key)
         self.assertEqual([m["text"] for m in resumed["messages"]], ["before stop"])
         self.assertEqual([f["name"] for f in resumed["files"]], ["before.txt"])
 

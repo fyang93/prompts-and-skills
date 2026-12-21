@@ -1402,48 +1402,12 @@ def pi_host_ready() -> bool:
     return False
 
 
-def cmd_receive(args) -> int:
-    if args.serve_child:
-        return cmd_serve(args)
-    if not pi_host_ready():
-        return 1
-    token = make_token()
-    if not args.detach:
-        args.token = token
-        return cmd_serve(args)
-
-    sessions = state_dir()
-    sessions.mkdir(parents=True, exist_ok=True)
-    state_file = sessions / f"{token}.json"
-    log_file = sessions / f"{token}.log"
-    script_path = str(Path(__file__).resolve())
+def start_detached(token: str, state_file: Path, options: list[str], previous: dict | None = None) -> int:
+    log_file = state_file.with_suffix(".log")
     cmd = [
-        sys.executable,
-        script_path,
-        "receive",
-        "--serve-child",
-        "--token",
-        token,
-        "--state-file",
-        str(state_file),
-        "--expire",
-        str(args.expire),
-        "--idle",
-        str(args.idle),
-        "--max-gb",
-        str(args.max_gb),
-        "--parallel",
-        str(args.parallel),
+        sys.executable, str(Path(__file__).resolve()), "receive", "--serve-child",
+        "--token", token, "--state-file", str(state_file), *options,
     ]
-    if args.out:
-        cmd += ["--out", str(args.out)]
-    if args.port:
-        cmd += ["--port", str(args.port)]
-    if args.local:
-        cmd += ["--local"]
-    if args.note:
-        cmd += ["--note", args.note]
-
     try:
         with open(log_file, "ab") as log_handle:
             proc = subprocess.Popen(
@@ -1458,15 +1422,47 @@ def cmd_receive(args) -> int:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return 1
 
-    data, error = wait_child_ready(proc, state_file, log_file)
-    if not data:
+    ready, error = wait_child_ready(proc, state_file, log_file)
+    if not ready:
         if proc.poll() is None:
             stop_proc(proc)
-        print_start_error(log_file, error or "failed to start upload link")
+        print_start_error(log_file, error or "failed to start channel")
         return 1
 
-    print(json.dumps(session_payload(data, token), ensure_ascii=False))
+    payload = session_payload(ready, token)
+    if previous is not None:
+        payload["link_changed"] = ready["link"] != previous.get("link")
+    print(json.dumps(payload, ensure_ascii=False))
     return 0
+
+
+def cmd_receive(args) -> int:
+    if args.serve_child:
+        return cmd_serve(args)
+    if not pi_host_ready():
+        return 1
+    token = make_token()
+    if not args.detach:
+        args.token = token
+        return cmd_serve(args)
+
+    sessions = state_dir()
+    sessions.mkdir(parents=True, exist_ok=True)
+    state_file = sessions / f"{token}.json"
+    options = [
+        "--expire", str(args.expire), "--idle", str(args.idle),
+        "--max-gb", str(args.max_gb), "--parallel", str(args.parallel),
+    ]
+    if args.out:
+        options += ["--out", str(args.out)]
+    if args.port:
+        options += ["--port", str(args.port)]
+    if args.local:
+        options += ["--local"]
+    if args.note:
+        options += ["--note", args.note]
+
+    return start_detached(token, state_file, options)
 
 
 def resolve_state_path(session_arg: str | None) -> Path | None:
@@ -1646,59 +1642,17 @@ def cmd_resume(args) -> int:
     if not pi_host_ready():
         return 1
 
-    script_path = str(Path(__file__).resolve())
-    max_bytes = data.get("max_bytes")
-    max_gb = (float(max_bytes) / (1024**3)) if max_bytes is not None else 0.0
-    cmd = [
-        sys.executable,
-        script_path,
-        "receive",
-        "--serve-child",
-        "--resume",
-        "--token",
-        token,
-        "--state-file",
-        str(path),
-        "--expire",
-        str(data.get("expire_hours", 0) or 0),
-        "--idle",
-        str(data.get("idle_hours", 0) or 0),
-        "--max-gb",
-        str(max_gb),
-        "--parallel",
-        str(data.get("parallel") or 4),
-    ]
+    # Session.hydrate restores saved settings. Preserve the fallback for
+    # legacy sessions with no absolute expiry timestamp.
+    options = ["--resume", "--expire", str(data.get("expire_hours") or 0), "--idle", "0"]
     if data.get("mode") == "local":
         port = data.get("port")
         if not port:
             print(json.dumps({"ok": False, "error": "local session has no saved port"}, ensure_ascii=False))
             return 1
-        cmd += ["--local", "--port", str(port)]
+        options += ["--local", "--port", str(port)]
 
-    log_file = state_dir() / f"{token}.log"
-    try:
-        with open(log_file, "ab") as log_handle:
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.DEVNULL,
-                stdout=log_handle,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-                close_fds=True,
-            )
-    except OSError as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-        return 1
-    ready, error = wait_child_ready(proc, path, log_file)
-    if not ready:
-        if proc.poll() is None:
-            stop_proc(proc)
-        print_start_error(log_file, error or "failed to resume session")
-        return 1
-    payload = session_payload(ready, token)
-    payload["link_changed"] = ready["link"] != data.get("link")
-    print(json.dumps(payload, ensure_ascii=False))
-    return 0
+    return start_detached(token, path, options, previous=data)
 
 
 def client_request(url: str, headers: dict | None = None, **kwargs) -> urllib.request.Request:
