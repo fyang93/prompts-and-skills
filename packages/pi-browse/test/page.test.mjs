@@ -522,11 +522,11 @@ inPage("an absent or synthetic event cannot supply a trusted click receipt", asy
 });
 
 inPage("a replaced page button can report a changed page marker but cannot hand off its ref", async () => {
-  for (const fault of ["ok","other session","other ref","form","new nav","new table","hidden","ambiguous","unchanged","challenge"]) {
+  for (const fault of ["ok","other session","other ref","form","new nav","new table","hidden","ambiguous","unchanged","challenge","other table","truncated","changed again","old row"]) {
     const button = '<button type="button" role="link" aria-controls="grid"';
     const current = n => button+' aria-current="page">'+n+'</button>';
     const next = button+'>Next</button>';
-    document.body.innerHTML = '<table id="grid"><tr><td>private cell</td></tr></table><nav>' +
+    document.body.innerHTML = '<table id="outside"><tr><td>outside</td></tr></table><table id="grid"><tr><td>private cell</td></tr></table><nav>' +
       current(1)+next+'<textarea>private draft</textarea></nav>';
     const nav = document.querySelector("nav");
     if (fault === "form") document.body.appendChild(document.createElement("form")).append(nav);
@@ -535,9 +535,10 @@ inPage("a replaced page button can report a changed page marker but cannot hand 
     nav.addEventListener("click", () => {
       clicks++;
       nav.firstElementChild.outerHTML = current(fault === "unchanged" ? 1 : 2);
+      if (fault !== "old row") document.querySelector("#grid tr").outerHTML = "<tr><td>private cell after</td></tr>";
       nav.querySelector("button:last-of-type").outerHTML = next;
       if (fault === "new nav") nav.replaceWith(nav.cloneNode(true));
-      if (fault === "new table") document.querySelector("table").outerHTML='<table id="grid"></table>';
+      if (fault === "new table") document.querySelector("#grid").outerHTML='<table id="grid"></table>';
       if (fault === "hidden") nav.hidden = true;
       if (fault === "ambiguous") nav.insertAdjacentHTML("beforeend",current(3));
     });
@@ -546,14 +547,18 @@ inPage("a replaced page button can report a changed page marker but cannot hand 
     if (fault === "challenge") document.body.insertAdjacentHTML("beforeend","<h1>Access denied</h1>");
     const result = await run("near",{ref,checkRef:fault === "other ref" ? "r0" : ref,
       session:fault === "other session" ? "B" : "A"});
+    check(!result.checked && !result.text?.includes("private"),"marker alone unlocked writes");
+    if (fault === "changed again") nav.firstElementChild.outerHTML = current(3);
+    const rows = await run("rows",{checkRef:fault === "other ref" ? "r0" : ref, session:fault === "other session" ? "B" : "A",
+      match:fault === "other table" ? "outside" : "private cell",limit:fault === "truncated" ? 3 : 100});
     if (fault === "ok") {
-      check(result.checked && result.text === "Page marker: 1 → 2.",JSON.stringify(result));
+      check(rows.checked && result.text === "Page marker: 1 → 2.",JSON.stringify({result,rows}));
       check((await run("click",{ref})).error && clicks===1);
       check(refOf(await see({match:"Next"}),"Next") !== ref);
       nav.querySelector("button:last-of-type").replaceWith(original);
       check((await run("click",{ref})).error && clicks===1,"detached button was rearmed");
     } else {
-      check(!result.checked && !result.text?.includes("private"),fault);
+      check(!rows.checked,fault);
     }
   }
 });

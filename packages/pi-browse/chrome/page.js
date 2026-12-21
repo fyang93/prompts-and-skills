@@ -10,7 +10,7 @@ export async function page(cmd) {
   // element before mutation. Types disappear when Chrome serializes page().
   /** @typedef {HTMLElement & Partial<Pick<HTMLInputElement, "value"|"name"|"type"|"form"|"labels"|"alt"|"placeholder"|"checked"|"indeterminate"|"readOnly"|"required"|"validity"|"validationMessage"|"autocomplete">> & {href?:string}} Control
    * @typedef {{key:string, root:Document|ShadowRoot, owner:HTMLFormElement|null, draft:string|boolean|undefined, ref:string, region:Element|null, regionKey:string, published:boolean, recheck?:boolean, partial?:{line:string, end:number}, fields:Control[]}} Entry
-   * @typedef {{session:string,ref:string,nav:WeakRef<HTMLElement>,table:WeakRef<Element>,number:string,next:string}} Pager
+   * @typedef {{session:string,ref:string,nav:WeakRef<HTMLElement>,table:WeakRef<HTMLTableElement>,rows:WeakSet<Element>,number:string,next:string}} Pager
    * @typedef {{next:number, views:Map<string, WeakMap<Element, Entry>>, pager?:Pager, click?:{session:string,ref:string,count:number,controller:AbortController}}} State */
   try {
     const { op, ref, session, value, match = "", offset = 0, limit = 4000 } = cmd;
@@ -304,7 +304,8 @@ export async function page(cmd) {
 
     if (op === "close") return {text:"No visible verification prompt."};
     const waitingControl = op === "wait" && value === "control";
-    let checked = false, controlFound = false;
+    let checked = false, controlFound = false, newRow = false;
+    const pager = state.pager?.session === session && state.pager.ref === cmd.checkRef ? state.pager : undefined;
     /** @param {Control} [anchor] */
     function snapshot(anchor) {
       const prose = op === "see" && cmd.prose;
@@ -348,6 +349,8 @@ export async function page(cmd) {
           flush();
           inRecord = recordMatch(el);
           if (inRecord) {
+            if (pager && is(el,"tr") && el.parentElement?.localName === "tbody" &&
+                el.closest("table") === pager.table.deref() && !pager.rows.has(el)) newRow = true;
             const index = el.getAttribute("aria-rowindex") ?? (is(el,"tr") ? el.rowIndex + 1 : null);
             lines.push(index === null ? "— record —" : "— row " + index + " —");
           }
@@ -481,21 +484,22 @@ export async function page(cmd) {
       const n = marker.innerText.trim();
       if (/^[1-9]\d{0,8}$/.test(n)) return n;
     }
+    /** @param {Pager} prior */
+    function currentPage(prior) {
+      const nav = prior.nav.deref(), table = prior.table.deref();
+      return nav && table && pageNumber(nav,table) === prior.next;
+    }
     if (op === "see" || op === "rows" || op === "near") {
       if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 20000)
         return { error: "Use offset >= 0 and limit 1..20000." };
       if (op === "near" && restriction()) return {text:halt, checked:false, stopped:true, complete:false};
       const anchor = op === "near" ? find(ref) : undefined;
       if (op === "near" && !anchor) {
-        const prev = state.pager;
-        if (prev && prev.session === session && prev.ref === ref && cmd.checkRef === ref && !needle && !offset) {
-          const nav = prev.nav.deref(), table = prev.table.deref();
-          const n = nav && table && pageNumber(nav,table);
-          const text = "Page marker: " + prev.number + " → " + n + ".";
-          if (n === prev.next && text.length <= limit) {
-            delete state.pager;
-            return {text,checked:true,stopped:false,complete:false};
-          }
+        if (pager && pager.ref === ref && !needle && !offset) {
+          const text = "Page marker: " + pager.number + " → " + pager.next + ".";
+          if (currentPage(pager) && text.length <= limit)
+            return {text,checked:false,stopped:false,complete:false};
+          delete state.pager;
         }
         return {error:"Original control unavailable. Use see."};
       }
@@ -504,7 +508,14 @@ export async function page(cmd) {
       const more = end < all.length ? `\n… more: ${op} offset=${end}${needle ? " (same match)" : ""}` : "";
       const slice = all.slice(offset,end) + more || (all ? "(end)" : needle ? "(no match)" : "(empty)");
       const stopped = restriction();
-      return { text: stopped ? halt + "\n" + slice : slice, checked, stopped, complete: offset === 0 && !more };
+      const complete = offset === 0 && !more;
+      // A marker alone cannot authorize anything. Require a complete explicit
+      // inspection of a newly rendered row of that same table, once.
+      if (pager && op === "rows") {
+        delete state.pager;
+        if (!stopped && complete && newRow && currentPage(pager)) checked = true;
+      }
+      return { text: stopped ? halt + "\n" + slice : slice, checked, stopped, complete };
     }
     if (op === "wait") {
       if (!needle) return { error: "wait requires match." };
@@ -656,8 +667,10 @@ export async function page(cmd) {
       delete state.pager;
       const nav = is(el,"button") && el.type === "button" && !el.form && el.matches('[role="link"]')
         ? el.closest("nav") : null;
-      const table = nav && el.ariaControlsElements?.length === 1 ? el.ariaControlsElements[0] : null;
-      const number = nav && table && is(table,"table") && pageNumber(nav,table);
+      const target = nav && el.ariaControlsElements?.length === 1 ? el.ariaControlsElements[0] : null;
+      const table = target && is(target,"table") ? target : null;
+      const number = nav && table && pageNumber(nav,table);
+      const rows = number && table && new WeakSet(table.rows);
       /** @param {MouseEvent} e */
       const capture = e => { captureResult.event = e; };
       el.addEventListener("click", capture, true);
@@ -668,10 +681,12 @@ export async function page(cmd) {
       await Promise.resolve();
       if (!el.isConnected) {
         nodes.delete(el);
-        if (number && nav && table && ref) {
+        if (number && nav && table && rows && ref) {
           const next = pageNumber(nav,table);
-          if (next && next !== number)
-            state.pager = {session,ref,nav:new WeakRef(nav),table:new WeakRef(table),number,next};
+          if (next && next !== number) {
+            state.views.delete(session);
+            state.pager = {session,ref,nav:new WeakRef(nav),table:new WeakRef(table),rows,number,next};
+          }
         }
       }
       return afterInput(`Click dispatched${event.defaultPrevented ? " (default prevented)" : ""}; verify with see.`);
