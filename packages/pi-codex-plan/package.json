@@ -1,0 +1,40 @@
+{
+	"name": "@norepfy/pi-codex-plan",
+	"version": "0.2.0",
+	"description": "pi extension: your ChatGPT/Codex plan below the editor — rate-limit windows, banked resets, redeeming one, and the next announced reset",
+	"type": "module",
+	"license": "MIT",
+	"keywords": [
+		"pi-package",
+		"pi-extension",
+		"chatgpt",
+		"codex",
+		"rate-limit",
+		"usage",
+		"quota"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/norepfy/pi-kit.git",
+		"directory": "packages/pi-codex-plan"
+	},
+	"homepage": "https://github.com/norepfy/pi-kit/tree/main/packages/pi-codex-plan#readme",
+	"bugs": {
+		"url": "https://github.com/norepfy/pi-kit/issues"
+	},
+	"files": ["src", "README.zh-CN.md"],
+	"publishConfig": {
+		"access": "public"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*"
+	},
+	"pi": {
+		"extensions": [
+			"./src/index.ts"
+		]
+	},
+	"scripts": {
+		"test": "node --test test/*.test.ts"
+	}
+}
