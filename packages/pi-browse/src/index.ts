@@ -44,17 +44,19 @@ export function staged(name: string, root = join(homedir(), ".local/share/pi-bro
 export function journal() {
   const history = new Map<string, string[]>();
   const active = new Set<string>();
-  const unresolved = new Set<string>();
+  // Pin the exact progress record until completion or reconciliation, even
+  // when other sessions churn through the bounded history.
+  const pending = new Map<string, string[]>();
   function check(scope: string) {
     if (active.has(scope)) throw Error("Batch in progress; use progress.");
-    if (unresolved.has(scope))
+    if (pending.has(scope))
       throw Error("Batch outcome uncertain. Check progress and reconcile with a complete unfiltered see on this tab. Do not replay.");
   }
   return {
     check,
     inspect(scope: string, snapshot: string) {
       if (!active.has(scope) && !snapshot.startsWith("STOP:") && !snapshot.includes("… more:") && snapshot.trim())
-        unresolved.delete(scope);
+        pending.delete(scope);
     },
     get(key: string) {
       const entries = history.get(key);
@@ -64,21 +66,24 @@ export function journal() {
     async run(key: string, commands: Command[], send: (cmd: Command) => Promise<unknown>, scope = key) {
       check(scope);
       active.add(scope);
-      let started = false;
       try {
-        return await batch(commands, send, entries => {
-          started = true;
+        const report = await batch(commands, send, entries => {
+          pending.set(scope, entries);
           history.delete(key);
           history.set(key, entries);
-          for (const old of history.keys()) {
-            if (history.size <= 32) break;
-            history.delete(old);
-          }
         });
-      } catch (error) {
-        if (started) unresolved.add(scope);
-        throw error;
-      } finally { active.delete(scope); }
+        if (!report.includes("\nSTOP:")) pending.delete(scope);
+        return report;
+      } finally {
+        active.delete(scope);
+        if (history.size > 32) {
+          const pinned = new Set(pending.values());
+          for (const [old, entries] of history) {
+            if (history.size <= 32 + pinned.size) break;
+            if (!pinned.has(entries)) history.delete(old);
+          }
+        }
+      }
     },
   };
 }
@@ -98,7 +103,8 @@ export async function batch(commands: Command[], send: (cmd: Command) => Promise
     try {
       entries[i] = cmd.op + " unconfirmed; verify before retrying";
       const reply = await send(cmd);
-      if (typeof reply !== "string") throw Error("Invalid Chrome reply.");
+      if (typeof reply !== "string" || !reply.trim()) throw Error("Invalid Chrome reply.");
+      if (reply.startsWith("STOP:")) throw Error(reply);
       entries[i] = cmd.op === "fill" ? "fill verified" : cmd.op + " dispatched; business result unknown";
       results.push(`${i+1}: ${reply}`);
       if (reply.includes("\nSTOP:")) {

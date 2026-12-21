@@ -101,7 +101,34 @@ test("progress retains only outcomes across interruption and stops on restrictio
   record.check("a");
   const report = await record.run("b",plan,async () => "verified\nSTOP: HTTP 429");
   assert.match(report,/2 later steps not sent/);
-  assert.match(record.get("b"),/2: fill not sent/);
+  assert.match(record.get("b"),/1: fill verified.*2: fill not sent/s);
+  assert.throws(()=>record.check("b"),/uncertain/);
+  await assert.rejects(record.run("c",plan,async()=>"STOP: access restricted"),/STOP:/);
+  assert.match(record.get("c"),/1: fill unconfirmed.*2: fill not sent/s);
+});
+
+test("other sessions cannot evict active or unreconciled progress", async () => {
+  const {journal} = await import("../src/index.ts");
+  const record = journal();
+  const fill = {op:"fill",session:"a",tab:"1-aa",ref:"r1",value:"private"};
+  const lost = Promise.withResolvers();
+  let calls = 0;
+  const interrupted = record.run("original",[fill,fill,fill],async()=>
+    ++calls === 1 ? "Field value verified." : lost.promise,"tab");
+  const churn = async start => {
+    for(let i=start;i<start+33;i++) await record.run(String(i),[{...fill,session:String(i)}],async()=>"Field value verified.");
+  };
+  await churn(0);
+  assert.match(record.get("original"),/2: fill unconfirmed/);
+  const active = assert.rejects(interrupted,/lost/);
+  lost.reject(Error("lost"));
+  await active;
+  assert.match(record.get("original"),/1: fill verified.*2: fill unconfirmed.*3: fill not sent/s);
+  await churn(33);
+  assert.match(record.get("original"),/2: fill unconfirmed/);
+  record.inspect("tab","receipt");
+  await churn(66);
+  assert.throws(()=>record.get("original"),/No retained/);
 });
 
 test("preview follows only acknowledged clicks or same-origin opens; read failure never replays",async()=>{
@@ -122,7 +149,11 @@ test("preview follows only acknowledged clicks or same-origin opens; read failur
   };
   assert.equal(await run(click,"Sent\nSTOP: 429","bad",["click"]),"Sent\nSTOP: 429");
   await run(click,"Route changed. Verify with see tab=34-bb","bad",["click"]);
-  assert.match(await run(click,"Sent",Error("stale"),["click","near"]),/Sent.*do not repeat/s);
+  const {journal}=await import("../src/index.ts");
+  const record=journal();
+  const report=await record.run("s",[click],cmd=>run(cmd,"Sent",Error("stale"),["click","near"]));
+  assert.match(report,/Sent.*do not repeat/s);
+  assert.equal(record.get("s"),"1: click dispatched; business result unknown");
   assert.match(await run(click,"Sent","STOP: human",["click","near"]),/STOP:/);
   const readback=await run(click,"Trusted click observed; effect unknown. Verify with see.","Invoice pending",["click","near"]);
   assert.equal(readback,"Trusted click observed; effect unknown.\nInvoice pending");
