@@ -82,6 +82,39 @@ test("discard missing, mismatched, late and invalidated execution results; never
   }
 });
 
+test("a click with same-document route change can only hand off to a fresh read", async () => {
+  for (const fault of ["ok","pending","replaced","lost","error"]) {
+    const {api,key,call,frame,events}=fixture();
+    const tab=await key();
+    await call("see",tab);
+    const live=await api.tabs.get();
+    const exec=api.scripting.executeScript;
+    let attempts=0;
+    api.scripting.executeScript=async()=>{
+      attempts++;
+      live.url=frame.url="https://example.org/done?token=secret#private";
+      events.route({frameId:0,tabId:41});
+      if (fault==="pending") live.pendingUrl="https://example.org/wait";
+      if (fault==="replaced") frame.documentId="other";
+      if (fault==="lost") return [];
+      return [{documentId:"doc1",result:fault==="error"?{error:"lost"}:{text:"Click dispatched; verify with see."}}];
+    };
+    if (fault==="ok") {
+      const reply=await call("click",tab);
+      const next=await key();
+      assert.ok(reply.includes(next));
+      assert.doesNotMatch(reply,/secret|private/);
+      assert.notEqual(next,tab);
+      await assert.rejects(call("click",tab),/Verify state/);
+      await assert.rejects(call("click",next),/see again/);
+      await assert.rejects(call("see",next,"b"),/Verify state/);
+      api.scripting.executeScript=exec;
+      await call("see",next);
+    } else await assert.rejects(call("click",tab));
+    assert.equal(attempts,1);
+  }
+});
+
 test("a concurrent write is rejected, and other sessions must read again", async () => {
   const { api, call, key } = fixture();
   const a = await key(), b = await key("b");

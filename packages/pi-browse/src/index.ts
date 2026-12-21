@@ -156,6 +156,7 @@ export async function observe(cmd: Command, send: (command:Command)=>Promise<unk
       if (!url || new URL(url).origin !== new URL(cmd.value!).origin) return result;
       read = {op:"see",tab:key,session,limit:preview,match:cmd.match};
     } else if (op === "click") {
+      if (result.startsWith("Route changed.")) return result;
       read = {op:"near",session,tab,ref,limit:preview};
       // Give the site's submit handler a chance to render. One observation
       // isn't proof of success, or a reason to replay an action.

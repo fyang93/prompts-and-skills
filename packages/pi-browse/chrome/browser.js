@@ -326,7 +326,20 @@ export function createBrowser(api) {
           world: "ISOLATED", func: page, args: [{ ...cmd, checkRef:h.needsCheck, phase, op:rows?"rows":cmd.op==="diff"?"see":cmd.op, session: tab + ":" + revision, expectedUrl: url }],
         }).catch(() => { throw new Error(stale); });
         const result = injection?.result;
-        if (injection?.documentId !== documentId || handles.get(tab) !== h || !result) throw new Error(stale);
+        if (injection?.documentId !== documentId || !result) throw new Error(stale);
+        if (handles.get(tab) !== h) {
+          // A synchronous history change can invalidate the handle before
+          // Chrome delivers the click receipt. Never transfer refs or inspect
+          // the destination automatically, even within the same document.
+          if (cmd.op === "click" && !cmd.trusted && !result.error && result.text) {
+            const [f,live] = await Promise.all([frame(id),api.tabs.get(id).catch(()=>null)]);
+            if (f?.documentId === documentId && live?.url === f.url && !live.pendingUrl &&
+                f.url !== url && new URL(f.url).origin === new URL(url).origin)
+              return "Route changed. Click dispatched; outcome unknown. Do not repeat. Verify with see tab=" +
+                bind(session,id,f);
+          }
+          throw new Error(stale);
+        }
         if (result.error) throw new Error(result.error);
         if (typeof result.text !== "string") throw new Error(stale);
         if ("checked" in result) {

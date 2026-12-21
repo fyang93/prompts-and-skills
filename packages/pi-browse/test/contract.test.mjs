@@ -119,6 +119,7 @@ test("preview follows only acknowledged clicks or same-origin opens; read failur
     return result;
   };
   assert.equal(await run(click,"Sent\nSTOP: 429","bad",["click"]),"Sent\nSTOP: 429");
+  await run(click,"Route changed. Verify with see tab=34-bb","bad",["click"]);
   assert.match(await run(click,"Sent",Error("stale"),["click","near"]),/Sent.*do not repeat/s);
   assert.match(await run(click,"Sent","STOP: human",["click","near"]),/STOP:/);
   const readback=await run(click,"Trusted click observed; effect unknown. Verify with see.","Invoice pending",["click","near"]);
