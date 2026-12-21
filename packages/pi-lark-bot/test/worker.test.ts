@@ -202,6 +202,7 @@ test("single file-send tool routes the path through controller IPC", { timeout: 
 
 test("push tools use controller IPC and do not carry chat credentials", { timeout: 3000 }, async (t) => {
   const h = await harness(t);
+  await assert.rejects(h.tools.get("lark_push").execute("call", { text: "x".repeat(64_001) }), /过长/);
   const result = h.tools.get("lark_push").execute("call", { text: "notice" });
   const request = await h.until("request");
   assert.equal(request.action, "push"); assert.equal(request.text, "notice");

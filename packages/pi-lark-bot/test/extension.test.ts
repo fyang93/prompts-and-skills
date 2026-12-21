@@ -186,6 +186,9 @@ test("linked on persists across launches; two sessions elect one listener; off s
     assert(first.activeTools().includes("lark_push"));
     const push = (h: ReturnType<typeof harness>, text: string) =>
       h.tools.get("lark_push").execute("call", { text }, undefined, undefined, h.ctx);
+    for (const session of [first, second]) {
+      await assert.rejects(push(session, "界".repeat(21_334)), /过长/);
+    }
     await push(second, "from non-owner");
     assert.deepEqual(sent, [{ chat: "oc_team", text: "from non-owner" }]);
     const endpoint = await readPrivateJson(join(stateDir, "push-endpoint.json")) as { socket: string; cwd: string; appId: string };
@@ -198,7 +201,14 @@ test("linked on persists across launches; two sessions elect one listener; off s
     assert.match(forged, /推送请求未获授权/);
     assert.equal((await pushViaOwner(stateDir, cwd, "cli_wrong", "wrong app")).ok, false);
     assert.equal(sent.length, 1, "forged and mismatched requests never send");
-    for (let i = 1; i < 20; i++) await push(i % 2 ? first : second, `shared ${i}`);
+    // The limit is on UTF-8 text, not the larger JSON envelope.
+    const escaped = JSON.stringify(Array(11_200).fill("a"));
+    for (const session of [first, second]) {
+      const start: number = sent.length;
+      await push(session, escaped);
+      assert.equal(sent.slice(start).map(s => s.text).join(""), escaped);
+    }
+    for (let i = sent.length; i < 20; i++) await push(i % 2 ? first : second, `shared ${i}`);
     await assert.rejects(push(second, "over limit"), /每分钟最多 20/);
     assert.equal(sent.length, 20, "all local sessions share the controller's push limit");
     await second.commands.get("lark-bot").handler("off", second.ctx);

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { privateDir, writePrivateJson } from "./storage.ts";
+import { MAX_PUSH_BYTES } from "./types.ts";
 import type { BotConfig, ConversationWorker, ModelSpec, Sender, WorkerEvent, WorkerFactory, WorkerRequest, WorkerResponse } from "./types.ts";
 
 import { closeSurface, createSurface, nameAgent } from "./herdr.ts";
@@ -30,10 +31,9 @@ export interface HerdrWorkersOptions {
 }
 
 /** A worker may only ask for these; it never supplies a chat ID of its own. */
-const MAX_REQUEST_TEXT = 64_000;
 function parseRequest(message: any): WorkerRequest | undefined {
   if (message.action === "push") {
-    return typeof message.text === "string" && message.text && Buffer.byteLength(message.text) <= MAX_REQUEST_TEXT
+    return typeof message.text === "string" && message.text && Buffer.byteLength(message.text) <= MAX_PUSH_BYTES
       ? { action: "push", text: message.text } : undefined;
   }
   if (message.action === "send-file") {

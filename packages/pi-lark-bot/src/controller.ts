@@ -38,6 +38,30 @@ export function splitText(text: string, maxBytes = 12_000): string[] {
   return parts.length ? parts : ["（没有文本回复）"];
 }
 
+/** Count Markdown header/separator pairs, not pipes in data or fenced examples. */
+function splitPush(body: string): string[] {
+  const lines = body.split("\n"), parts: string[] = [];
+  let start = 0, tables = 0, fence = "";
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (fence) {
+      if (line.startsWith(fence) && [...line].every(c => c === fence[0])) fence = "";
+      continue;
+    }
+    fence = line.match(/^(?:`{3,}|~{3,})/)?.[0] ?? "";
+    if (fence || !line.includes("|") || !lines[i + 1]?.includes("|")) continue;
+    const cells = lines[i + 1].trim().replace(/^\||\|$/g, "").split("|");
+    if (!cells.every(cell => /^:?-+:?$/.test(cell.trim()))) continue;
+    if (++tables > 4) {
+      parts.push(...splitText(lines.slice(start, i).join("\n") + "\n"));
+      start = i;
+      tables = 1;
+    }
+    i++; // separator
+  }
+  return parts.concat(splitText(lines.slice(start).join("\n")));
+}
+
 /** One in-flight edit and one coalesced pending snapshot, never an unbounded token queue. */
 export class ProgressMessage {
   private latest = "⏳ 正在处理中…";
@@ -601,7 +625,7 @@ export class BotController {
     if (!target) return { ok: false, text: "尚未配置推送目标，无法推送。" };
     const body = text.trim();
     if (!body) return { ok: false, text: "推送内容为空。" };
-    const all = splitText(body), parts = all.slice(0, PUSH_MAX_PARTS);
+    const all = splitPush(body), parts = all.slice(0, PUSH_MAX_PARTS);
     if (all.length > PUSH_MAX_PARTS) parts[parts.length - 1] += "\n\n（内容过长，已截断）";
     const now = Date.now();
     this.pushBudget = this.pushBudget.filter((card) => card.pending || now - card.at < PUSH_WINDOW_MS);
@@ -626,7 +650,8 @@ export class BotController {
     } finally {
       for (const card of reservations) if (card.pending) { card.at = Date.now(); card.pending = false; }
     }
-    return { ok: true, text: `已推送到${target.chatType === "group" ? "群聊" : "私聊"} ${target.chatId}。` };
+    const notice = all.length > parts.length ? "（内容过长，已截断）" : "";
+    return { ok: true, text: `已推送到${target.chatType === "group" ? "群聊" : "私聊"} ${target.chatId}。${notice}` };
   }
 
   private redactOutput(text: string): string {

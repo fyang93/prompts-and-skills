@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { WorkerResponse } from "./types.ts";
+import { MAX_PUSH_BYTES, type WorkerResponse } from "./types.ts";
 
 /**
  * How this session reaches the bot. A worker pane holds no credentials and asks
@@ -23,15 +23,16 @@ export function registerPushTools(pi: ExtensionAPI, handlers: PushToolHandlers):
   pi.registerTool({
     name: "lark_push",
     label: "Lark Push",
-    description: "Push to the project-wide Lark target (may differ from this chat). Each message supports at most 4 Markdown tables.",
+    description: `Push to the project-wide Lark target (may differ from this chat). Maximum ${MAX_PUSH_BYTES} UTF-8 bytes.`,
     promptSnippet: "Post a message to the configured Lark push target chat",
-    promptGuidelines: [
-      "Use only for an explicit push request; split content exceeding 4 Markdown tables into multiple self-contained messages.",
-    ],
+    promptGuidelines: ["Use lark_push only for an explicit request to notify the project-wide target."],
     parameters: Type.Object({
       text: Type.String({ description: "Plain text to post. Write it so it makes sense to readers who cannot see this conversation." }),
     }),
-    execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => result(await handlers.push(params.text, ctx)),
+    execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
+      if (Buffer.byteLength(params.text) > MAX_PUSH_BYTES) throw new Error("推送内容过长，请缩短后重试。");
+      return result(await handlers.push(params.text, ctx));
+    },
   });
 
   if (handlers.sendFile) pi.registerTool({
@@ -39,7 +40,7 @@ export function registerPushTools(pi: ExtensionAPI, handlers: PushToolHandlers):
     label: "Send File to This Chat",
     description: "Send a user-selected file to this chat (max 30 MB). Use only on request; never for the global push target.",
     promptSnippet: "Send a user-selected local file to the current Feishu/Lark conversation",
-    promptGuidelines: ["Send only the file the user selected; claim delivery only after success."],
+    promptGuidelines: ["Use lark_send_file only for a user-selected file; claim delivery only after success."],
     parameters: Type.Object({
       path: Type.String({ description: "Absolute path or workspace-relative path to the file the user selected." }),
       name: Type.Optional(Type.String({ description: "Optional filename shown to the recipient." })),

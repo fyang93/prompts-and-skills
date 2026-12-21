@@ -821,6 +821,22 @@ test("pushes are rate limited and truncated, and stop with the listener", async 
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("push splits before the fifth Markdown table and ignores examples in code fences", async () => {
+  const { dir, config } = await fixture("lark-push-tables-", { pushTarget: teamTarget });
+  const transport = new FakeTransport();
+  const bot = new BotController({ config, stateDir: dir, transport, workers: {
+    async open() { throw new Error("unused"); }, async close() {},
+  } });
+  try {
+    await bot.start();
+    const table = "|a|b|\n|---|:---:|\n|1|2|\n\n";
+    const first = "```md\n" + table + "```\n\n" + table.repeat(4);
+    const last = "a | b\n--- | ---\n3 | 4";
+    assert.equal((await bot.push(first + last)).ok, true);
+    assert.deepEqual(transport.sends.map(s => s.text), [first, last]);
+  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test("a message addressed to the bot is always answered, even when it cannot be run", async () => {
   const { dir, config } = await fixture("lark-unsupported-");
   try {
