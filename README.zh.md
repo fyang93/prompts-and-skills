@@ -2,9 +2,26 @@
 
 [English](README.md)
 
-本仓库的扩展、技能和提示词仅在 [Pi](https://pi.dev/) 中验证过，不保证在其他 Agent Harness 中可用。如果你使用其他工具，可以按需调整。
+> [!IMPORTANT]
+> **不要用 `pi install` 安装 `pi-kit`。** 这里是 [Pi](https://pi.dev/) 扩展、技能和提示词的索引，不是一个 Pi 包。按需安装下面的单个扩展或[技能](#安装技能)，无需克隆本仓库。
+
+这些资源仅在 Pi 中验证过，其他 Agent Harness 可能需要适配。
+
+## 安装 Pi 扩展
+
+| 扩展 | 用途 | 安装命令 |
+| --- | --- | --- |
+| [pi-codex-plan](https://github.com/norepfy/pi-codex-plan) | 查看 Codex 额度和重置时间 | `pi install git:github.com/norepfy/pi-codex-plan` |
+| [pi-flex-footer](https://github.com/norepfy/pi-flex-footer) | 自适应终端宽度的底栏 | `pi install git:github.com/norepfy/pi-flex-footer` |
+| [pi-wake](https://github.com/norepfy/pi-wake) | 定时提醒和后台事件（Python 3.8+） | `pi install git:github.com/norepfy/pi-wake` |
+| [pi-lark-bot](https://github.com/norepfy/pi-lark-bot) | 飞书 / Lark 机器人，仅在信任的项目里安装 | `pi install --local git:github.com/norepfy/pi-lark-bot` |
+| [pi-browse](https://github.com/norepfy/pi-browse) | 操作已登录的 Chrome，先读[信任边界](https://github.com/norepfy/pi-browse#readme) | `pi install git:github.com/norepfy/pi-browse` |
+
+如果已安装旧版，用 `pi list` 查看来源，再用 `pi remove <旧来源>` 移除同名扩展（项目级安装加 `--local`）。
 
 ## 安装技能
+
+以 `transcribe` 为例，`--skill` 指定要安装的单个技能：
 
 ```sh
 bunx skills add norepfy/pi-kit --skill transcribe
@@ -38,19 +55,6 @@ pi-kit/
     ├── pi-lark-bot/                # 飞书 / Lark 机器人（独立安装，herdr + Node.js 22+）
     └── pi-wake/                    # 向 Pi 会话发送提醒和后台事件（Python 3）
 ```
-
-## 安装 Pi 扩展
-
-每个扩展都是独立的 Git 仓库，可以按需安装，无需克隆 pi-kit。旧版用户请先用 `pi list` 确认来源，再用 `pi remove <旧来源>` 移除同名扩展（项目级安装加 `--local`）。
-
-```sh
-pi install git:github.com/norepfy/pi-codex-plan
-pi install git:github.com/norepfy/pi-flex-footer
-pi install git:github.com/norepfy/pi-wake
-pi install --local git:github.com/norepfy/pi-lark-bot
-```
-
-[pi-wake](https://github.com/norepfy/pi-wake) 需要 Python 3.8+。[飞书机器人](https://github.com/norepfy/pi-lark-bot) 仅在信任的项目里安装。[pi-browse](https://github.com/norepfy/pi-browse) 会让本机同一用户的进程读写已登录网页，请先阅读安装步骤和信任边界。
 
 ## 本地开发
 

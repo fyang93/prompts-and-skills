@@ -2,9 +2,26 @@
 
 [简体中文](README.zh.md)
 
-The extensions, skills, and prompts in this repository have only been tested in [Pi](https://pi.dev/). Compatibility with other agent harnesses isn’t guaranteed. Feel free to adapt them to your setup.
+> [!IMPORTANT]
+> **Do not install `pi-kit` with `pi install`.** This repository is an index of [Pi](https://pi.dev/) extensions, skills, and prompts, not a Pi package. Choose an extension below or [install a single skill](#install-a-skill). No clone is needed.
+
+These resources have only been tested in Pi. Other agent harnesses may require changes.
+
+## Install Pi extensions
+
+| Extension | Purpose | Install |
+| --- | --- | --- |
+| [pi-codex-plan](https://github.com/norepfy/pi-codex-plan) | Codex limits and resets | `pi install git:github.com/norepfy/pi-codex-plan` |
+| [pi-flex-footer](https://github.com/norepfy/pi-flex-footer) | Responsive terminal footer | `pi install git:github.com/norepfy/pi-flex-footer` |
+| [pi-wake](https://github.com/norepfy/pi-wake) | Timers and background events (Python 3.8+) | `pi install git:github.com/norepfy/pi-wake` |
+| [pi-lark-bot](https://github.com/norepfy/pi-lark-bot) | Feishu / Lark bot for trusted projects only | `pi install --local git:github.com/norepfy/pi-lark-bot` |
+| [pi-browse](https://github.com/norepfy/pi-browse) | Signed-in Chrome access. [Read the trust boundary first](https://github.com/norepfy/pi-browse#readme). | `pi install git:github.com/norepfy/pi-browse` |
+
+If you have an older installation, check `pi list` and remove the old source with `pi remove <old-source>` first (add `--local` for project installs).
 
 ## Install a skill
+
+Use `--skill` to select one skill, for example `transcribe`:
 
 ```sh
 bunx skills add norepfy/pi-kit --skill transcribe
@@ -38,19 +55,6 @@ pi-kit/
     ├── pi-lark-bot/                # Standalone Feishu / Lark bot for Herdr (opt-in, Node.js 22+)
     └── pi-wake/                    # Send reminders and background events to Pi sessions (Python 3)
 ```
-
-## Install Pi extensions
-
-Each extension has its own Git repository. Install only the ones you need. When migrating, check `pi list` and remove the old source with `pi remove <old-source>` first (add `--local` for project installs).
-
-```sh
-pi install git:github.com/norepfy/pi-codex-plan
-pi install git:github.com/norepfy/pi-flex-footer
-pi install git:github.com/norepfy/pi-wake
-pi install --local git:github.com/norepfy/pi-lark-bot
-```
-
-[pi-wake](https://github.com/norepfy/pi-wake) needs Python 3.8+. Install [Lark](https://github.com/norepfy/pi-lark-bot) only in trusted projects. [pi-browse](https://github.com/norepfy/pi-browse) lets processes running as your user access signed-in pages. Read its setup and trust boundary first.
 
 ## Local development
 
