@@ -1,84 +1,10 @@
 // The inbox contains metadata only. Never treat a producer's event as user input.
 import { randomUUID } from "node:crypto";
-import { readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { acknowledge, batchSize, sessionQueue, type Notice } from "./queue.ts";
+import { footer, manage } from "./ui.ts";
 
 const type = "pi-wake";
-const validName = (v: unknown) => typeof v === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v);
-const positive = (v: number) => Number.isSafeInteger(v) && v > 0;
-
-interface Notice {
-    path: string;
-    text: string;
-    repeat?: boolean;
-}
-
-// Keep schedules immutable: publishing a tick must never recreate a cancelled job.
-// A separate millisecond timestamp works even on coarse-grained filesystems.
-async function acknowledge(item: Notice, now: number) {
-    try {
-        if (!item.repeat) return await unlink(item.path);
-        const ack = item.path + ".ack";
-        const tmp = ack + "." + randomUUID();
-        try {
-            await writeFile(tmp, String(now), { mode: 0o600, flag: "wx" });
-            await rename(tmp, ack);
-        } finally {
-            await unlink(tmp).catch(() => {});
-        }
-        // Cancellation may have removed both files while the tick was in flight.
-        try {
-            await stat(item.path);
-        } catch (error: any) {
-            if (error.code === "ENOENT") await unlink(ack);
-            else throw error;
-        }
-    } catch (error: any) {
-        if (error.code !== "ENOENT") throw error;
-    }
-}
-
-async function collect(dir: string, jobs: boolean): Promise<Notice[]> {
-    const names = await readdir(dir, { withFileTypes: true }).catch(() => []); // Directories created on first use.
-    const batch: Notice[] = [];
-    for (const entry of names) {
-        const name = entry.name;
-        if (!entry.isFile() || !/^[a-zA-Z0-9_-]{1,96}\.json$/.test(name)) continue;
-        const path = join(dir, name);
-        try {
-            const data = JSON.parse(await readFile(path, "utf8"));
-            if (jobs) {
-                const { id, label, interval, due } = data;
-                if (typeof id !== "string" || !/^[0-9a-f]{16}$/.test(id) || name !== id + ".json" ||
-                    !validName(label) || !positive(due) || due > 8_640_000_000_000_000 ||
-                    !Number.isSafeInteger(interval) || (interval !== 0 && interval < 1000)) continue;
-                let next = due;
-                if (interval) {
-                    const last = await readFile(path + ".ack", "utf8").then(Number, async error => {
-                        if (error.code !== "ENOENT") throw error;
-                        return Math.floor((await stat(path)).mtimeMs); // Pre-sidecar schedules.
-                    });
-                    if (last >= due) next += (Math.floor((last - due) / interval) + 1) * interval;
-                }
-                if (next <= Date.now()) {
-                    batch.push({ path, repeat: !!interval, text: `timer ${label} (job ${id}) due ${new Date(next).toISOString()}` });
-                }
-            } else {
-                const { source, kind, count, time, channel, next } = data;
-                if (!validName(source) || !validName(kind) || !positive(count) || !positive(time)) continue;
-                const ref = validName(channel) && positive(next) ? `${channel} #${next} ` : "";
-                const when = new Date(time * 1000).toISOString();
-                batch.push({ path, text: `${source}: ${ref}${when}: ${count} new ${kind}(s)` });
-            }
-        } catch {
-            continue; // Invalid data or a job cancelled during the scan.
-        }
-        if (batch.length === 50) break;
-    }
-    return batch;
-}
 
 interface Delivery {
     id: string;
@@ -92,15 +18,24 @@ interface Delivery {
 }
 
 export default function (pi: ExtensionAPI) {
-    let timer: ReturnType<typeof setInterval> | undefined;
     let pending: Delivery | undefined;
+    let openMenu: (() => Promise<void>) | undefined;
+    let cleanup: (() => void) | undefined;
 
     function stop() {
-        if (timer) delete process.env.PI_WAKE_ACTIVE_SESSION;
-        clearInterval(timer);
-        timer = undefined;
+        cleanup?.();
+        cleanup = undefined;
+        openMenu = undefined;
         pending = undefined;
     }
+
+    pi.registerCommand("wake", {
+        description: "Inspect this session's pending events and manage timers",
+        async handler(_args, ctx) {
+            if (openMenu) await openMenu();
+            else if (ctx.hasUI) ctx.ui.notify("The wake menu requires an interactive Pi session.", "warning");
+        },
+    });
 
     async function settle(ctx: ExtensionContext, aborted: boolean) {
         const batch = pending;
@@ -133,29 +68,46 @@ export default function (pi: ExtensionAPI) {
         if (ctx.mode !== "tui" && ctx.mode !== "rpc") return;
         const session = ctx.sessionManager.getSessionId();
         if (!/^[A-Za-z0-9_-]{1,128}$/.test(session)) return;
-        const root = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "pi-wake");
-        const inbox = join(root, "inbox", session);
-        const jobs = join(root, "jobs", session);
+        const interactive = ctx.mode === "tui";
+        const readQueue = sessionQueue(session);
+        const current = () => cleanup === dispose && ctx.sessionManager.getSessionId() === session;
         let scanning = false;
         let nextInbox = 0;
+        let status: string | undefined;
+        let menu: AbortController | undefined;
+        let revision = 0;
+        const sending = () => new Set(pending?.items.map(item => item.path));
 
-        // isIdle includes compaction. Check again after I/O for drafts and session switches.
-        const ready = () => timer === current && ctx.sessionManager.getSessionId() === session &&
-            ctx.isIdle() && !ctx.hasPendingMessages() && (ctx.mode !== "tui" || !ctx.ui.getEditorText());
-        const current = setInterval(async () => {
-            if (scanning || !ready()) return;
+        // Read the footer even while busy, but never dispatch into a draft or a dialog.
+        const ready = () => !menu && ctx.isIdle() && !ctx.hasPendingMessages() && (!interactive || !ctx.ui.getEditorText());
+        async function poll() {
+            if (scanning || !current() || (!interactive && !ready())) return;
+            const version = revision;
+            const delivery = pending;
             scanning = true;
             try {
-                if (pending) {
+                if (pending && ready() && Date.now() - pending.started >= 5000) {
                     // sendMessage is fire-and-forget. A rejected start may never settle.
-                    if (Date.now() - pending.started >= 5000) await settle(ctx, true);
+                    await settle(ctx, true);
                     return;
                 }
-                const [events, timers] = await Promise.all([
-                    Date.now() >= nextInbox ? collect(inbox, false) : [],
-                    collect(jobs, true),
-                ]);
-                if ((!events.length && !timers.length) || !ready()) return;
+                if (pending && !interactive) return;
+                const now = Date.now();
+                const inboxReady = now >= nextInbox;
+                const queue = await readQueue(interactive ? batchSize + 1 : inboxReady ? batchSize : 0);
+                // Discard scans spanning a cancellation, session change or acknowledgement.
+                if (version !== revision || delivery !== pending || !current()) return;
+                if (interactive) {
+                    const next = footer(queue, sending());
+                    if (next !== status) {
+                        ctx.ui.setStatus(type, next);
+                        status = next;
+                    }
+                }
+                if (pending || !ready()) return;
+                const events = inboxReady ? queue.events.slice(0, batchSize) : [];
+                const timers = queue.timers.filter(job => job.next <= now).slice(0, batchSize);
+                if (!events.length && !timers.length) return;
                 const items = [...timers, ...events];
                 const summary = items.map(item => item.text).join("; ");
                 pending = { id: randomUUID(), items, summary, started: Date.now(),
@@ -172,9 +124,30 @@ export default function (pi: ExtensionAPI) {
             } finally {
                 scanning = false;
             }
-        }, 1000);
-        timer = current;
+        }
+
+        if (interactive) {
+            openMenu = async () => {
+                if (menu || !current()) return;
+                menu = new AbortController();
+                try {
+                    const queue = await readQueue();
+                    if (current()) await manage(ctx.ui, queue, sending(), menu.signal);
+                } finally {
+                    revision++;
+                    menu = undefined;
+                }
+            };
+        }
+        const timer = setInterval(poll, 1000);
         timer.unref();
+        function dispose() {
+            clearInterval(timer);
+            menu?.abort();
+            delete process.env.PI_WAKE_ACTIVE_SESSION;
+            if (status) ctx.ui.setStatus(type, undefined);
+        }
+        cleanup = dispose;
         process.env.PI_WAKE_ACTIVE_SESSION = session;
     });
 
