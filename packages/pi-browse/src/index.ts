@@ -185,7 +185,7 @@ export async function observe(cmd: Command, send: (command:Command)=>Promise<unk
 }
 
 export default function browse(pi: ExtensionAPI) {
-  const batches = journal();
+  const journals = new Map<string, ReturnType<typeof journal>>();
   pi.registerTool({
     name: "browse",
     label: "Browse Chrome",
@@ -194,16 +194,18 @@ export default function browse(pi: ExtensionAPI) {
     async execute(_id, {steps,op,...args}, signal, _update, ctx) {
       const session = ctx.sessionManager.getSessionId();
       const send = (cmd:Command) => observe(cmd, next=>request(next,signal));
-      const key = JSON.stringify([session,args.tab]);
+      const batches = journals.get(session);
       // Chrome tab IDs persist when a reconnect or navigation changes handles.
-      const scope = JSON.stringify([session,args.tab?.split("-")[0]]);
+      const scope = args.tab?.split("-")[0] ?? "";
       if (op === "progress") {
         if (!args.tab || steps) throw Error("progress needs the original batch tab.");
-        return {content:[{type:"text",text:batches.get(key)}],details:undefined};
+        return {content:[{type:"text",text:(batches ?? journal()).get(args.tab)}],details:undefined};
       }
       if (op === "batch") {
-        if (!steps?.length) throw Error("batch requires steps.");
-        const text = await batches.run(key, steps.map(step=>({...step,session,tab:args.tab})),send,scope);
+        if (!args.tab || !steps?.length) throw Error("batch requires tab and steps.");
+        const current = batches ?? journal();
+        if (!batches) journals.set(session,current);
+        const text = await current.run(args.tab, steps.map(step=>({...step,session,tab:args.tab})),send,scope);
         return {content:[{type:"text",text}],details:undefined};
       }
       if (steps) throw Error("steps only valid for batch.");
@@ -220,10 +222,10 @@ export default function browse(pi: ExtensionAPI) {
       }
       const cmd: Command = { ...args, op, session };
       if (["see","diff","rows","near"].includes(op)) cmd.limit ??= preview;
-      if (validate(cmd) === "write" || op === "close") batches.check(scope);
+      if (validate(cmd) === "write" || op === "close") batches?.check(scope);
       if (op === "upload") cmd.file = staged(cmd.value!);
       const reconcile = op === "see" && !args.match && !args.offset && /^\d+-/.test(args.tab ?? "")
-        ? batches.inspect(scope) : undefined;
+        ? batches?.inspect(scope) : undefined;
       const text = await send(cmd);
       if (typeof text !== "string") throw Error("Invalid Chrome reply; check state before retrying.");
       if (op === "wait" && args.value && text === "Text found.")

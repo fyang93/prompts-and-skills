@@ -170,6 +170,18 @@ test("a full progress journal rejects a new batch before sending instead of losi
   assert.match(record.get("1"),/unconfirmed/);
 });
 
+test("interrupted batches cannot exhaust another Pi session's progress slots", async () => {
+  let tool;
+  register({registerTool: t => { tool = t; }});
+  const cancelled = AbortSignal.abort(Error("cancelled-by-test"));
+  const run = (session, tab) => tool.execute("id", {
+    op:"batch", tab, steps:[{op:"fill",ref:"r1",value:"private"}],
+  }, cancelled, undefined, {sessionManager:{getSessionId:()=>session}});
+  for (let n=1;n<=32;n++) await assert.rejects(run("a",n+"-aa"),/cancelled-by-test/);
+  await assert.rejects(run("a","33-aa"),/full/);
+  await assert.rejects(run("b","1-aa"),/cancelled-by-test/);
+});
+
 test("preview follows only acknowledged clicks or same-origin opens; read failure never replays",async()=>{
   const {observe}=await import("../src/index.ts");
   const click={op:"click",session:"s",tab:"34-aa",ref:"r3"};
