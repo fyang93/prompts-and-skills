@@ -322,24 +322,21 @@ export class HerdrWorkers implements WorkerFactory {
     this.entries.set(userId, entry);
     return entry.promise;
   }
-  async reset(userId: string): Promise<void> {
+  private async closeEntry(userId: string): Promise<void> {
     const entry = this.entries.get(userId);
-    if (entry) {
-      await entry.worker.close();
-      await entry.promise.catch(() => {});
-      if (this.entries.get(userId) === entry) this.entries.delete(userId);
-    }
+    if (!entry) return;
+    await entry.worker.close();
+    await entry.promise.catch(() => {});
+    if (this.entries.get(userId) === entry) this.entries.delete(userId);
+  }
+  async reset(userId: string): Promise<void> {
+    await this.closeEntry(userId);
     await rm(sessionPath(this.options, userId), { force: true });
   }
   async getModel(userId: string): Promise<ModelSpec | undefined> { return savedModel(sessionPath(this.options, userId)); }
   async setModel(userId: string, model: ModelSpec): Promise<void> {
     if (this.closed) throw new Error("HerdrWorkers is closed");
-    const entry = this.entries.get(userId);
-    if (entry) {
-      await entry.worker.close();
-      await entry.promise.catch(() => {});
-      if (this.entries.get(userId) === entry) this.entries.delete(userId);
-    }
+    await this.closeEntry(userId);
     const path = sessionPath(this.options, userId);
     await privateDir(dirname(path));
     // Pi defers new files until a conversation starts; a model choice must survive even before the first prompt.

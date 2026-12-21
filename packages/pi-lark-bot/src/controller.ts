@@ -546,20 +546,24 @@ export class BotController {
       }
       return;
     }
-    const slash = value.arg.indexOf("/");
-    const requested = slash > 0 ? { provider: value.arg.slice(0, slash), id: value.arg.slice(slash + 1) } : undefined;
-    const model = requested && this.options.availableModels?.find((item) => item.provider === requested.provider && item.id === requested.id);
+    const model = await this.selectModel(key, message.chatId, value.arg);
     if (!model) {
       await transport.send(message.chatId, "模型不可用。请发送 /model 查看可用模型。", message.id);
       return;
     }
-    if (!workers.setModel) throw new Error("当前 Pi 会话不支持切换模型。");
-    // `key` is derived solely from the incoming DM user or group chat, so a
-    // command cannot reset or reconfigure another user's private session.
-    this.channels.get(key)?.output.close(); this.channels.delete(key);
-    await workers.setModel(key, model);
-    this.modelCards.delete(message.chatId);
     await transport.send(message.chatId, `已切换当前会话模型：${model.provider}/${model.id}\n下一条消息将使用该模型继续当前历史。`, message.id);
+  }
+
+  private async selectModel(key: string, chatId: string, choice: string): Promise<ModelSpec | undefined> {
+    const { workers, availableModels } = this.options;
+    const model = availableModels?.find(item => `${item.provider}/${item.id}` === choice);
+    if (!model) return;
+    if (!workers.setModel) throw new Error("当前 Pi 会话不支持切换模型。");
+    this.channels.get(key)?.output.close();
+    this.channels.delete(key);
+    await workers.setModel(key, model);
+    this.modelCards.delete(chatId);
+    return model;
   }
 
   /** Handle a card callback only when it belongs to a model picker we created. */
@@ -583,11 +587,9 @@ export class BotController {
           action.action === "models" ? action.provider : undefined, action.action === "models" ? action.page : 0));
         return;
       }
-      const selected = this.options.availableModels?.find((model) => `${model.provider}/${model.id}` === action.key);
-      if (!selected || !workers.setModel) return;
-      this.channels.get(card.key)?.output.close(); this.channels.delete(card.key);
-      await workers.setModel(card.key, selected);
-      this.modelCards.delete(chatId);
+      if (!workers.setModel) return;
+      const selected = await this.selectModel(card.key, chatId, action.key);
+      if (!selected) return;
       await transport.updateCard?.(messageId, modelSelectedCard(selected));
     });
   }
