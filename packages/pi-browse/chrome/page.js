@@ -15,7 +15,7 @@ export async function page(cmd) {
     const { op, ref, session, value, match = "", offset = 0, limit = 4000 } = cmd;
     const samePage = () => cmd.expectedUrl === undefined || location.href === cmd.expectedUrl;
     if (!samePage()) return { error: "Page URL changed; refresh tabs and see." };
-    if (op === "shot") {
+    if (op === "shot" && !ref) {
       const hidden = document.hidden;
       if (value !== "full") return {text:JSON.stringify({hidden})};
       const root = document.scrollingElement;
@@ -468,6 +468,17 @@ export async function page(cmd) {
       return {text:"Field value verified."};
     }
     if (!entry?.published || !current() || entry.draft !== draft(el)) return { error: "Unknown, hidden or stale ref; use see." };
+    if (op === "shot") {
+      const r = el.getBoundingClientRect();
+      if (el.ownerDocument !== document || window.visualViewport?.scale !== 1 ||
+          r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight ||
+          r.width < 1 || r.height < 1)
+        return {error:"Need a control fully inside the main viewport."};
+      const hit = rootOf(el).elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+      if (!hit || !el.contains(hit)) return {error:"Covered target. Inspect with see."};
+      return {text:JSON.stringify({hidden:document.hidden,x:r.left+scrollX,y:r.top+scrollY,
+        width:r.width,height:r.height,dpr:devicePixelRatio,scrollX,scrollY})};
+    }
     if (entry.recheck) return {error:"Already dispatched. Inspect with see or rows before acting again; do not repeat a submission."};
     if (disabled(el)) return { error: "Control disabled." };
     const changed = { error: "Form changed or fields not observed. Read the form with see before acting." };

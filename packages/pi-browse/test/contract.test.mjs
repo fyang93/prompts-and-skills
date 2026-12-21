@@ -12,14 +12,16 @@ test("Pi advertises the worker contract; invalid writes fail before dispatch", (
   assert.deepEqual(schema.properties.op.enum, [...Object.keys(operations), "batch", "read", "progress"]);
   const valid = { session: "s", tab: "t", ref: "r1", value: "control", match: "m" };
   for (const [op, rule] of Object.entries(operations)) {
-    const args = { ...valid, op, value: op === "shot" ? "full" : valid.value };
+    const args = { ...valid, op, value: op === "shot" ? undefined : valid.value };
     assert.equal(validate(args), rule.kind);
     for (const name of rule.requires) {
       assert.ok(Object.hasOwn(schema.properties, name));
       assert.throws(() => validate({ ...args, [name]: undefined }));
     }
   }
-  assert.throws(() => validate({ ...valid, op: "shot", value: "all" }), /viewport/);
+  assert.equal(validate({ ...valid, op: "shot", ref:undefined, value:"full" }), "debug");
+  assert.throws(() => validate({ ...valid, op: "shot", value:"full" }), /not both/);
+  assert.throws(() => validate({ ...valid, op: "shot", ref:undefined, value: "all" }), /viewport/);
   assert.equal(validate({ ...valid, op: "wait", value: undefined }), "wait");
   assert.throws(() => validate({ ...valid, op: "wait", value: "wrong" }), /control/);
   assert.equal(schema.properties.active.type, "boolean");

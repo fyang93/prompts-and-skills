@@ -158,6 +158,27 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
     const [r,g,b]=ctx.getImageData(50,50,1,1).data;
     return scrollY===200 && image.height===document.scrollingElement.scrollHeight && g>180 && r<50 && b<110;
   })()`),true);
+  // The element is entirely outside the initial viewport, inside the scrolled
+  // viewport. A viewport-relative offset or a silent full fallback must fail.
+  await chrome.evaluate(target,`const tile=document.createElement("button");
+    tile.textContent="Detail";tile.id="tile";
+    tile.style.cssText="position:absolute;top:1120px;left:120px;width:160px;height:80px;background:#2560d0;border:0";
+    document.body.append(tile);true`);
+  const detail=ref(await call("see",owned),"Detail");
+  await assert.rejects(call("shot",owned,{ref:detail}),/viewport/);
+  await chrome.evaluate(target,"scrollTo(0,1050);true");
+  const crop=await call("shot",owned,{ref:detail});
+  assert.equal(await chrome.evaluate(target,`(async()=>{
+    const image=new Image();
+    image.src="data:image/jpeg;base64,${crop}";
+    await image.decode();
+    const ctx=document.createElement("canvas").getContext("2d");
+    ctx.drawImage(image,0,0);
+    const [r,g,b]=ctx.getImageData(15,15,1,1).data;
+    return image.width===160 && image.height===80 && b>180 && r<60 && g<120 && scrollY===1050;
+  })()`),true);
+  await chrome.evaluate(target,"tile.replaceWith(tile.cloneNode(true));true");
+  await assert.rejects(call("shot",owned,{ref:detail}),/ref/);
   await chrome.evaluate(target,"scrollTo(0,0);true");
   await call("trace",owned,{value:"quantity"});
   await call("hover",owned,{ref:gate});

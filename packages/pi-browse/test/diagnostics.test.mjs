@@ -101,6 +101,26 @@ test("full shot is explicit, bounded and never scrolls, focuses or falls back to
   assert.deepEqual(calls.map(c=>c[0]),["Page.captureScreenshot","Page.captureScreenshot"]);
 });
 
+test("a crop never falls back to the viewport or returns pixels after target drift",async()=>{
+  const event={addListener(){}};
+  let shots=0;
+  const debug=debugging({
+    onDetach:event,onEvent:event,attach:async()=>{},detach:async()=>{},
+    sendCommand:async (_,method,args)=>{
+      assert.equal(method,"Page.captureScreenshot");
+      assert.deepEqual(args.clip,{x:30,y:810,width:80,height:40,scale:0.5});
+      shots++;
+      return {data:"discard"};
+    }
+  });
+  const shot=locate=>debug.run(1,"a","https://example.org",{op:"shot",ref:"r1"},async()=>{},locate);
+  await assert.rejects(shot(async()=>{throw Error("stale ref")}),/stale/);
+  await assert.rejects(shot(async()=>JSON.stringify({
+    x:30,y:810,width:80,height:40,dpr:2,scrollY:800+shots
+  })),/changed/);
+  assert.equal(shots,1);
+});
+
 test("late debugger attachment is quarantined until cleanup",async()=>{
   const pending=Promise.withResolvers();
   let detached=0;

@@ -106,13 +106,14 @@ export function debugging(api, timeoutMs) {
         return "Tracing for 60s. Read logs, then stop.";
       }
       if (op === "shot") {
-        const {hidden,width,height,dpr} = JSON.parse(await bounded(locate(), "Screenshot target"));
+        const targetView = await bounded(locate(), "Screenshot target");
+        const {hidden,width,height,dpr,x=0,y=0} = JSON.parse(targetView);
         let clip;
-        if (value === "full") {
-          if (![width,height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 8192) ||
+        if (value === "full" || cmd.ref) {
+          if (![width,height].every(n => Number.isFinite(n) && n >= 1 && n <= 8192) ||
               width * height > 12_000_000 || !Number.isFinite(dpr) || dpr <= 0)
-            throw Error("Unsupported full page dimensions. Use a viewport shot.");
-          clip = {x:0,y:0,width,height,scale:1/Math.max(1,dpr)};
+            throw Error("Unsupported screenshot dimensions. Use a viewport shot.");
+          clip = {x,y,width,height,scale:1/Math.max(1,dpr)};
         }
         // Cold hidden tabs may not paint a compositor frame. Keep the
         // compositor running for one capture without focusing the page.
@@ -133,6 +134,8 @@ export function debugging(api, timeoutMs) {
           painting = false;
         }
         await check();
+        if (cmd.ref && await bounded(locate(), "Screenshot target") !== targetView)
+          throw Error("Screenshot target changed. Inspect with see.");
         if (!shot?.data) throw Error("No screenshot.");
         return shot.data;
       }

@@ -50,6 +50,8 @@ export function validate(cmd) {
     if (typeof value !== "string" || (!value && !(cmd.op === "fill" && key === "value")))
       throw Error(`${cmd.op} requires ${key}.`);
   }
+  if (cmd.op === "shot" && cmd.ref !== undefined && (!cmd.ref || cmd.value !== undefined))
+    throw Error("Use a screenshot ref or full, not both.");
   if (cmd.op === "shot" && cmd.value !== undefined && cmd.value !== "full")
     throw Error("Omit value for viewport or use full.");
   if (cmd.op === "wait" && cmd.value !== undefined && cmd.value !== "control")
