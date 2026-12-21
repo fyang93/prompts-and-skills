@@ -37,11 +37,13 @@ function safeToClose() {
   /** @param {Document | ShadowRoot} root @returns {boolean} */
   function empty(root) {
     for (const el of root.querySelectorAll("*")) {
-      if (el.shadowRoot && !empty(el.shadowRoot)) return false;
+      const shadow = el.shadowRoot ?? (el instanceof HTMLElement && chrome.dom.openOrClosedShadowRoot(el));
+      if (shadow && !empty(shadow)) return false;
       if (el.matches("iframe,frame")) return false;
-      if (el instanceof HTMLTextAreaElement && el.value) return false;
+      // Clearing prefilled text is also an unsaved edit.
+      if (el instanceof HTMLTextAreaElement && (el.value || el.defaultValue)) return false;
       if (el instanceof HTMLInputElement && !["button","hidden","reset","submit","image"].includes(el.type) &&
-          (["checkbox","radio"].includes(el.type) ? el.checked !== el.defaultChecked : el.value)) return false;
+          (["checkbox","radio"].includes(el.type) ? el.checked !== el.defaultChecked : el.value || el.defaultValue)) return false;
       if (el instanceof HTMLSelectElement && Array.from(el.options).some(o => o.selected !== o.defaultSelected)) return false;
       if (el instanceof HTMLElement && el.isContentEditable && el.innerHTML) return false;
     }

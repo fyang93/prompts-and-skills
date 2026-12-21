@@ -251,6 +251,19 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
     assert.equal(await chrome.evaluate(target,"window.activations"),0);
     assert.equal(await chrome.evaluate(cover,"document.hidden"),false);
   }
+  await chrome.evaluate(target, `
+    document.body.innerHTML='<div id="editor"></div>';
+    window.note=document.createElement('textarea');
+    editor.attachShadow({mode:'closed'}).append(note);
+    note.value='unsaved note'; true`);
+  await call("see",owned);
+  await assert.rejects(call("close",owned),/draft/);
+  assert.equal(await chrome.evaluate(target,"note.value"),"unsaved note");
+  for (const field of ['<input value="original">','<textarea>original</textarea>']) {
+    await chrome.evaluate(target, `document.body.innerHTML='${field}'; document.body.firstChild.value=''`);
+    await call("see",owned);
+    await assert.rejects(call("close",owned),/draft/);
+  }
   await chrome.evaluate(target,"document.body.replaceChildren()");
   await call("see",owned);
   assert.equal(await call("close",owned),"Closed.");
