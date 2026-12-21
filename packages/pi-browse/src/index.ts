@@ -129,7 +129,11 @@ export function prose(snapshot: string, limit = 12000) {
   const [, ...lines] = snapshot.split("\n");
   if (lines[0]?.startsWith("STOP:")) return lines[0];
   const partial = lines.at(-1)?.startsWith("… more:");
-  if (partial) lines.splice(-2); // omit a possibly clipped control and its paging marker
+  if (partial) {
+    lines.pop();
+    // Preserve a long paragraph or code block, never a clipped control.
+    if (lines.at(-1)?.startsWith("[r")) lines.pop();
+  }
   const text = lines.flatMap(line => {
     const control = /^\[r\d+\] (\S+)\s*(.*)$/.exec(line);
     if (!control) return [line];
