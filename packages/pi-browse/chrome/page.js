@@ -487,8 +487,20 @@ export async function page(cmd) {
           r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight ||
           r.width < 1 || r.height < 1)
         return {error:"Need a control fully inside the main viewport."};
-      const hit = rootOf(el).elementFromPoint(r.left+r.width/2,r.top+r.height/2);
-      if (!hit || !el.contains(hit)) return {error:"Covered target. Inspect with see."};
+      // Sample inside the edges as well as the centre, including overlays
+      // above a shadow host. This is a crop, not a redaction boundary.
+      for (const dx of [0.1,0.5,0.9]) for (const dy of [0.1,0.5,0.9]) {
+        const x = r.left+r.width*dx, y = r.top+r.height*dy;
+        let node = el;
+        for (;;) {
+          const root = rootOf(node);
+          const hit = root.elementFromPoint(x,y);
+          if (!hit || !node.contains(hit)) return {error:"Covered target. Inspect with see."};
+          if (!("host" in root)) break;
+          if (!html(root.host)) return {error:"Unsupported shadow host."};
+          node = root.host;
+        }
+      }
       return {text:JSON.stringify({hidden:document.hidden,x:r.left+scrollX,y:r.top+scrollY,
         width:r.width,height:r.height,dpr:devicePixelRatio,scrollX,scrollY})};
     }

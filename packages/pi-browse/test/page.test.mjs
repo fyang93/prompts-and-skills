@@ -351,6 +351,16 @@ inPage("wait for rendered text, not hidden text or source; timeout is an error",
   check((await run("wait")).error);
 });
 
+inPage("crop rejects partial cover outside the center and overlays above a shadow host", async () => {
+  document.body.innerHTML = '<div id="host"></div><div style="position:fixed;top:10px;left:10px;width:40px;height:80px;z-index:99"></div>';
+  const shadow=document.querySelector("#host").attachShadow({mode:"open"});
+  shadow.innerHTML='<button style="position:fixed;top:10px;left:10px;width:200px;height:80px">Detail</button>';
+  const ref=refOf(await see(),"Detail");
+  check((await run("shot",{ref})).error?.includes("Covered"));
+  document.body.lastElementChild.remove();
+  check(JSON.parse((await run("shot",{ref})).text).width===200);
+});
+
 inPage("scroll crosses shadow hosts inside an iframe without moving outer containers or pages", async () => {
   document.body.style.height = "3000px";
   const frame = document.body.appendChild(document.createElement("iframe"));
