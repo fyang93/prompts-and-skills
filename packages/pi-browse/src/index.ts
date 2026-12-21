@@ -42,47 +42,52 @@ export function staged(name: string, root = join(homedir(), ".local/share/pi-bro
 // Only retain positional outcomes, never arguments, form values or Chrome data.
 // The old handle remains usable for progress even when Chrome has disconnected.
 export function journal() {
-  const history = new Map<string, string[]>();
-  const active = new Set<string>();
-  // Pin the exact progress record until completion or reconciliation, even
-  // when other sessions churn through the bounded history.
-  const pending = new Map<string, string[]>();
+  type Progress = { scope:string; entries:string[]; phase:"running"|"uncertain"|"done" };
+  const history = new Map<string, Progress>();
+  const pending = (scope:string) => {
+    for (const item of history.values()) if (item.scope === scope && item.phase !== "done") return item;
+  };
   function check(scope: string) {
-    if (active.has(scope)) throw Error("Batch in progress; use progress.");
-    if (pending.has(scope))
-      throw Error("Batch outcome uncertain. Check progress and reconcile with a complete unfiltered see on this tab. Do not replay.");
+    const item = pending(scope);
+    if (item?.phase === "running") throw Error("Batch in progress; use progress.");
+    if (item) throw Error("Batch outcome uncertain. Check progress and reconcile with a complete unfiltered see on this tab. Do not replay.");
   }
   return {
     check,
-    inspect(scope: string, snapshot: string) {
-      if (!active.has(scope) && !snapshot.startsWith("STOP:") && !snapshot.includes("… more:") && snapshot.trim())
-        pending.delete(scope);
+    // Bind the read before sending it. A stale or overlapping see must never
+    // reconcile a batch which was still running (or hadn't even started).
+    inspect(scope: string) {
+      const item = pending(scope);
+      if (item?.phase !== "uncertain") return;
+      return (snapshot:string) => {
+        if (!snapshot.startsWith("STOP:") && !snapshot.includes("… more:") && snapshot.trim())
+          item.phase = "done";
+      };
     },
     get(key: string) {
-      const entries = history.get(key);
-      if (!entries) throw Error("No retained batch for this session and original handle. Verify the page; do not replay.");
-      return entries.map((step, i) => (i+1) + ": " + step).join("\n");
+      const item = history.get(key);
+      if (!item) throw Error("No retained batch for this session and original handle. Verify the page; do not replay.");
+      return item.entries.map((step, i) => (i+1) + ": " + step).join("\n");
     },
     async run(key: string, commands: Command[], send: (cmd: Command) => Promise<unknown>, scope = key) {
       check(scope);
-      active.add(scope);
+      const item: Progress = {scope,entries:[],phase:"running"};
       try {
         const report = await batch(commands, send, entries => {
-          pending.set(scope, entries);
+          // Preflight succeeded. Reserve space before sending anything.
+          if (history.size >= 32 && !history.has(key)) {
+            const evict = [...history].find(([,p]) => p.phase === "done");
+            if (!evict) throw Error("Batch history full. Reconcile interrupted batches first. Nothing sent.");
+            history.delete(evict[0]);
+          }
+          item.entries = entries;
           history.delete(key);
-          history.set(key, entries);
+          history.set(key,item);
         });
-        if (!report.includes("\nSTOP:")) pending.delete(scope);
+        if (!report.includes("\nSTOP:")) item.phase = "done";
         return report;
       } finally {
-        active.delete(scope);
-        if (history.size > 32) {
-          const pinned = new Set(pending.values());
-          for (const [old, entries] of history) {
-            if (history.size <= 32 + pinned.size) break;
-            if (!pinned.has(entries)) history.delete(old);
-          }
-        }
+        if (item.phase === "running") item.phase = "uncertain";
       }
     },
   };
@@ -217,12 +222,13 @@ export default function browse(pi: ExtensionAPI) {
       if (["see","diff","rows","near"].includes(op)) cmd.limit ??= preview;
       if (validate(cmd) === "write" || op === "close") batches.check(scope);
       if (op === "upload") cmd.file = staged(cmd.value!);
+      const reconcile = op === "see" && !args.match && !args.offset && /^\d+-/.test(args.tab ?? "")
+        ? batches.inspect(scope) : undefined;
       const text = await send(cmd);
       if (typeof text !== "string") throw Error("Invalid Chrome reply; check state before retrying.");
       if (op === "wait" && args.value && text === "Text found.")
         throw Error("Chrome did not verify a control. Reload the updated extension.");
-      if (op === "see" && !args.match && !args.offset && /^\d+-/.test(args.tab ?? ""))
-        batches.inspect(scope,text);
+      reconcile?.(text);
       if (op === "shot") return {content:[{type:"image",mimeType:"image/jpeg",data:text}],details:undefined};
       return { content: [{ type: "text", text }], details: undefined };
     },

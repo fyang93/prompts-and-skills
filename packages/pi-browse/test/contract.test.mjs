@@ -92,12 +92,12 @@ test("progress retains only outcomes across interruption and stops on restrictio
   assert.match(record.get("a"),/1: fill verified.*2: fill unconfirmed.*3: click not sent/s);
   assert.doesNotMatch(record.get("a"),/private/);
   assert.throws(()=>record.get("b"));
-  record.inspect("a","partial\n… more: see offset=200");
+  record.inspect("a")?.("partial\n… more: see offset=200");
   await assert.rejects(record.run("changed-handle",plan,async()=>{n++;return "ok";},"a"),/uncertain/);
   assert.equal(n,2);
-  record.inspect("a","STOP: restriction");
+  record.inspect("a")?.("STOP: restriction");
   assert.throws(()=>record.check("a"));
-  record.inspect("a","receipt visible");
+  record.inspect("a")?.("receipt visible");
   record.check("a");
   const report = await record.run("b",plan,async () => "verified\nSTOP: HTTP 429");
   assert.match(report,/2 later steps not sent/);
@@ -126,9 +126,48 @@ test("other sessions cannot evict active or unreconciled progress", async () => 
   assert.match(record.get("original"),/1: fill verified.*2: fill unconfirmed.*3: fill not sent/s);
   await churn(33);
   assert.match(record.get("original"),/2: fill unconfirmed/);
-  record.inspect("tab","receipt");
+  record.inspect("tab")?.("receipt");
   await churn(66);
   assert.throws(()=>record.get("original"),/No retained/);
+});
+
+test("a delayed read cannot reconcile a newer interruption, even on the same handle", async () => {
+  const {journal} = await import("../src/index.ts");
+  const record = journal();
+  const fill = {op:"fill",session:"a",tab:"1-aa",ref:"r1",value:"private"};
+  const early = record.inspect("tab");
+  const lost = Promise.withResolvers();
+  const interrupted = record.run("original",[fill],()=>lost.promise,"tab");
+  const overlapping = record.inspect("tab");
+  lost.reject(Error("lost"));
+  await assert.rejects(interrupted,/lost/);
+  early?.("old page");
+  overlapping?.("old page");
+  assert.throws(()=>record.check("tab"),/uncertain/);
+  const delayed = record.inspect("tab");
+  record.inspect("tab")("receipt");
+  await assert.rejects(record.run("original",[fill],async()=>{ throw Error("lost"); },"tab"),/lost/);
+  delayed("receipt");
+  assert.throws(()=>record.check("tab"),/uncertain/);
+});
+
+test("a full progress journal rejects a new batch before sending instead of losing uncertain steps", async () => {
+  const {journal} = await import("../src/index.ts");
+  const record = journal();
+  const fill = {op:"fill",session:"a",tab:"1-aa",ref:"r1",value:"private"};
+  for (let i=0;i<32;i++) {
+    await assert.rejects(record.run(String(i),[fill],async()=>{ throw Error("lost"); }),/lost/);
+  }
+  let sent = 0;
+  const send = async()=>{ sent++; return "Field value verified."; };
+  await assert.rejects(record.run("next",[fill],send),/full/);
+  assert.equal(sent,0);
+  assert.match(record.get("0"),/unconfirmed/);
+  record.inspect("0")?.("complete");
+  await record.run("next",[fill],send);
+  assert.equal(sent,1);
+  assert.throws(()=>record.get("0"),/No retained/);
+  assert.match(record.get("1"),/unconfirmed/);
 });
 
 test("preview follows only acknowledged clicks or same-origin opens; read failure never replays",async()=>{
