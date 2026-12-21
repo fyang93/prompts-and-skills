@@ -15,7 +15,7 @@ hd ask "$receipt" --task 'Check the diff'   # use the last live receipt
 
 The complete skill directory is portable. To enable discovery by compatible hosts, place it under `.agents/skills/` or a supported skill directory. Do not load two copies. No automatic installation. Delegation is optional; tasks can include writes. Review changes and isolate credentials. The helper is **not a sandbox** and cannot police standalone shell commands or native tools' own settings.
 
-Use a short public `--label` per task, in input order (up to 48 characters, no secrets). Labels can repeat. They never replace agent IDs or enter prompts. Without labels, tabs use the explicit Pi name or harness name, numbered in batches. The helper never derives titles from task text.
+Use a short public `--label` per task, in input order (up to 48 characters, no secrets). It names the tab and the agent's sidebar row; labels can repeat without changing receipt handling. Without a label, the helper uses the explicit Pi name or the harness name, numbered in batches. It never uses task text as a label.
 
 ## Pi jobs
 

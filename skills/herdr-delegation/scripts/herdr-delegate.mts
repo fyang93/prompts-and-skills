@@ -33,7 +33,7 @@ const receiptPattern = /^[a-z][a-z0-9_-]{0,31}\.pi\.p\d{1,16}-[a-f0-9]{24}\.[a-f
 const launchHelp = `From the project inside local Herdr:
   batch --label TITLE TASK [--label TITLE TASK ...]   (parallel, input order)
   run --label TITLE --task TEXT
-Give each task a short public tab title (no secrets). Use one --label per task or omit all.`;
+Give each task a short public name for the tab and sidebar (no secrets). Use one --label per task or omit all.`;
 const help = `Pi default. Pi options: --name NAME (run), --async (run/batch/ask), --keep, -- PI_ARGS...
   collect RECEIPT [RECEIPT ...] [--keep]
   pending   (live Pi receipts and interrupted results; collect with original parent)
@@ -313,6 +313,9 @@ async function delegate(job: Job, parent: Pane) {
       root.workspace_id === parent.workspace_id && root.focused === false && root.cwd === cwd &&
       root.pane_id && root.pane_id !== parent.pane_id, 'invalid_tab');
     pane = root.pane_id;
+    // Presentation belongs to the pane; the unique agent name stays in the receipt.
+    await herdr('pane', 'report-metadata', pane, '--source', 'herdr-delegation',
+      '--agent', kind, '--display-agent', job.title);
     return pane;
   };
   try {
