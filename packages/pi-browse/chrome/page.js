@@ -500,7 +500,14 @@ export async function page(cmd) {
       if (!Number.isInteger(dy) || !dy || Math.abs(dy)>10000) return {error:"Use ±1..10000 pixels."};
       let scroller = /** @type {Element|null} */ (el);
       while (scroller && !(scroller.scrollHeight > scroller.clientHeight &&
-        /auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+        /auto|scroll/.test(getComputedStyle(scroller).overflowY))) {
+        const parent = scroller.assignedSlot ?? scroller.parentElement;
+        if (parent) scroller = parent;
+        else {
+          const root = rootOf(scroller);
+          scroller = "host" in root ? root.host : null;
+        }
+      }
       scroller ??= el.ownerDocument.scrollingElement;
       if (!scroller) return {error:"No scroll target."};
       const before = scroller.scrollTop;

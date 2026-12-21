@@ -351,6 +351,23 @@ inPage("wait for rendered text, not hidden text or source; timeout is an error",
   check((await run("wait")).error);
 });
 
+inPage("scroll crosses shadow hosts inside an iframe without moving outer containers or pages", async () => {
+  document.body.style.height = "3000px";
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const doc = frame.contentDocument;
+  doc.body.style.height = "2000px";
+  doc.body.innerHTML = `<section style="height:100px;overflow:auto">
+    <div style="height:60px;overflow:auto"><article></article><aside style="height:300px"></aside></div>
+    <footer style="height:400px"></footer></section>`;
+  const outer = doc.querySelector("section");
+  const inner = doc.querySelector("div");
+  doc.querySelector("article").attachShadow({mode:"open"}).innerHTML = "<button>Load more</button>";
+  const ref = refOf(await see(), "Load more");
+  const result = await run("scroll", {ref, value:"40"});
+  check(inner.scrollTop === 40 && result.text?.includes("Scrolled 40px"), JSON.stringify(result));
+  check(!outer.scrollTop && !frame.contentWindow.scrollY && !window.scrollY);
+});
+
 inPage("three same-origin frames, shadow controls, focus and stale drafts", async () => {
   let doc = document;
   for (let n=0;n<3;n++) {
