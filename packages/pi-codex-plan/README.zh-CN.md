@@ -21,8 +21,6 @@ Codex │ 5h 2h30m ━━━━━━━━━━━━━━━━━━ 12% �
 
 ## 安装
 
-若之前通过 Git 安装，请先用 `pi list` 查看旧来源，再用 `pi remove <旧来源>` 移除，避免重复注册 `/codex`。
-
 ```bash
 pi install npm:pi-codex-plan
 ```

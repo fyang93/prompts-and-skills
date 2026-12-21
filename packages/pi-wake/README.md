@@ -12,7 +12,7 @@ pi install --local npm:@norepfy/pi-wake
 
 Omit `--local` to install for the current user. To uninstall, run `pi remove --local npm:@norepfy/pi-wake` with the same scope.
 
-For local development, install a trusted checkout instead: `pi install --local /absolute/path/to/pi-kit/packages/pi-wake`. Keep the checkout available. Do not also load the same extension from the pi-kit Git package.
+For local development, install a trusted checkout instead: `pi install --local /absolute/path/to/pi-kit/packages/pi-wake`. Keep the checkout available.
 
 ## Use
 

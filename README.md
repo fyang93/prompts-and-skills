@@ -49,4 +49,4 @@ pi install npm:@norepfy/pi-wake
 pi install --local npm:pi-lark-bot
 ```
 
-`pi-wake` includes its skill and CLI and requires Python 3.8+. See [Lark setup](packages/pi-lark-bot/). If you installed this repository via Git, use `pi remove` on the old source in the same scope before switching to avoid duplicate extensions. Run `/reload` after installation.
+`pi-wake` includes its skill and CLI and requires Python 3.8+. See [Lark setup](packages/pi-lark-bot/).

@@ -10,6 +10,6 @@ pi install --local npm:pi-flex-footer
 
 Omit `--local` to install for the current user. To uninstall, run `pi remove --local npm:pi-flex-footer` with the same scope.
 
-For local development, install a trusted checkout instead: `pi install --local /absolute/path/to/pi-kit/packages/pi-flex-footer`. Keep the checkout available. Do not also load the same extension from the pi-kit Git package.
+For local development, install a trusted checkout instead: `pi install --local /absolute/path/to/pi-kit/packages/pi-flex-footer`. Keep the checkout available.
 
 Restart Pi or run `/reload`. The footer activates automatically. Resize the terminal to see the layout change.

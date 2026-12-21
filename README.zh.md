@@ -49,4 +49,4 @@ pi install npm:@norepfy/pi-wake
 pi install --local npm:pi-lark-bot
 ```
 
-`pi-wake` 自带技能和命令行脚本，需要 Python 3.8+。参见 [飞书机器人配置](packages/pi-lark-bot/)。若已通过 Git 安装整个仓库，请先用 `pi remove` 移除同一作用域的旧来源，避免重复加载。安装后执行 `/reload`。
+`pi-wake` 自带技能和命令行脚本，需要 Python 3.8+。参见 [飞书机器人配置](packages/pi-lark-bot/)。

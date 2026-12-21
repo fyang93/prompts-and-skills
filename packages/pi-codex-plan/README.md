@@ -26,8 +26,6 @@ official OpenAI schedule; the actual reset still depends on your own Codex quota
 
 ## Install
 
-If you installed the Git version, find its source with `pi list` and remove it with `pi remove <source>` first to avoid registering `/codex` twice.
-
 ```bash
 pi install npm:pi-codex-plan
 ```
