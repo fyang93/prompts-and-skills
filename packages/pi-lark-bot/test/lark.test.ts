@@ -7,7 +7,7 @@ import { Readable } from "node:stream";
 import * as ActualLark from "@larksuiteoapi/node-sdk";
 import { LarkTransport, type LarkSdk } from "../src/lark.ts";
 import { BotController } from "../src/controller.ts";
-import { readConfigSnapshot, writePrivateJson } from "../src/storage.ts";
+import { readConfigSnapshot, validateConfig, writePrivateJson } from "../src/storage.ts";
 import type { BotConfigV1, BotConfigV2, IncomingMessage } from "../src/types.ts";
 
 const config: BotConfigV1 = { version: 1, brand: "lark", appId: "cli_123", appSecret: "secret" };
@@ -144,8 +144,13 @@ test("real event shape: admin instructions go to storage, only authorized conver
       return { async run(text, _emit, _signal, sender) { inputs.push([key, sender?.userId, text].join("|")); }, async close() {} };
     }, async close() {} },
   });
-  const commands = await readFile(new URL("../skills/lark-bot/references/commands.md", import.meta.url), "utf8");
-  const samples = [...commands.matchAll(/「([^」]+)」/g)].map(m => m[1]!);
+  const skill = await readFile(new URL("../skills/lark-bot/SKILL.md", import.meta.url), "utf8");
+  const example = skill.match(/`(\{"status":.*?\})`/)?.[1];
+  assert(example);
+  const parsed = validateConfig({ ...cfg, commands: JSON.parse(example) });
+  assert(parsed.version === 2);
+  assert.deepEqual(parsed.commands.status.argv, ["git", "status", "--short"]);
+  const samples = [...skill.matchAll(/「([^」]+)」/g)].map(m => m[1]!);
   assert.equal(samples.length, 5);
   const [grant, revoke, personal, push, clear] = samples;
   let seq = 0;

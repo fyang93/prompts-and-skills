@@ -33,7 +33,9 @@ pi install -l /absolute/path/to/pi-kit/packages/pi-lark-bot
 
 本机 `/lark-bot` 查看连接状态，`/lark-bot push` 查看目标。监听会在已经开启的可信项目中自动恢复。用 `/lark-bot off` 停止并取消自动启动；此操作关闭聊天标签页并丢弃未执行的队列，保留历史。不要在不同机器或项目同时监听同一应用。凭据和聊天记录以明文保存在项目的 `.pi/lark-bot/`，不要分享或提交。
 
-[初始化与排查](skills/lark-bot/references/setup.md) · [授权、推送与自定义命令](skills/lark-bot/references/commands.md)
+[授权示例、自定义命令与排查](skills/lark-bot/SKILL.md)。自定义命令不能使用内置命令名（不区分大小写），已有重名配置请先改名。`/new` 仅在单独发送时重置历史，不接受参数、引用或附件。
+
+主动推送每次最多 64,000 个 UTF-8 字节。机器人按大小和 Markdown 表格数量拆分，单次最多发四张卡片，超出会提示截断。
 
 ## 开发
 

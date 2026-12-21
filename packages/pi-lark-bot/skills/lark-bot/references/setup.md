@@ -1,1 +1,0 @@
-在目标项目的 herdr 交互式 Pi 中输入「配置 Lark Bot」或 `/lark-bot link`，用管理员账号扫码。未识别扫码者就重新扫码，不能在聊天中绑定。依提示确认应用权限后执行 `/lark-bot on`；`/lark-bot` 查看状态。群聊需邀请机器人并 @它。收不到消息时检查应用发布范围、长连接事件 im.message.receive_v1；模型按钮需要 card.action.trigger。
