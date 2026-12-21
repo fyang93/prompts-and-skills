@@ -343,9 +343,11 @@ export function createBrowser(api) {
             const [f,live] = await Promise.all([frame(id),api.tabs.get(id).catch(()=>null)]);
             // Routing already removed h, so disconnect cannot invalidate it again.
             if (epoch === connectionEpoch && f?.documentId === documentId && live?.url === f.url && !live.pendingUrl &&
-                f.url !== url && new URL(f.url).origin === new URL(url).origin)
+                f.url !== url && new URL(f.url).origin === new URL(url).origin) {
+              if (result.text.includes("\nSTOP:")) return result.text;
               return "Route changed. Click dispatched; outcome unknown. Do not repeat. Verify with see tab=" +
                 bind(session,id,f);
+            }
           }
           throw new Error(stale);
         }

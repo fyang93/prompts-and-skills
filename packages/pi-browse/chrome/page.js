@@ -632,7 +632,8 @@ export async function page(cmd) {
       try { el.click(); } finally { el.removeEventListener("click", capture, true); }
       const { event } = captureResult;
       if (!event) return { error: "Click not observed; check with see before retrying." };
-      await sleep(0);
+      // Let queued microtasks update verification UI without waiting through navigation.
+      await Promise.resolve();
       return afterInput(`Click dispatched${event.defaultPrevented ? " (default prevented)" : ""}; verify with see.`);
     }
 
@@ -653,7 +654,7 @@ export async function page(cmd) {
       const accepted = key("keydown");
       if (!current() || rootOf(el).activeElement !== el) return { error: "Target changed after keydown; verify with see." };
       key("keyup");
-      await sleep(0);
+      await Promise.resolve();
       return afterInput(`Synthetic key events dispatched${accepted ? "" : " (keydown canceled)"}; no native typing/submit. Verify with see.`);
     }
 

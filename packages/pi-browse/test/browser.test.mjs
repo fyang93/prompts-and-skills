@@ -84,7 +84,7 @@ test("discard missing, mismatched, late and invalidated execution results; never
 });
 
 test("a click with same-document route change can only hand off to a fresh read", async () => {
-  for (const fault of ["ok","pending","replaced","lost","error","disconnect","routeThenDisconnect","disconnectDuringCheck"]) {
+  for (const fault of ["ok","restricted","pending","replaced","lost","error","disconnect","routeThenDisconnect","disconnectDuringCheck"]) {
     const {api,key,call,frame,events,run}=fixture();
     const tab=await key();
     await call("see",tab);
@@ -104,9 +104,12 @@ test("a click with same-document route change can only hand off to a fresh read"
       if (fault==="pending") live.pendingUrl="https://example.org/wait";
       if (fault==="replaced") frame.documentId="other";
       if (fault==="lost") return [];
+      if (fault==="restricted") return [{documentId:"doc1",result:{text:"Click dispatched.\nSTOP: verification"}}];
       return [{documentId:"doc1",result:fault==="error"?{error:"lost"}:{text:"Click dispatched; verify with see."}}];
     };
-    if (fault==="ok") {
+    if (fault==="restricted") {
+      assert.match(await call("click",tab), /\nSTOP: verification/);
+    } else if (fault==="ok") {
       const reply=await call("click",tab);
       const next=await key();
       assert.ok(reply.includes(next));

@@ -469,6 +469,18 @@ inPage("wait follows delayed visible enabled controls, not private drafts or hid
   check(document.querySelector("p") && message.text === "Text found.");
 });
 
+inPage("click and key dispatch preserve their receipt before the next timer task", async () => {
+  for (const op of ["click","press"]) {
+    document.body.innerHTML = '<input aria-label="Query">';
+    const ref = refOf(await see(),"Query");
+    let advanced = false;
+    document.querySelector("input").addEventListener(op==="click" ? "click" : "keydown",
+      () => setTimeout(()=>{ advanced = true; },0));
+    const result = await run(op,{ref,value:"Enter"});
+    check(result.text?.includes("dispatched") && !advanced, op);
+  }
+});
+
 inPage("fill, press and click report STOP on the triggering step", async () => {
   const missed = [];
   for (const [op,event] of [["fill","input"],["press","keydown"],["click","click"]]) {
