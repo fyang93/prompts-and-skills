@@ -1,18 +1,7 @@
 {
   "packages": [
     "../packages/pi-flex-footer",
-    "../packages/pi-wake",
-    {
-      "source": "git:github.com/norepfy/pi-flex-footer",
-      "autoload": false,
-      "extensions": ["!extensions/**"]
-    },
-    {
-      "source": "git:github.com/norepfy/pi-wake",
-      "autoload": false,
-      "extensions": ["!extensions/**"],
-      "skills": ["!skills/**"]
-    }
+    "../packages/pi-wake"
   ],
   "skills": ["../skills"],
   "prompts": ["../prompts"]
