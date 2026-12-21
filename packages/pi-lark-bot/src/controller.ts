@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { runCommand } from "./command-runner.ts";
 import { watch, type FSWatcher } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -6,7 +6,7 @@ import { CardUpdateRateLimit } from "./types.ts";
 import { isMissing, readConfigSnapshot, readPrivateJson, updateConfig, writePrivateJson } from "./storage.ts";
 import { parseBuiltin, matchConfiguredCommand, hasContext, type BotCommand, type ConfiguredCommandMatch } from "./commands.ts";
 import { parseManagement, type ManagementIntent } from "./management.ts";
-import { MAX_PROMPT_BYTES, conversationKey, type BotCommandConfig, type BotConfigV2, type BotTransport, type IncomingMessage, type ModelSpec, type PushTarget, type ConversationWorker, type WorkerFactory, type WorkerEvent, type WorkerRequest, type WorkerResponse } from "./types.ts";
+import { MAX_PROMPT_BYTES, conversationKey, type BotConfigV2, type BotTransport, type IncomingMessage, type ModelSpec, type PushTarget, type ConversationWorker, type WorkerFactory, type WorkerEvent, type WorkerRequest, type WorkerResponse } from "./types.ts";
 import { modelPickerCard, modelSelectedCard, parseModelCardAction } from "./model-card.ts";
 
 /** Where a full part may end: after a blank line, else a line break, else a sentence end, if that is in its second half. */
@@ -214,9 +214,6 @@ function unsupportedNote(message: IncomingMessage): string {
   return `暂时只能处理文字消息，这条是 ${message.text} 类型。请改用文字重新发送。`;
 }
 
-type UserCommandFailure = "invalid" | "spawn" | "timeout" | "limit" | "exit" | "aborted";
-type UserCommandResult = { ok: true; output: string } | { ok: false; failure: UserCommandFailure };
-
 export class BotController {
   private active = false;
   // Only the latest picker per chat is live. A reset or selection retires it.
@@ -237,7 +234,7 @@ export class BotController {
   }
   private pushBudget: Array<{ at: number; pending: boolean }> = [];
   private readonly onError: (error: unknown) => void;
-  private readonly commandKills = new Set<() => void>();
+  private readonly commandStop = new AbortController();
   private configWatcher?: FSWatcher;
   private configFingerprint?: string;
   private configReloadTimer?: NodeJS.Timeout;
@@ -656,29 +653,6 @@ export class BotController {
     return { ok: true, text: `已推送到${target.chatType === "group" ? "群聊" : "私聊"} ${target.chatId}。${notice}` };
   }
 
-  private redactOutput(text: string): string {
-    let output = text;
-    const secrets = new Set<string>();
-    const appSecret = this.options.config.appSecret;
-    if (appSecret) secrets.add(appSecret);
-    for (const [key, value] of Object.entries(process.env)) {
-      if (value && value.length >= 4 && /(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|CREDENTIAL)/i.test(key)) secrets.add(value);
-    }
-    for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
-      if (secret.length >= 1) output = output.split(secret).join("[REDACTED]");
-    }
-    output = output
-      .replace(/\bBearer\s+[^\s"'`;,<>]+/gi, "Bearer [REDACTED]")
-      .replace(/\bBasic\s+([A-Za-z0-9+/=]+)/g, (match, token: string) => {
-        let decoded = "";
-        try { decoded = Buffer.from(token, "base64").toString("utf8"); } catch { /* ignore */ }
-        return token.length >= 8 && /^[^:\s]+:[^\s]+$/.test(decoded) ? "Basic [REDACTED]" : match;
-      })
-      .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[REDACTED]")
-      .replace(/(["']?(?:[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|apikey|authorization|bearer|cookie|credential|private[_-]?key|session)[A-Za-z0-9_-]*)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,"'&;]+)/gi, "$1[REDACTED]");
-    return output;
-  }
-
   private async executeConfiguredCommand(message: IncomingMessage, match: ConfiguredCommandMatch): Promise<void> {
     const label = `/${match.name}`;
     if (hasContext(message)) {
@@ -689,7 +663,13 @@ export class BotController {
       await this.options.transport.send(message.chatId, `用法：${label}（该命令为固定配置，不接受额外参数、引用或附件。）`, message.id);
       return;
     }
-    const result = await this.runUserCommand(match.def);
+    const result = await runCommand(match.def, {
+      cwd: this.options.projectDir ?? dirname(dirname(this.options.stateDir)),
+      timeoutMs: this.options.commandTimeoutMs,
+      maxBytes: this.options.commandMaxOutputBytes,
+      appSecret: () => this.options.config.appSecret,
+      signal: this.commandStop.signal,
+    });
     if (!this.active) return;
     let reply: string;
     if (result.ok) {
@@ -697,7 +677,6 @@ export class BotController {
       reply = body || `命令 ${label} 已执行（无输出）。`;
     } else {
       const failure = ({
-        invalid: "命令配置无效。",
         spawn: "命令启动失败，请检查配置或程序是否可用。",
         timeout: "命令执行超时，已终止。",
         limit: "命令输出超过上限，已终止。",
@@ -714,64 +693,6 @@ export class BotController {
         await this.options.transport.send(message.chatId, part);
       }
     } catch (error) { this.onError(error); }
-  }
-
-  private runUserCommand(definition: BotCommandConfig): Promise<UserCommandResult> {
-    const argv = definition.argv;
-    if (!Array.isArray(argv) || argv.length === 0 || argv.some((arg) => typeof arg !== "string" || !arg)) {
-      return Promise.resolve({ ok: false, failure: "invalid" });
-    }
-    const cwd = this.options.projectDir ?? dirname(dirname(this.options.stateDir));
-    const timeoutMs = this.options.commandTimeoutMs ?? 15_000;
-    const maxBytes = this.options.commandMaxOutputBytes ?? 64 * 1024;
-    return new Promise((resolve) => {
-      let child: ChildProcess;
-      try {
-        child = spawn(argv[0]!, argv.slice(1), {
-          cwd, shell: false, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], env: process.env,
-        });
-      } catch {
-        resolve({ ok: false, failure: "spawn" });
-        return;
-      }
-      let stdout = Buffer.alloc(0), stderr = Buffer.alloc(0);
-      let settled = false, truncated = false, timedOut = false, aborted = false;
-      let timer: NodeJS.Timeout | undefined;
-      const kill = () => {
-        try { if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL"); else child.kill("SIGKILL"); }
-        catch { try { child.kill("SIGKILL"); } catch { /* already gone */ } }
-      };
-      const abort = () => { aborted = true; kill(); };
-      this.commandKills.add(abort);
-      const finish = (result: UserCommandResult) => {
-        if (settled) return;
-        settled = true;
-        if (timer) clearTimeout(timer);
-        this.commandKills.delete(abort);
-        resolve(result);
-      };
-      const append = (which: "out" | "err", chunk: Buffer) => {
-        if (truncated) return;
-        const current = which === "out" ? stdout : stderr;
-        const remaining = maxBytes - stdout.length - stderr.length;
-        const accepted = chunk.length > remaining ? chunk.subarray(0, Math.max(0, remaining)) : chunk;
-        const next = accepted.length ? Buffer.concat([current, accepted]) : current;
-        if (which === "out") stdout = next; else stderr = next;
-        if (chunk.length > remaining) { truncated = true; kill(); }
-      };
-      child.stdout?.on("data", (chunk: Buffer) => append("out", chunk));
-      child.stderr?.on("data", (chunk: Buffer) => append("err", chunk));
-      child.on("error", () => { finish({ ok: false, failure: "spawn" }); });
-      child.on("close", (code) => {
-        if (aborted) { finish({ ok: false, failure: "aborted" }); return; }
-        if (timedOut) { finish({ ok: false, failure: "timeout" }); return; }
-        if (truncated) { finish({ ok: false, failure: "limit" }); return; }
-        if (code !== 0) { finish({ ok: false, failure: "exit" }); return; }
-        finish({ ok: true, output: this.redactOutput(stdout.toString("utf8")) });
-      });
-      timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
-      timer.unref?.();
-    });
   }
 
   private async execute(message: IncomingMessage): Promise<void> {
@@ -845,7 +766,7 @@ export class BotController {
     if (this.configReloadTimer) { clearTimeout(this.configReloadTimer); this.configReloadTimer = undefined; }
     this.configWatcher?.close();
     this.configWatcher = undefined;
-    for (const abort of [...this.commandKills]) abort();
+    this.commandStop.abort();
     for (const abort of this.running.values()) abort.abort();
     for (const { output } of this.channels.values()) output.close();
     this.stopping = (async () => {
