@@ -1,6 +1,6 @@
 {
   "name": "@norepfy/pi-wake",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Deliver timers and background events to the originating Pi session.",
   "repository": {
     "type": "git",
