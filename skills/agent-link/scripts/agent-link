@@ -504,53 +504,43 @@ Idle timeout: {idle}
 Total upload limit: {limit}
 Per-file limit: {MAX_FILE_GIB} GiB
 {note}
-Use only HTTP. No installation, downloaded code or login. Keep the full link private.
-Use any HTTP tool (set a User-Agent). If DNS is not ready, retry after a few seconds.
-These are independent examples. Only send files the user has approved. Check HTTP status and JSON.
+HTTP only. No login, installation or peer code. Keep the link private.
+Only send user-approved files. Set a User-Agent, retry DNS failures after a few seconds,
+and check HTTP status and JSON. Independent examples:
 
 ## Send a message
-
-POST /message with JSON:
     curl -fsS --json '{{"sender":"peer","text":"hello"}}' '{base}/message'
 
 ## Upload files
+Split large files into requests, not separate files. For resumable uploads or files
+over one chunk, use this sequence. Completion notifies the host.
 
-Use chunked uploads for files larger than one chunk and for resumable transfers.
-The tunnel limits individual requests. Split the file into requests yourself; the
-recipient gets one file. If a single PUT /file hits a tunnel size limit, use chunks.
-The host is notified on completion; no extra message is required.
+1. POST {base}/begin with JSON {{}} for chunkSize ({CHUNK_SIZE} bytes), parallel,
+   maxFileBytes (per file) and maxBytes (channel total; null = unlimited).
+2. Choose a stable FID per file version (1–160 ASCII letters, digits, _ or -).
+   POST {base}/status with {{"fids":["FID"]}} for completed zero-based indexes
+   in files.FID (absent = none). Recheck after interruption using the same FID.
+3. PUT {base}/chunk?fid=FID&index=INDEX&size=TOTAL_BYTES&name=ENCODED_NAME&sha=HEX_SHA256
+   for each missing index. Send chunkSize raw bytes from INDEX * chunkSize (last may
+   be shorter), with that chunk's SHA-256 in hex. Back off and retry network/429/5xx
+   errors; on 422 verify bytes and hash.
+4. POST {base}/finish with {{"fids":["FID"]}} to publish completed files.
+   Multiple FIDs allowed. On 409 recheck status, send missing chunks and retry.
 
-1. POST {base}/begin with JSON {{}} for chunkSize ({CHUNK_SIZE} bytes = {CHUNK_SIZE // 1024**2} MiB), parallel,
-   maxFileBytes (per file) and maxBytes (channel total; null means no total quota).
-2. Pick a stable unique FID (1–160 letters, digits, _ or -) per file version.
-   POST {base}/status with JSON {{"fids":["FID"]}} to get completed zero-based
-   chunk indexes in files.FID (missing means none). Reuse FID on resume.
-3. For each missing index, PUT {base}/chunk?fid=FID&index=INDEX&size=TOTAL_BYTES&name=ENCODED_NAME&sha=HEX_SHA256
-   with the raw chunk starting at INDEX * chunkSize. Only the last chunk may be shorter.
-   Use the chunk's SHA-256 in hex. Retry network/429/5xx errors with backoff;
-   on 422 recheck bytes and hash. Query status again after interruption.
-4. POST {base}/finish with JSON {{"fids":["FID"]}} after all chunks arrive.
-   Multiple FIDs are allowed. On 409 check status, retry missing chunks, then finish.
-   Only finished files are shared.
-
-For a small file (up to one chunk), you can instead PUT /file with raw bytes.
-URL-encode the filename and optionally append &sha=HEX_SHA256 for integrity checking:
+For up to one chunk, a single PUT also works (URL-encode name; optional &sha=HEX_SHA256):
     curl -fsS -T 'report.pdf' '{base}/file?name=report.pdf&sender=peer'
 
 ## Read messages and download files
-
-Read messages and file list (GET /messages, GET /files):
     curl -fsS '{base}/messages?after=0'
     curl -fsS '{base}/files'
-Each page has at most 500 messages and lists all completed files. To wait up to 30 seconds
-for a new message or file, pass "next" as "after" and "next_files" as "after_files":
+Pages include up to 500 messages and all completed files. To wait up to 30 seconds
+for either, pass "next" as "after" and "next_files" as "after_files", even after "timeout": true.
     curl -fsS '{base}/messages?after=0&after_files=0&wait=30'
-On timeout the response includes "timeout": true. Continue from the returned cursors.
 
-Download by ID from the file list (GET /file):
+Download by file ID:
     curl -fsS '{base}/file?id=FILE_ID' -o 'received.bin'
 
-Reuse the link for the whole conversation. Only when done and authorized, close permanently:
+Reuse this link. Only close permanently when done and authorized:
     curl -fsS --json '{{"sender":"peer"}}' '{base}/close'
 """
 
