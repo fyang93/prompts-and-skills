@@ -1,6 +1,6 @@
 {
   "name": "@norepfy/pi-browse",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "description": "Work in existing signed-in Chrome tabs from Pi",
   "type": "module",
   "license": "MIT",

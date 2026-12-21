@@ -1,15 +1,18 @@
 const host = "dev.pi_browse";
 const alarm = "pi-browse-reconnect";
 
-/** @param {(cmd: import("./protocol.js").Command) => Promise<string>} handle */
+/** @param {((cmd: import("./protocol.js").Command) => Promise<string>) & {disconnect?:()=>void, assertReloadable?:()=>void}} handle */
 export function connect(handle) {
   /** @type {chrome.runtime.Port | undefined} */
   let current;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let retry;
   let delay = 250;
+  let active = 0;
+  let reloading = false;
 
   function reconnect() {
+    if (current) handle.disconnect?.();
     current = undefined;
     clearTimeout(retry);
     retry = setTimeout(open, delay);
@@ -39,9 +42,26 @@ export function connect(handle) {
       }
       const { id, deadline, payload } = message;
       if (!Number.isSafeInteger(id) || !(deadline > Date.now())) return;
-      // Never use a replacement port for an old call, even if IDs match.
+      // This maintenance command is local to the private native port. It isn't
+      // a page operation and is never advertised as a Pi tool.
+      active++;
       try {
-        const value = await handle(payload);
+        if (reloading) throw Error("Reload in progress.");
+        if (payload?.op === "reload") {
+          const live = chrome.runtime.getManifest().version_name;
+          if (!live || payload.session !== "installer" || payload.from !== live || !handle.assertReloadable)
+            throw Error("Reload requires the expected managed Pi Browse version.");
+          if (active !== 1) throw Error("Browser busy; reload refused.");
+          handle.assertReloadable();
+          // No await between the idle check and closing admission. Chrome
+          // can destroy this port before the acknowledgement is delivered.
+          reloading = true;
+          try { chrome.runtime.reload(); }
+          catch (error) { reloading = false; throw error; }
+          port.postMessage({ id, value: "Reload requested" });
+          return;
+        }
+        const value = payload?.op === "status" ? (chrome.runtime.getManifest().version_name ?? "unmanaged project copy") : await handle(payload);
         if (port !== current) return;
         if (value === undefined) throw Error("Chrome handler must return a JSON value");
         const reply = { id, value };
@@ -57,6 +77,8 @@ export function connect(handle) {
           port.disconnect();
           reconnect();
         }
+      } finally {
+        active--;
       }
     });
   }

@@ -2,15 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { preProcessFile } from "typescript";
-import register from "../src/index.ts";
+import register, { prose } from "../src/index.ts";
 import { operations, validate } from "../chrome/protocol.js";
 
 test("Pi advertises the worker contract; invalid writes fail before dispatch", () => {
   const tools = [];
   register({ registerTool: tool => tools.push(tool) });
   const schema = tools.find(tool => tool.name === "browse").parameters;
-  assert.deepEqual(schema.properties.op.enum, Object.keys(operations));
-  const valid = { session: "s", tab: "t", ref: "r1", value: "v", match: "m" };
+  assert.deepEqual(schema.properties.op.enum, [...Object.keys(operations), "batch", "read", "progress"]);
+  const valid = { session: "s", tab: "t", ref: "r1", value: "control", match: "m" };
   for (const [op, rule] of Object.entries(operations)) {
     assert.equal(validate({ ...valid, op }), rule.kind);
     for (const name of rule.requires) {
@@ -18,6 +18,8 @@ test("Pi advertises the worker contract; invalid writes fail before dispatch", (
       assert.throws(() => validate({ ...valid, op, [name]: undefined }));
     }
   }
+  assert.equal(validate({ ...valid, op: "wait", value: undefined }), "wait");
+  assert.throws(() => validate({ ...valid, op: "wait", value: "wrong" }), /control/);
   assert.equal(schema.properties.active.type, "boolean");
   assert.equal(validate({ ...valid, op: "open", active: true }), "open");
   assert.throws(() => validate({ ...valid, op: "open", active: "false" }));
@@ -39,4 +41,89 @@ test("Chrome loads browser modules only, native transport stays independent of P
       }
     }
   }
+});
+
+test("batch validates before dispatch, stops at first unknown result and never repeats",async()=>{
+  const {batch} = await import("../src/index.ts");
+  const fill = {op:"fill",tab:"t",session:"s",ref:"r1",value:"one"};
+  const click = {...fill,op:"click"};
+  const sent=[];
+  const send = async cmd => { sent.push(cmd); if(sent.length===2) throw Error("lost"); return "verified"; };
+  await assert.rejects(batch([click,fill],send),/final/);
+  assert.equal(sent.length,0);
+  await assert.rejects(batch([fill,fill,click],send),/1: verified.*2: not confirmed.*1 later/s);
+  assert.deepEqual(sent,[fill,fill]);
+});
+
+test("prose preserves nearby context without publishing refs, form values or unmatched pages", () => {
+  const snapshot = '123-abc\nGuide\n[r8] link Section\n[r10] text notes "draft"\nname\nA rule';
+  assert.equal(prose(snapshot), "Guide\nSection\nname\nA rule");
+  assert.equal(prose(snapshot, "ABSENT"), "(no matching prose)");
+  assert.match(prose(snapshot, "NAME"), /name\nA rule/);
+  assert.doesNotMatch(prose(snapshot + "\n[r12] text private\n… more: see offset=20000"), /private/);
+  assert.match(prose(snapshot, undefined, 3), /^Gui\nPartial/);
+});
+
+test("only explicitly staged single files can be sent to the page",async t=>{
+  const {staged} = await import("../src/index.ts");
+  const {mkdtempSync,symlinkSync,writeFileSync,rmSync}=await import("node:fs");
+  const root=mkdtempSync("/tmp/pi-upload-");
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  writeFileSync(root+"/file","abc");
+  symlinkSync(root+"/file",root+"/link");
+  assert.equal(staged("file",root),"YWJj");
+  for(const name of ["link","../file",root+"/file",".secret"]) assert.throws(()=>staged(name,root));
+});
+
+test("progress retains only outcomes across interruption and stops on restriction", async () => {
+  const {journal} = await import("../src/index.ts");
+  const record = journal();
+  const fill = {op:"fill",session:"a",tab:"t",ref:"r1",value:"private"};
+  const plan = [fill,fill,{...fill,op:"click"}];
+  let n = 0;
+  await assert.rejects(record.run("a",plan,async () => {
+    if (++n === 2) throw Error("lost private");
+    return "ok";
+  }));
+  assert.match(record.get("a"),/1: fill verified.*2: fill unconfirmed.*3: click not sent/s);
+  assert.doesNotMatch(record.get("a"),/private/);
+  assert.throws(()=>record.get("b"));
+  record.inspect("a","partial\n… more: see offset=200");
+  await assert.rejects(record.run("changed-handle",plan,async()=>{n++;return "ok";},"a"),/uncertain/);
+  assert.equal(n,2);
+  record.inspect("a","STOP: restriction");
+  assert.throws(()=>record.check("a"));
+  record.inspect("a","receipt visible");
+  record.check("a");
+  const report = await record.run("b",plan,async () => "verified\nSTOP: HTTP 429");
+  assert.match(report,/2 later steps not sent/);
+  assert.match(record.get("b"),/2: fill not sent/);
+});
+
+test("preview follows only acknowledged clicks or same-origin opens; read failure never replays",async()=>{
+  const {observe}=await import("../src/index.ts");
+  const click={op:"click",session:"s",tab:"34-aa",ref:"r3"};
+  const open={op:"open",session:"s",value:"https://origin.test/path"};
+  const run=async (cmd,first,second,expected)=>{
+    const calls=[];
+    const result=await observe(cmd,async next=>{
+      calls.push(next);
+      if(calls.length===1)return first;
+      assert.equal(next.session,"s");
+      if(second instanceof Error)throw second;
+      return second;
+    });
+    assert.deepEqual(calls.map(c=>c.op),expected);
+    return result;
+  };
+  assert.equal(await run(click,"Sent\nSTOP: 429","bad",["click"]),"Sent\nSTOP: 429");
+  assert.match(await run(click,"Sent",Error("stale"),["click","near"]),/Sent.*do not repeat/s);
+  assert.match(await run(click,"Sent","STOP: human",["click","near"]),/STOP:/);
+  const readback=await run(click,"Trusted click observed; effect unknown. Verify with see.","Invoice pending",["click","near"]);
+  assert.equal(readback,"Trusted click observed; effect unknown.\nInvoice pending");
+  await run(open,"3-b https://login.test/","bad",["open"]);
+  assert.match(await run(open,"3-b https://origin.test/path","Title",["open","see"]),/Title/);
+  let count=0;
+  await assert.rejects(observe(click,async()=>{count++;throw Error("lost");}),/lost/);
+  assert.equal(count,1);
 });

@@ -7,7 +7,7 @@ import { writeFileSync } from "node:fs";
 // CLI, codemode, extension, bridge and browser must open a new desk page.
 export async function stub(home, arm, url) {
   let n = 0;
-  const script = arm === "lite" ?
+  const script = arm === "lite" || arm === "chrome" ?
     `return await tools.chrome_tab({action:"new",url:"${url}/desk"})` :
     `return await tools.browse({op:"open",value:"${url}/desk"})`;
   const server = createServer(async (req, res) => {

@@ -1,12 +1,13 @@
 import { validate } from "./protocol.js";
+import { debugging } from "./debug.js";
 import { page } from "./page.js";
 
 const stale = "Tab/document changed or unavailable. Run tabs, then see. Verify state before retrying.";
 /** @typedef {import("./protocol.js").Command} Command
  * @typedef {{id:number, session:string, url:string, documentId:string, revision:number,
- *   inspecting:number, since?:number, action?:number}} Handle
- * @typedef {{documentId:string, pending:Map<string, number>, droppedThrough:number,
- *   log:Map<string, {seq:number, text:string}>}} Watch
+ *   needsCheck?:string, snapshot?:{query:string,text:string,rows:boolean}, inspecting:number, since?:number, action?:number}} Handle
+ * @typedef {{documentId:string, origin:string, pending:Map<string, number>, droppedThrough:number,
+ *   log:Map<string, {seq:number, text:string, failure?:number}>}} Watch
  */
 
 /** @param {string | undefined} url */
@@ -16,6 +17,14 @@ const short = (s, n) => s.length > n ? s.slice(0, n) + "…" : s;
 /** @param {string} s @param {string} [filter] */
 const matches = (s, filter) => !filter || s.toLowerCase().includes(filter.toLowerCase());
 
+// Match internally on the original URL but never include URL credentials,
+// query parameters or fragments in tab listings, open results or traffic.
+/** @param {string} value */
+function publicUrl(value) {
+  const u = new URL(value);
+  return u.origin + u.pathname;
+}
+
 /** @template K, V @param {Map<K,V>} map @param {number} max */
 function trim(map, max) {
   if (map.size > max) {
@@ -23,7 +32,46 @@ function trim(map, max) {
   }
 }
 
-/** @param {typeof chrome} api @returns {(cmd: Command) => Promise<string>} */
+// Refuse even prefilled fields when draft status is unclear.
+function safeToClose() {
+  /** @param {Document | ShadowRoot} root @returns {boolean} */
+  function empty(root) {
+    for (const el of root.querySelectorAll("*")) {
+      if (el.shadowRoot && !empty(el.shadowRoot)) return false;
+      if (el.matches("iframe,frame")) return false;
+      if (el instanceof HTMLTextAreaElement && el.value) return false;
+      if (el instanceof HTMLInputElement && !["button","hidden","reset","submit","image"].includes(el.type) &&
+          (["checkbox","radio"].includes(el.type) ? el.checked !== el.defaultChecked : el.value)) return false;
+      if (el instanceof HTMLSelectElement && Array.from(el.options).some(o => o.selected !== o.defaultSelected)) return false;
+      if (el instanceof HTMLElement && el.isContentEditable && el.innerHTML) return false;
+    }
+    return true;
+  }
+  return empty(document);
+}
+
+/** @param {string} before @param {string} after */
+function changes(before, after) {
+  const a = before.split("\n"), b = after.split("\n");
+  let start = 0, end = 0;
+  const common = Math.min(a.length, b.length);
+  while (start < common && a[start] === b[start]) start++;
+  while (end < common-start && a.at(-1-end) === b.at(-1-end)) end++;
+  if (start === a.length && start === b.length) return "No change in this slice.";
+  if (a.length === b.length) {
+    const out = [];
+    for (let i=start; i<a.length-end; i++) {
+      if (a[i] === b[i]) continue;
+      out.push("Line " + (i+1) + ":", "- "+a[i], "+ "+b[i]);
+    }
+    return out.join("\n");
+  }
+  return "Changed from line " + (start+1) + ":\n" + [
+    ...a.slice(start,a.length-end).map(s=>"- "+s), ...b.slice(start,b.length-end).map(s=>"+ "+s)
+  ].join("\n");
+}
+
+/** @param {typeof chrome} api @returns {((cmd: Command) => Promise<string>) & {disconnect:()=>void, assertReloadable:()=>void}} */
 export function createBrowser(api) {
   // No active/current tab and no persistent target IDs across worker restarts.
   /** @type {Map<string, Handle>} */
@@ -32,26 +80,40 @@ export function createBrowser(api) {
   const busy = new Set();
   /** @type {Map<number, Watch>} */
   const watches = new Map();
+  // Separate from the rotating traffic window. Keep a stop across SPA URL
+  // changes and new sessions; only replacement of the document clears it.
+  /** @type {Map<number,{documentId:string,status:number}>} */
+  const restrictions = new Map();
   let sequence = 0;
+  const debug = api.debugger && debugging(api.debugger);
+  /** @type {Map<number,string>} */
+  const opened = new Map();
 
   /** @param {number} id */
   function invalidate(id) {
     for (const [key, h] of handles) if (h.id === id) handles.delete(key);
     watches.delete(id);
+    opened.delete(id);
+    void debug?.release(id);
   }
-  api.tabs.onRemoved.addListener(invalidate);
-  api.tabs.onReplaced.addListener((_, old) => invalidate(old));
+  /** @param {number} id */
+  function removed(id) { invalidate(id); restrictions.delete(id); }
+  api.tabs.onRemoved.addListener(removed);
+  api.tabs.onReplaced.addListener((_, old) => removed(old));
   const nav = api.webNavigation;
   /** @param {{frameId:number, tabId:number}} e */
   const onNavigation = e => { if (e.frameId === 0) invalidate(e.tabId); };
-  nav.onCommitted.addListener(onNavigation);
+  nav.onCommitted.addListener(e => {
+    if (e.frameId === 0 && restrictions.get(e.tabId)?.documentId !== e.documentId) restrictions.delete(e.tabId);
+    onNavigation(e);
+  });
   nav.onHistoryStateUpdated.addListener(onNavigation);
   nav.onReferenceFragmentUpdated.addListener(onNavigation);
 
   // Collect only fetch/XHR metadata for inspected main documents. Never headers,
   // bodies, URL credentials, query strings or requests belonging to another page.
   /** @type {chrome.webRequest.RequestFilter} */
-  const filter = { urls: ["http://*/*", "https://*/*"], types: ["xmlhttprequest"] };
+  const filter = { urls: ["http://*/*", "https://*/*"], types: ["xmlhttprequest","ping"] };
   /** @param {chrome.webRequest.OnBeforeRequestDetails | chrome.webRequest.OnCompletedDetails | chrome.webRequest.OnErrorOccurredDetails} e
    * @param {boolean} start */
   function observe(e, start) {
@@ -69,14 +131,24 @@ export function createBrowser(api) {
     }
     const url = new URL(e.url);
     const status = "error" in e ? e.error : "statusCode" in e ? e.statusCode : "pending";
+    // Rate limiting is actionable even on a separate API origin. Foreign
+    // read-only 403s (e.g. metrics) remain visible in net, not a document lock.
+    if (status === 429 || (status === 403 &&
+        (url.origin === watch.origin || !["GET","HEAD","OPTIONS"].includes(e.method))))
+      restrictions.set(e.tabId, {documentId:watch.documentId, status});
     // Show recent updates, but use the original start for session and action boundaries.
     watch.log.delete(requestId);
-    watch.log.set(requestId, { seq, text: `#${requestId} ${e.method} ${status} ${short(url.origin + url.pathname, 180)}` });
+    watch.log.set(requestId, { seq, failure:typeof status === "number" && status >= 400 ? status : undefined, text: `#${requestId} ${e.method} ${status} ${short(url.origin + url.pathname, 180)}` });
     const dropped = trim(watch.log, 40);
     if (dropped) watch.droppedThrough = Math.max(watch.droppedThrough, dropped.seq);
   }
   api.webRequest.onBeforeRequest.addListener(e => { observe(e, true); return undefined; }, filter);
-  api.webRequest.onCompleted.addListener(e => observe(e, false), filter);
+  api.webRequest.onCompleted.addListener(e => {
+    if (e.type === "main_frame") {
+      if (e.tabId >= 0 && e.documentId && (e.statusCode === 403 || e.statusCode === 429))
+        restrictions.set(e.tabId,{documentId:e.documentId,status:e.statusCode});
+    } else observe(e, false);
+  }, {...filter, types:["main_frame","xmlhttprequest","ping"]});
   api.webRequest.onErrorOccurred.addListener(e => observe(e, false), filter);
 
   /** @param {number} id */
@@ -103,7 +175,7 @@ export function createBrowser(api) {
     const lines = await Promise.all(items.map(async t => {
       const f = t.id == null ? null : await frame(t.id);
       const key = f && t.id != null && f.url === t.url && !t.pendingUrl ? bind(session, t.id, f) : "(unavailable)";
-      return `${key} w${t.windowId} ${short((t.title ?? "").replace(/\s+/g, " "), 100)} ${short(t.url ?? "", 180)}`;
+      return `${key} w${t.windowId} ${short((t.title ?? "").replace(/\s+/g, " "), 100)} ${short(publicUrl(t.url ?? ""), 180)}`;
     }));
     if (offset + items.length < all.length) lines.push(`More: tabs offset=${offset + items.length}`);
     return lines.join("\n") || "No matching web tabs.";
@@ -112,6 +184,8 @@ export function createBrowser(api) {
   /** @param {Command} cmd */
   async function open({ session, value = "", active = false }) {
     if (!web(value) || !URL.canParse(value)) throw new Error("open needs an http(s) URL in value.");
+    const dest = new URL(value);
+    if (dest.username || dest.password) throw Error("Do not put credentials in URLs.");
     const { id } = await api.tabs.create({ url: value, active });
     if (id == null) throw new Error(stale);
     for (let n = 0; n < 60; n++) {
@@ -119,24 +193,58 @@ export function createBrowser(api) {
       if (!t) throw new Error(stale);
       if (!t.pendingUrl && t.status === "complete") {
         const f = await frame(id);
-        if (f && f.url === t.url) return `${bind(session, id, f)} ${short(f.url, 240)}`;
+        if (f && f.url === t.url) {
+          opened.set(id,session);
+          return `${bind(session, id, f)} ${short(publicUrl(f.url), 240)}`;
+        }
       }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     throw new Error(`Created tab ${id}, page not ready. Check tabs; do not open again.`);
   }
 
-  return async cmd => {
+  /** @param {Command} cmd @returns {Promise<string>} */
+  const run = async cmd => {
     const kind = validate(cmd);
     const { session, tab = "" } = cmd;
     if (kind === "list") return list(cmd);
     if (kind === "open") return open(cmd);
+    // A read may resolve a unique URL in one round. Never resolve an action
+    // this way: the returned document handle is required even for activation.
+    if (cmd.op === "see" && web(tab)) {
+      const wanted = new URL(tab);
+      const candidates = (await api.tabs.query({})).filter(t => {
+        if (!t.url || !web(t.url)) return false;
+        const url = new URL(t.url);
+        if (!wanted.hash) url.hash = "";
+        if (!wanted.search) url.search = "";
+        return url.href === wanted.href;
+      });
+      const [t] = candidates;
+      if (candidates.length !== 1 || t.id === undefined || t.pendingUrl)
+        throw Error("Need exactly one settled tab at this URL. Use tabs.");
+      const f = await frame(t.id);
+      if (!f || f.url !== t.url) throw Error(stale);
+      const key = bind(session,t.id,f);
+      return key + "\n" + await run({...cmd,tab:key});
+    }
     const h = handles.get(tab);
     if (!h || h.session !== session) throw new Error(stale);
     const { id, documentId, url } = h;
-    const [f, live] = await Promise.all([frame(id), api.tabs.get(id).catch(() => null)]);
-    if (!f || f.documentId !== documentId || f.url !== url || h !== handles.get(tab) ||
-        live?.url !== url || live.pendingUrl) throw new Error(stale);
+    const write = kind === "write" || cmd.op === "close";
+    const pause = () => {
+      const block = restrictions.get(id);
+      return block?.documentId === documentId
+        ? "STOP: HTTP " + block.status + " observed; cause unknown. Preserve this page, no retries. Ask the user to check access and prior results."
+        : "";
+    };
+    const verify = async () => {
+      const [f, live] = await Promise.all([frame(id), api.tabs.get(id).catch(() => null)]);
+      if (!f || f.documentId !== documentId || f.url !== url || h !== handles.get(tab) ||
+          live?.url !== url || live.pendingUrl) throw new Error(stale);
+      if (write && pause()) throw Error(pause());
+    };
+    await verify();
 
     if (kind === "log") {
       const watch = watches.get(id);
@@ -154,16 +262,22 @@ export function createBrowser(api) {
       return lines.join("\n");
     }
 
-    const write = kind === "write";
+    if (cmd.op === "close" && opened.get(id) !== session)
+      throw Error("Close only an unchanged document opened by this session.");
+    const exclusive = write || kind === "debug" || kind === "tab";
+    if (write) debug?.assertReady(id);
+    if (write && debug?.owner(id) && debug.owner(id) !== tab) throw Error("Another session is tracing this tab.");
     if (write && h.since === undefined) throw new Error("Use see again before acting (new target or another session acted).");
-    if (busy.has(id) || (write && h.inspecting > 0))
+    if (busy.has(id) || (exclusive && h.inspecting > 0))
       throw new Error("Tab busy. Verify state with see before continuing.");
+    if (write && h.needsCheck) throw Error("Previous action may have taken effect. Inspect the target or a complete unfiltered see before acting; do not repeat a submission.");
+    if (exclusive) busy.add(id);
     if (write) {
-      busy.add(id);
       h.action = sequence;
       for (const other of handles.values()) {
         if (other === h || other.id !== id) continue;
         other.revision++;
+        other.snapshot = undefined;
         other.since = other.action = undefined;
       }
     }
@@ -172,29 +286,100 @@ export function createBrowser(api) {
     const start = sequence;
     if (kind === "inspect") {
       if (watches.get(id)?.documentId !== documentId) {
-        watches.set(id, { documentId, pending: new Map(), droppedThrough: start, log: new Map() });
+        watches.set(id, { documentId, origin:new URL(url).origin, pending: new Map(), droppedThrough: start, log: new Map() });
         trim(watches, 64);
       }
       h.inspecting++;
     }
     try {
-      // Chrome checks documentId on dispatch as well, closing the getFrame/navigation race.
-      const [injection] = await api.scripting.executeScript({
-        target: { tabId: id, documentIds: [documentId] },
-        world: "ISOLATED", func: page, args: [{ ...cmd, session: tab + ":" + revision, expectedUrl: url }],
-      }).catch(() => { throw new Error(stale); });
-      const result = injection?.result;
-      if (injection?.documentId !== documentId || handles.get(tab) !== h || !result) throw new Error(stale);
-      if (result.error) throw new Error(result.error);
-      if (typeof result.text !== "string") throw new Error(stale);
+      if (cmd.op === "activate") {
+        const t = await api.tabs.update(id,{active:true});
+        await verify();
+        if (!t?.active) throw Error("Tab activation not confirmed.");
+        return "Active in its window.";
+      }
+      const target = {tabId:id,documentIds:[documentId]};
+      if (cmd.op === "close") {
+        const [gate] = await api.scripting.executeScript({
+          target, world:"ISOLATED", func:page, args:[{...cmd,expectedUrl:url}],
+        });
+        if (gate?.documentId !== documentId || !gate.result?.text) throw Error(gate?.result?.error || stale);
+        const [guard] = await api.scripting.executeScript({target,func:safeToClose});
+        if (guard?.documentId !== documentId || guard.result !== true)
+          throw Error("Possible draft or embedded page; not closed.");
+        await verify();
+        await api.tabs.remove(id);
+        if (await api.tabs.get(id).catch(()=>null)) throw Error("Close not confirmed; check tabs.");
+        return "Closed.";
+      }
+      const query = JSON.stringify([cmd.match??"",cmd.offset??0,cmd.limit??4000]);
+      const previous = h.snapshot;
+      if (cmd.op === "diff" && previous?.query !== query)
+        throw Error("Use see with the same match, offset and limit first.");
+      const rows = cmd.op === "rows" || (cmd.op === "diff" && !!previous?.rows);
+      let complete = false, stopped = false, checked = false;
+      /** @param {import("./protocol.js").InputPhase} [phase] */
+      const inject = async (phase) => {
+        // Chrome checks documentId on dispatch as well, closing the getFrame/navigation race.
+        const [injection] = await api.scripting.executeScript({
+          target,
+          world: "ISOLATED", func: page, args: [{ ...cmd, checkRef:h.needsCheck, phase, op:rows?"rows":cmd.op==="diff"?"see":cmd.op, session: tab + ":" + revision, expectedUrl: url }],
+        }).catch(() => { throw new Error(stale); });
+        const result = injection?.result;
+        if (injection?.documentId !== documentId || handles.get(tab) !== h || !result) throw new Error(stale);
+        if (result.error) throw new Error(result.error);
+        if (typeof result.text !== "string") throw new Error(stale);
+        if ("checked" in result) {
+          complete = !!result.complete;
+          stopped = !!result.stopped;
+          checked = !!result.checked;
+        }
+        return result.text;
+      };
+      // Keep traffic available after uncertain dispatch. Only a fresh inspection
+      // may re-enable actions; no automatic replay after lost acknowledgements.
+      if (write) h.needsCheck = cmd.ref;
+      const text = kind === "debug" || cmd.trusted || cmd.op === "hover" || cmd.op === "drag"
+        ? await debug.run(id,tab,url,cmd,verify,inject)
+        : await inject();
+      if (write) {
+        if (!["click","press","upload"].includes(cmd.op)) h.needsCheck = undefined;
+        if (pause()) return text + "\n" + pause();
+      }
       if (kind === "inspect") {
         if (revision !== h.revision) throw new Error("Page changed while reading. Use see again.");
         h.since ??= start;
+        // Reconciliation is a read barrier, not proof of business success.
+        if (!stopped && (checked || (complete && !rows && cmd.op !== "near" && !cmd.match))) h.needsCheck = undefined;
+        if (cmd.op !== "near") h.snapshot = {query,text,rows};
+        const view = cmd.op === "diff" && previous ? changes(previous.text,text) : text;
+        if (stopped) return text;
+        if (pause()) return pause() + "\n" + view;
+        if (h.needsCheck) return view + "\nPrevious target not inspected; writes remain paused.";
+        if (cmd.op === "near" && h.action !== undefined) {
+          const since = h.action;
+          const failures = [...(watches.get(id)?.log.values() ?? [])]
+            .filter(r => r.seq > since && r.failure).map(r=>r.failure);
+          if (failures.length) return view + "\nHTTP " + failures.slice(-3).join(", ") +
+            " since action (cause unknown; net for details).";
+        }
+        return view;
       }
-      return result.text;
+      return text;
     } finally {
       if (kind === "inspect") h.inspecting--;
-      if (write) busy.delete(id);
+      if (exclusive) busy.delete(id);
     }
   };
+  function assertReloadable() {
+    if (restrictions.size) throw Error("Access restriction active. Preserve the page; reload refused.");
+    if ([...handles.values()].some(h => h.needsCheck))
+      throw Error("Unverified action. Inspect its outcome before reload; do not replay.");
+    debug?.assertReloadable();
+  }
+  return Object.assign(run, { assertReloadable, disconnect() {
+    for (const id of new Set([...handles.values()].map(h=>h.id))) invalidate(id);
+    opened.clear();
+    watches.clear();
+  }});
 }

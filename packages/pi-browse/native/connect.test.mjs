@@ -61,3 +61,39 @@ test("MV3 reconnects without reusing the old port's responses or actions", async
   chrome.alarms.onAlarm.fire({ name: chrome.alarms.name });
   assert.equal(ports.length, 3);
 });
+
+test("reload is local, conditional, idle-only and rejects new work until replacement", async t => {
+  const old = globalThis.chrome;
+  t.after(() => { globalThis.chrome = old; });
+  const port = {
+    onMessage:event(), onDisconnect:event(), replies:[],
+    postMessage(reply) { this.replies.push(reply); },
+  };
+  let reloads = 0, calls = 0;
+  const wait = Promise.withResolvers();
+  const from = "0.2.1-123456789abc";
+  globalThis.chrome = {
+    runtime: {
+      onStartup:event(), onInstalled:event(), connectNative:()=>port,
+      getManifest:()=>({version_name:from}), reload:()=>reloads++,
+    },
+    alarms:{onAlarm:event(), create(){}},
+  };
+  connect(Object.assign(async () => { calls++; return wait.promise; }, {assertReloadable(){}}));
+  const reload = {op:"reload",session:"installer",from};
+  const send = (id,payload) => port.onMessage.fire({id,payload,deadline:Date.now()+5000});
+  const pending = send(1,{op:"click"});
+  await send(2,reload);
+  assert.match(port.replies.at(-1).error,/busy/);
+  wait.resolve("done");
+  await pending;
+  await send(3,{...reload,from:"older"});
+  await send(4,{...reload,session:"agent"});
+  assert.equal(reloads,0);
+  await send(5,reload);
+  await send(6,reload);
+  await send(7,{op:"click"});
+  assert.equal(reloads,1);
+  assert.equal(calls,1);
+  assert.match(port.replies.at(-1).error,/in progress/);
+});

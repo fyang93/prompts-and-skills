@@ -1,7 +1,9 @@
 import test from "node:test";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { isolated, launch, prepare, until } from "../bench/chrome.mjs";
 import { request } from "../native/client.mjs";
@@ -12,6 +14,10 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   process.env.PI_BROWSE_DIR = env.PI_BROWSE_DIR;
   const posts = [];
   const server = createServer(async (req, res) => {
+    if (req.url === "/slow-down") {
+      res.writeHead(429).end();
+      return;
+    }
     if (req.url.startsWith("/save")) {
       let body = "";
       for await (const chunk of req) body += chunk;
@@ -34,7 +40,21 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   await once(server, "listening");
   const base = "http://127.0.0.1:" + server.address().port;
   const { extension } = await prepare("browse", env);
-  chrome = await launch(env, extension);
+  // Simulate a previously installed worker in this disposable profile.
+  const manifest = extension + "/manifest.json";
+  const previous = JSON.parse(readFileSync(manifest,"utf8"));
+  previous.version_name = "0.2.1-000000000000";
+  writeFileSync(manifest, JSON.stringify(previous));
+  // Only in this fresh test profile: mirror the documented unpacked install.
+  // CDP alone can load it with Developer mode off, but Chrome then disables
+  // the unpacked extension on runtime.reload().
+  chrome = await launch(env);
+  const settings = await chrome.open("chrome://extensions/");
+  const toggle = "document.querySelector('extensions-manager')?.shadowRoot.querySelector('extensions-toolbar')?.shadowRoot.querySelector('#devMode')";
+  await until(() => chrome.evaluate(settings,"!!" + toggle), "Developer mode toggle");
+  await chrome.evaluate(settings,`if (!${toggle}.checked) ${toggle}.click(); true`);
+  await until(() => chrome.evaluate(settings,toggle + ".checked"), "Developer mode");
+  await chrome.call("Extensions.loadUnpacked",{path:extension});
   const first = await chrome.open(base + "/one");
   const second = await chrome.open(base + "/two");
   await chrome.evaluate(first, "notes.value = 'unsaved'");
@@ -42,6 +62,19 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   const call = (op, tab, args, session = "one") => request({ op, tab, session, ...args });
   const list = async (match, session) => (await call("tabs", undefined, { match }, session)).split(" ")[0];
   await until(async () => /^\d+-/.test(await list("/one").catch(() => "")), "native connection");
+  const install = fileURLToPath(new URL("../native/install.mjs",import.meta.url));
+  const update = (...args) => execFileSync(process.execPath,[install,...args],{env,encoding:"utf8",timeout:20000});
+  const oldTab = await list("/one");
+  const original = await chrome.evaluate(first,"performance.timeOrigin");
+  assert.equal(await call("status"), previous.version_name);
+  update();
+  assert.match(update("--reload"),/Connected/);
+  assert.match(update("--status"),/Connected/);
+  await assert.rejects(call("see",oldTab),/changed|unavailable/);
+  assert.equal(await chrome.evaluate(first,"performance.timeOrigin"),original);
+  const afterReload = await list("/one");
+  assert.match(update("--reload"),/Connected/);
+  assert.match(await call("see",afterReload),/unsaved/);
   const tab = await list("/one");
   const other = await list("/two", "two");
   await assert.rejects(call("see", tab, {}, "two"));
@@ -96,7 +129,98 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   await until(async () => !(await chrome.pages()).some(p => p.targetId === second), "closed tab");
   await assert.rejects(call("click", other, { ref: ref(b, "Save") }, "two"));
   const opened = await call("open", undefined, { value: base + "/three" });
-  assert.match(await call("see", opened.split(" ")[0]), /City/);
+  const owned = opened.split(" ")[0];
+  assert.match(await call("see", owned), /City/);
+  await assert.rejects(call("close", other, {}, "two"));
+  assert.match(await call("activate",owned),/Active/);
+  const target = (await chrome.pages()).find(p=>p.url===base+"/three").targetId;
+  await chrome.evaluate(target,`document.body.innerHTML =
+    '<button id="gate">Trusted</button><input id="field"><input type=file id="attachment">'+
+    '<button id="source">Source</button><button id="dest">Dest</button><output id="statusline"></output><div style="height:2000px"></div>';
+    gate.onmouseenter=()=>statusline.textContent="Hovered";
+    gate.onclick=e=>{if(e.isTrusted){statusline.textContent="Clicked";console.error("secret");fetch("/query?quantity=2&password=secret")}};
+    field.oninput=e=>{if(e.isTrusted) statusline.textContent="Typed"};
+    field.onkeydown=e=>{if(e.isTrusted && e.key==="Enter") statusline.textContent="Pressed"};
+    source.onmousedown=()=>window.dragged=true;
+    dest.onmouseup=()=>{if(window.dragged)statusline.textContent="Dropped"}; true`);
+  const view3 = await call("see",owned);
+  const gate = ref(view3,"Trusted");
+  assert.ok((await call("shot", owned)).startsWith("/9j"));
+  await call("trace",owned,{value:"quantity"});
+  await call("hover",owned,{ref:gate});
+  assert.match(await call("diff",owned),/Hovered/);
+  await call("click",owned,{ref:gate,trusted:true});
+  assert.match(await call("diff",owned),/Clicked/);
+  await until(async()=> (await call("logs",owned)).includes("quantity=2"),"trace");
+  const logs = await call("logs",owned);
+  assert.match(logs,/console error/);
+  assert.doesNotMatch(logs,/secret|password/);
+  await call("stop",owned);
+  await assert.rejects(call("logs",owned));
+  await call("fill",owned,{ref:ref(view3,"field"),value:"new",trusted:true});
+  const typed = await call("see",owned);
+  assert.match(typed,/Typed/);
+  assert.match(typed,/field "new"/);
+  await call("press",owned,{ref:ref(typed,"field"),value:"Enter",trusted:true});
+  assert.match(await call("diff",owned),/Pressed/);
+  await call("drag",owned,{ref:ref(typed,"Source"),value:ref(typed,"Dest")});
+  assert.match(await call("diff",owned),/Dropped/);
+  await call("upload",owned,{ref:ref(typed,"attachment"),value:"demo.txt",file:"YWJj"});
+  assert.equal(await chrome.evaluate(target,"attachment.files[0].text()"),"abc");
+  await assert.rejects(call("scroll",owned,{ref:gate,value:"400"}),/Previous action/);
+  assert.match(await call("diff",owned),/selected/);
+  await call("scroll",owned,{ref:gate,value:"400"});
+  assert.equal(await chrome.evaluate(target,"scrollY"),400);
+  await assert.rejects(call("close",owned),/draft/);
+  // Moving a button during hover must not dispatch a trusted click at its old position.
+  await chrome.evaluate(target,`scrollTo(0,0);document.body.innerHTML='<button id="drift">Move me</button>';
+    window.activations=0;drift.onclick=()=>window.activations++;
+    drift.onmouseenter=()=>{drift.style.marginLeft="200px"};true`);
+  const moving = await call("see",owned);
+  await assert.rejects(call("click",owned,{ref:ref(moving,"Move me"),trusted:true}),/moved|changed|failed/i);
+  assert.equal(await chrome.evaluate(target,"window.activations"),0);
+  // A trusted click that disappears in a capturing handler is still
+  // uncertain. Don't claim receipt or replay, even if the page did act.
+  await chrome.evaluate(target,`document.body.innerHTML='<button id="accept">Accept</button>';
+    window.seen=0;document.addEventListener("click",e=>{
+      if(e.isTrusted) window.seen++;
+      e.stopImmediatePropagation();
+    },{once:true,capture:true});true`);
+  const accept={ref:ref(await call("see",owned),"Accept"),trusted:true};
+  await assert.rejects(call("click",owned,accept),/not confirmed/);
+  await assert.rejects(call("click",owned,accept),/Previous action/);
+  assert.equal(await chrome.evaluate(target,"window.seen"),1);
+  await chrome.evaluate(target,'accept.onclick=()=>accept.remove();true');
+  await call("see",owned);
+  assert.match(await call("click",owned,accept),/Trusted click observed/);
+  assert.doesNotMatch(await call("see",owned),/Accept/);
+  // Activate an unrelated cover. Trigger changes *only* on simulated visibility.
+  const cover = await chrome.open("about:blank");
+  await until(()=>chrome.evaluate(target,"document.hidden"),"background tab");
+  for (const [mutation,expected] of [
+    ["gate.replaceWith(gate.cloneNode(true))",/ref|stale/i],
+    ["document.body.insertAdjacentHTML('beforeend','<div style=\"position:fixed;inset:0\"></div>')",/covered/i],
+    ["document.title='Verify you are human'",/STOP:/],
+    ["document.querySelector('input').value='human'",/form changed/i],
+  ]) {
+    await chrome.evaluate(target,`
+      document.title="Draft";
+      document.body.innerHTML='<form><input value="draft"><button type=button id=gate>Confirm</button></form>';
+      window.activations=0;
+      document.onclick=()=>window.activations++;
+      document.addEventListener("visibilitychange",()=>{
+        if (!document.hidden) { ${mutation}; }
+      },{once:true}); true`);
+    const before=await call("see",owned);
+    await assert.rejects(call("click",owned,{ref:ref(before,"Confirm"),trusted:true}),expected);
+    await until(()=>chrome.evaluate(target,"document.hidden"),"focus restored");
+    assert.equal(await chrome.evaluate(target,"window.activations"),0);
+    assert.equal(await chrome.evaluate(cover,"document.hidden"),false);
+  }
+  await chrome.evaluate(target,"document.body.replaceChildren()");
+  await call("see",owned);
+  assert.equal(await call("close",owned),"Closed.");
+  assert.ok(!(await chrome.pages()).some(p=>p.targetId===target));
   assert.equal(posts.length, 1);
   assert.equal((await chrome.pages()).some(p => p.targetId === first), true);
 
@@ -107,5 +231,12 @@ test("real signed-in Chrome: preserve drafts, inspect one failed POST, fail clos
   await until(() => call("tabs", undefined, {}, "fresh").catch(() => false), "restart");
   await assert.rejects(call("see", opened.split(" ")[0]));
   const fresh = await call("open", undefined, { value: base + "/four" }, "fresh");
-  assert.match(await call("see", fresh.split(" ")[0], {}, "fresh"), /City/);
+  const last = fresh.split(" ")[0];
+  assert.match(await call("see", last, {}, "fresh"), /City/);
+  const fourth = (await chrome.pages()).find(p=>p.url===base+"/four").targetId;
+  await chrome.evaluate(fourth,"fetch('/slow-down').then(r=>r.status)");
+  await until(async()=> (await call("net",last,{},"fresh")).includes("429"),"real 429");
+  assert.match(await call("see",last,{},"fresh"),/STOP: HTTP 429/);
+  await assert.rejects(call("close",last,{},"fresh"),/STOP: HTTP 429/);
+  assert.ok((await chrome.pages()).some(p=>p.targetId===fourth));
 });

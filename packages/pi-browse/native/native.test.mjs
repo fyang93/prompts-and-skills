@@ -54,7 +54,7 @@ test("HOME-only installation does not write into an inherited desktop config", t
   const chrome = process.platform === "darwin" ? "Library/Application Support/Google/Chrome" : ".config/google-chrome";
   execFileSync(process.execPath, [install], { env });
   const path = join(env.HOME, chrome, "NativeMessagingHosts/dev.pi_browse.json");
-  assert.equal(JSON.parse(readFileSync(path)).path, join(env.HOME, ".pi-browse/host"));
+  assert.equal(JSON.parse(readFileSync(path)).path, join(env.HOME, ".local/share/pi-browse/host"));
   assert.deepEqual(readdirSync(home), ["home"]);
 });
 
@@ -153,4 +153,57 @@ test("cannot choose between profiles; EOF, crash and replacement never replay", 
   replacement.reply({ id: message.id, value: "ok" });
   assert.equal(await check, "ok");
   assert.equal(sockets().length, 1);
+});
+
+test("automatic setup is isolated, stable, idempotent and removable", async t => {
+  const home = mkdtempSync("/tmp/pi-setup-");
+  t.after(()=>rmSync(home,{force:true,recursive:true}));
+  const opts = {env:{HOME:home},cwd:home,encoding:"utf8"};
+  const probe = `import {request} from "${new URL("./client.mjs",import.meta.url)}";
+    await request({op:"tabs",session:"a"}).catch(e=>console.log(e.message))`;
+  const first = execFileSync(process.execPath,["--input-type=module","-e",probe],opts);
+  const dir = join(home,".local/share/pi-browse");
+  assert.ok(first.includes(join(dir,"chrome")) && first.includes("chrome://extensions"));
+  const launcher = readFileSync(join(dir,"host"),"utf8");
+  assert.ok(launcher.includes(join(dir,"native/host.mjs")));
+  assert.ok(!launcher.includes(import.meta.dirname));
+  const marker = join(dir,"installed.json");
+  const {manifest} = JSON.parse(readFileSync(marker));
+  const inode = lstatSync(marker).ino;
+  execFileSync(process.execPath,[install,"--prepare"],opts);
+  assert.equal(lstatSync(marker).ino,inode);
+  execFileSync(process.execPath,[install,"--uninstall"],opts);
+  for(const f of [marker,manifest,join(dir,"host"),join(dir,"chrome/manifest.json")])
+    assert.equal(lstatSync(f,{throwIfNoEntry:false}),undefined);
+  const unsafe = spawnSync(process.execPath,[install],{...opts,env:{HOME:home,PI_BROWSE_DIR:home+"/other"}});
+  assert.notEqual(unsafe.status,0);
+  assert.equal(lstatSync(manifest,{throwIfNoEntry:false}),undefined);
+});
+
+test("--reload refuses mismatched files and never retries a rejected maintenance request", {timeout:8000}, async t => {
+  const {home,dir,start} = setup(t);
+  const env = { HOME:home, PI_BROWSE_DIR:dir, PI_BROWSE_USER_DATA_DIR:join(home,"profile") };
+  const port = await start();
+  async function attempt(reason, tamper = false) {
+    const child = spawn(process.execPath,[install,"--reload"],{env});
+    const closed = once(child,"close");
+    let errors = "";
+    child.stderr.on("data",chunk=>{errors+=chunk;});
+    const status = await port.next();
+    assert.equal(status.payload.op,"status");
+    const live = "0.2.1-000000000000";
+    port.reply({id:status.id,value:live});
+    if (!tamper) {
+      const cmd = await port.next();
+      assert.deepEqual(cmd.payload,{op:"reload",session:"installer",from:live});
+      port.reply({id:cmd.id,error:reason});
+    }
+    assert.equal((await closed)[0],1);
+    return errors;
+  }
+  assert.match(await attempt("Unknown browse operation."),/reload Pi Browse once/);
+  assert.match(await attempt("Browser busy; reload refused."),/Browser busy/);
+  const {appendFileSync} = await import("node:fs");
+  appendFileSync(join(dir,"chrome","worker.js"),"\n");
+  assert.match(await attempt("",true),/Deployment missing or changed/);
 });

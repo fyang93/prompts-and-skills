@@ -1,11 +1,71 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text, matchesKey } from "@earendil-works/pi-tui";
-import { registerBot } from "./registration.ts";
+import { missingBotPermissions, permissionLauncher, registerBot, type RegisteredBot } from "./registration.ts";
 import type { BotConfig } from "./types.ts";
 import { validateConfig } from "./storage.ts";
 import { renderQrCode } from "./qr.ts";
 
 type ConnectedBot = BotConfig & { adminId?: string };
+
+/** The launcher has no completion callback. Only a fresh tenant scope check proves success. */
+export async function requestBotPermissions(ctx: ExtensionContext, config: RegisteredBot, missing: string[], signal: AbortSignal) {
+  if (signal.aborted) return undefined;
+  return ctx.ui.custom<string[] | undefined>((tui, _theme, _keys, done) => {
+    const controller = new AbortController();
+    let remaining: string[] | undefined = missing;
+    let checking = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const dispose = () => {
+      clearTimeout(timer);
+      clearTimeout(deadline);
+      signal.removeEventListener("abort", finish);
+      controller.abort();
+    };
+    function finish() {
+      if (controller.signal.aborted) return;
+      dispose();
+      done(remaining);
+    }
+    const deadline = setTimeout(finish, 180_000);
+    signal.addEventListener("abort", finish, { once: true });
+    const prompt = (scopes: string[]) => {
+      const url = permissionLauncher(config, scopes);
+      return `请应用管理员扫码确认权限，按需审批或发布：${scopes.join(", ")}\n${renderQrCode(url)}\n二维码显示不全时打开：\n${url}`;
+    };
+    let displayed = missing;
+    let text = prompt(displayed);
+    async function check() {
+      if (checking || controller.signal.aborted) return;
+      clearTimeout(timer);
+      checking = true;
+      const result = await missingBotPermissions(config, controller.signal);
+      if (controller.signal.aborted) return;
+      checking = false;
+      remaining = result;
+      if (result?.length === 0) return finish();
+      if (result && result.join(",") !== displayed.join(",")) {
+        displayed = result;
+        text = prompt(displayed);
+      }
+      timer = setTimeout(check, 5000);
+      tui.requestRender();
+    }
+    timer = setTimeout(check, 5000);
+    if (signal.aborted) queueMicrotask(finish);
+    return {
+      render(width: number) {
+        const status = remaining ? "等待授权生效" : "暂时无法查询权限";
+        return new Text(`${text}\n${status} · 每 5 秒复查，最多 3 分钟 · Enter 立即复查 · Esc 稍后处理`, 0, 0).render(width);
+      },
+      invalidate() {},
+      handleInput(data: string) {
+        if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) finish();
+        else if (matchesKey(data, "enter")) void check();
+      },
+      dispose,
+    };
+  });
+}
 
 export async function connectBot(ctx: ExtensionContext, signal: AbortSignal): Promise<ConnectedBot | undefined> {
   if (signal.aborted) return;

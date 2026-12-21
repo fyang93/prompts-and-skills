@@ -400,6 +400,11 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
   h.ctx.ui.confirm = async (title, body) => { if (!title.startsWith("Reconnect")) dialogs.push(body); return true; };
   h.ctx.ui.custom = (async (factory: any) => new Promise<unknown>((resolve) => {
     const component = factory({ requestRender() {} }, {}, {}, (value: unknown) => { component.dispose(); resolve(value); });
+    const screen = component.render(400).join("\n");
+    if (screen.includes("/page/launcher?")) {
+      dialogs.push(screen);
+      component.handleInput("\x1b");
+    }
   })) as typeof h.ctx.ui.custom;
   let scanner: string | undefined;
   let state = "granted";
@@ -418,8 +423,12 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
       scanner = phase === "unbound" ? undefined : phase === "granted" ? "ou_admin" : "ou_other";
       dialogs.length = 0;
       await h.commands.get("lark-bot").handler("link", h.ctx);
-      assert.equal(dialogs.length, state === "missing" || state === "unknown" ? 1 : 0);
-      if (dialogs.length) assert.match(dialogs[0]!, /https:\/\/open.feishu.cn\/page\/scope-apply\?/);
+      assert.equal(dialogs.length, state === "missing" ? 1 : 0);
+      if (state === "missing") {
+        assert.match(dialogs[0]!, /https:\/\/open.feishu.cn\/page\/launcher\?/);
+        assert.match(h.messages.at(-1)!, /scope-apply/);
+      }
+      if (state === "unknown") assert.match(h.messages.at(-1)!, /无法确认机器人权限/);
       assert(![...h.messages, ...dialogs].join("\n").includes("private-secret"));
       const stored = await readPrivateJson(join(cwd, ".pi/lark-bot/config.json")) as any;
       assert.equal(stored.appId, "cli_test");

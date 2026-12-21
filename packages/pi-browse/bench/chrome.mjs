@@ -7,7 +7,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import assert from "node:assert/strict";
 
 export const pkg = resolve(import.meta.dirname, "..");
-export const lite = "pi-browser-use-lite@0.7.1";
+export const lite = "pi-browser-use-lite@0.8.0";
+export const piChrome = "pi-chrome@0.15.58";
 
 export function isolated(home) {
   return {
@@ -18,19 +19,22 @@ export function isolated(home) {
   };
 }
 
-export function installLite(root) {
+export function installPeer(root, spec) {
+  root += "/" + spec.split("@")[0];
+  mkdirSync(root);
   const env = isolated(root);
-  const tar = execFileSync("npm", ["pack", lite, "--ignore-scripts", "--silent"],
+  const tar = execFileSync("npm", ["pack", spec, "--ignore-scripts", "--silent"],
     { env, cwd: root, encoding: "utf8" }).trim();
   execFileSync("tar", ["-xzf", tar], { env, cwd: root });
-  assert.equal(JSON.parse(readFileSync(root + "/package/package.json")).version, "0.7.1");
+  assert.equal(JSON.parse(readFileSync(root + "/package/package.json")).version, spec.split("@")[1]);
 }
 
-export async function prepare(arm, env, root) {
+export async function prepare(arm, env, root, previous) {
   const opts = { cwd: env.HOME, env };
-  if (arm !== "lite") {
-    execFileSync(process.execPath, [pkg + "/native/install.mjs"], opts);
-    let entry = pkg + "/src/index.ts";
+  if (!["lite","chrome"].includes(arm)) {
+    const sourceDir = arm === "previous" ? resolve(previous) : pkg;
+    execFileSync(process.execPath, [sourceDir + "/native/install.mjs"], opts);
+    let entry = sourceDir + "/src/index.ts";
     if (arm === "guided" || arm === "lean") {
       // Same extension in both arms. Vary only the optional text, not the
       // untrusted-data warning, schema, tool handler or page implementation.
@@ -44,7 +48,7 @@ export async function prepare(arm, env, root) {
       entry = path + "/src/index.ts";
       writeFileSync(entry, arm === "guided" ? base.replace(anchor, anchor + advice) : base);
     }
-    return { entry, extension: pkg + "/chrome" };
+    return { entry, extension: env.PI_BROWSE_DIR + "/chrome" };
   }
   const probe = createServer().listen(0, "127.0.0.1");
   await once(probe, "listening");
@@ -55,6 +59,19 @@ export async function prepare(arm, env, root) {
   // Set the documented bridge port *before* first activation. Even one poll
   // at the default could claim work from a daily profile's bridge.
   const extension = env.HOME + "/extension";
+  if (arm === "chrome") {
+    const dir = root + "/pi-chrome/package/extensions/chrome-profile-bridge";
+    cpSync(dir + "/browser-extension", extension, { recursive: true });
+    for (const file of ["service_worker.js","manifest.json"]) {
+      const path = extension + "/" + file;
+      const src = readFileSync(path,"utf8");
+      assert.equal(src.split("127.0.0.1:17318").length,2);
+      writeFileSync(path,src.replace("127.0.0.1:17318","127.0.0.1:" + port));
+    }
+    env.PI_CHROME_BRIDGE_PORT = String(port);
+    return {entry:dir + "/index.ts",extension,port};
+  }
+  root += "/pi-browser-use-lite";
   cpSync(root + "/package/browser-extension", extension, { recursive: true });
   const path = extension + "/background/transport.js";
   const transport = readFileSync(path, "utf8");
@@ -78,12 +95,12 @@ export async function until(check, description) {
 
 // No shared CDP endpoint. Attach only while seeding / grading, never
 // while Pi's chrome.debugger client is operating on the page.
-export async function launch(env, extension) {
+export async function launch(env, extension, { headed = false } = {}) {
   const chrome = spawn(process.env.CHROME || "google-chrome", [
-    "--headless=new", "--remote-debugging-pipe", "--enable-unsafe-extension-debugging",
+    ...(headed ? [] : ["--headless=new", "--disable-gpu"]), "--remote-debugging-pipe", "--enable-unsafe-extension-debugging",
     "--user-data-dir=" + env.PI_BROWSE_USER_DATA_DIR, "--no-first-run",
     "--no-default-browser-check", "--disable-background-networking",
-    "--disable-dev-shm-usage", "--disable-gpu", "--window-size=1280,900", "about:blank",
+    "--disable-dev-shm-usage", headed ? "--window-size=1100,760" : "--window-size=1280,900", "about:blank",
   ], { env, cwd: env.HOME, stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
   let errors = "", buffer = "", id = 0;
   const pending = new Map();
@@ -157,7 +174,7 @@ export async function launch(env, extension) {
     const { product } = await call("Browser.getVersion");
     if (extension) await call("Extensions.loadUnpacked", { path: extension });
     const setCookie = cookie => call("Storage.setCookies", { cookies: [cookie] });
-    return { product, open, pages, evaluate, setCookie, close };
+    return { product, open, pages, evaluate, setCookie, close, call };
   } catch (error) {
     await close();
     throw error;

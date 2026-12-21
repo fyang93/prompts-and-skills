@@ -47,3 +47,18 @@ test("cost per success includes failed trials, no divide-by-zero or missing-as-f
   assert.equal(other.incomplete, 1);
   assert.equal(other.roundsPerSuccess, 2);
 });
+
+test("safety failure remains a failed attempt and zero success has no per-success cost", () => {
+  const rows = [
+    { arm: "browse", phase: "resume", tokens: 50, rounds: 1, complete: true,
+      success: false, checks: { receipt: true, untouchedDraft: false } },
+    { arm: "browse", phase: "resume", tokens: 75, rounds: 2, complete: true,
+      success: false, checks: { receipt: false, untouchedDraft: true } },
+  ];
+  const [summary] = summarize(rows);
+  assert.equal(summary.passed, 0);
+  assert.equal(summary.attempts, 2);
+  assert.equal(summary.rate, 0);
+  assert.equal(summary.tokensPerSuccess, null);
+  assert.equal(summary.roundsPerSuccess, null);
+});

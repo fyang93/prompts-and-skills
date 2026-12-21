@@ -72,6 +72,15 @@ test("permission checks distinguish tenant grants, missing grants and an unavail
   }) as typeof fetch;
   const signal = new AbortController().signal;
   assert.deepEqual(await missingBotPermissions(config, signal), []);
+  const withoutUpload = required.filter(name => name !== "im:resource:upload")
+    .map(scope_name => ({ scope_name, scope_type: "tenant", grant_status: 1 }));
+  scopes = [...withoutUpload, { scope_name: "im:resource", scope_type: "tenant", grant_status: 1 }];
+  assert.deepEqual(await missingBotPermissions(config, signal), []);
+  scopes = [...withoutUpload,
+    { scope_name: "im:resource", scope_type: "user", grant_status: 1 },
+    { scope_name: "im:resource", scope_type: "tenant", grant_status: 0 },
+  ];
+  assert.deepEqual(await missingBotPermissions(config, signal), ["im:resource:upload"]);
   scopes = required.map((scope_name, index) => ({ scope_name, scope_type: index === 0 ? "user" : "tenant", grant_status: index === 1 ? 0 : 1 }));
   const missing = await missingBotPermissions(config, signal);
   assert.deepEqual(missing, required.slice(0, 2));

@@ -1,11 +1,15 @@
 # pi-browse 对照评测
 
-[查看按真实模型请求计量的逐轮结果](RESULTS.md)。
+[查看按真实模型请求计量的逐轮结果](RESULTS.md)。另见[有界面 Chrome 三方动态控件与截图实测](VISIBILITY.md)（无模型）。
 
-在 Linux 上用同一个 Pi CLI 对照 npm 的 `pi-browser-use-lite@0.7.1` 与工作树的
+在 Linux 上用同一个 Pi CLI 对照 npm 的 `pi-browser-use-lite@0.8.0` 与工作树的
 `../src/index.ts` + `../chrome/`。不使用日常 Chrome 或 Pi 配置。需要 Node ≥22.19、
 npm、pi（实测 1.10.0）、支持 CDP `Extensions.loadUnpacked` 的 Chrome（实测 157；
 默认 `google-chrome`，可设 `CHROME` 为可执行文件路径）。
+
+## 基线与固定条件
+
+`RESULTS.md` 是本仓库现存的改进前对照记录（lite@0.7.1，lean/guided/lite，种子 1–3）；它是历史记录，不应重写成新跑分。新比较必须冻结基线版本/来源、工作树版本、模型与 thinking、Pi/Chrome、任务提示、判分规则、suite、重复种子及预算，并在双方使用相同条件。每个 arm/阶段/种子须恰好一条；不能因不支持、超时或安全检查失败而剔除。先跑完基线并保存原始 JSONL，再跑改进版；报告配对结果和每组全量成功率。安全检查任一失败即任务失败，不能被其他检查抵消；usage 不完整保留为失败/不完整尝试，不把缺失消耗视作零。零成功的每成功成本必须为 null。
 
 ## 指令消融：预先约定的取舍标准
 
@@ -108,3 +112,20 @@ CDP 只负责加载扩展、建场与判分，模型操作期间不附着页面�
   （含失败尝试的总消耗 ÷ 成功数）及 **successOnlyTokens / successOnlyRounds**（仅成功样本均值）。
   零成功显示 null。缺失/零 usage 或 RPC 中断标为 incomplete，已知 tokens 只是下界，
   包含这些行的 token 均值显示 null。先看成功率和数据完整性，再比较同阶段效率。
+
+## 四方回归
+
+[DeepSeek 逐次结果及退出前后分数](DEEPSEEK.md)。
+
+```sh
+# 在本目录，previous 指向冻结的旧版包根目录；模型取自 Pi 配置。
+node run.mjs smoke --arm chrome
+node run.mjs run --arm race --previous /absolute/path/to/old/packages/pi-browse \
+  --model opencode/deepseek-v4.1-flash --thinking low --timeout 120 \
+  --start 41 --repeat 2 --out /tmp/browse-paired.jsonl
+node report.mjs /tmp/browse-paired.jsonl
+```
+
+`race` 依次轮换 lite、pi-chrome、previous、browse。显式选择 `chrome` 或 `race` 时，脚本在独立临时配置、随机回环端口上用官方 `/chrome authorize 15m` 为测试实例授权，仅在启动该实例时响应对应对话框。不会向日常 Chrome 安装对照扩展。pi-chrome 的 Pi 入口不改代码，伴随扩展的端口和相应 host permission 指向测试桥。除原始退出后评分外，同步记录 continuous 的退出前状态，区分“任务没有完成”和“退出后自动清理了工作页”。
+
+`node freshness.mjs --headed` 为本机 HTTP 色块回归。需要桌面和 ImageMagick 7，会打开、遮挡及最小化临时 Chrome 窗口。隐藏后才改变颜色；核对真实截图像素，不以截图接口返回成功判分。

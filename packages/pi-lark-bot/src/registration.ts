@@ -103,6 +103,8 @@ export async function missingBotPermissions(config: RegisteredBot, signal: Abort
       !Number.isInteger(scope.grant_status) || !["tenant", "user"].includes(scope.scope_type))) return undefined;
     const granted = new Set(scopes.filter((scope) => scope.scope_type === "tenant" && scope.grant_status === 1)
       .map((scope) => scope.scope_name));
+    // Feishu accepts either scope for im.images.create and im.files.create.
+    if (granted.has("im:resource")) granted.add("im:resource:upload");
     return addons.scopes.tenant.filter((scope) => !granted.has(scope));
   } catch { return undefined; } // Never expose token responses, credentials or SDK errors.
 }
@@ -121,10 +123,18 @@ function safeError(code: string): Error {
   }
 }
 
-function encodeAddons(): string {
+export function permissionLauncher(config: Pick<RegisteredBot, "brand" | "appId">, missing: string[]): string {
+  const params = new URLSearchParams({
+    clientID: config.appId,
+    addons: encodeAddons({ scopes: { tenant: missing, user: [] } }),
+  });
+  return `https://${OPEN_DOMAINS[config.brand]}/page/launcher?${params}`;
+}
+
+function encodeAddons(manifest: object = addons): string {
   // Node 22 provides CompressionStream, but zlib is synchronous and available
   // in every supported runtime. This is the encoding used by the official SDK.
-  return gzipSync(JSON.stringify(addons)).toString("base64url");
+  return gzipSync(JSON.stringify(manifest)).toString("base64url");
 }
 
 async function request(baseUrl: string, values: Record<string, string>, signal: AbortSignal, deadlineSignal?: AbortSignal): Promise<Record<string, unknown>> {

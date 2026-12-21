@@ -55,7 +55,7 @@ export function startPi(env, entry, options) {
         if (e.type === "extension_error") throw Error(e.error);
         if (e.type === "response" && e.command === type) {
           if (!e.success) throw Error(e.error);
-          if (type !== "prompt") return e.data;
+          if (type !== "prompt" || fields.message === "/chrome authorize 15m") return e.data;
           if (e.data?.disposition === "handled") throw Error("Prompt consumed");
         }
         if (e.type === "agent_settled") {
@@ -71,6 +71,23 @@ export function startPi(env, entry, options) {
 
   async function ready() {
     const state = await rpc("get_state");
+    if (env.PI_CHROME_BRIDGE_PORT) {
+      const commands = await rpc("get_commands");
+      if (!commands.commands.some(c => c.name === "chrome")) throw Error("pi-chrome missing");
+      // Only the explicitly selected benchmark arm, its disposable profile
+      // and random local bridge. Never respond to dialogs during a trial.
+      if (!env.PI_BROWSE_USER_DATA_DIR.startsWith(env.HOME + "/") || env.PI_CHROME_BRIDGE_PORT === "17318")
+        throw Error("Isolated pi-chrome profile required");
+      let granted = false;
+      await rpc("prompt", {message:"/chrome authorize 15m"}, e => {
+        if (!granted && e.type === "extension_ui_request" && e.method === "confirm" &&
+            e.title === "Authorize pi-chrome control?" && e.message.includes("15 minutes")) {
+          granted = true;
+          pi.stdin.write(JSON.stringify({type:"extension_ui_response",id:e.id,confirmed:true})+"\n");
+        }
+      });
+      if (!granted) throw Error("pi-chrome grant not established");
+    }
     const actual = state.model?.provider + "/" + state.model?.id;
     if (model !== actual) throw Error(`Expected ${model}, Pi selected ${actual}`);
     return { model, thinking: state.thinkingLevel, codemode };

@@ -1,29 +1,222 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { operations, type Command } from "../chrome/protocol.js";
+import { constants, existsSync, openSync, closeSync, fstatSync, readSync, lstatSync } from "node:fs";
+import { join, basename } from "node:path";
+import { homedir } from "node:os";
+import { operations, validate, type Command } from "../chrome/protocol.js";
 import { request } from "../native/client.mjs";
 
-const parameters = Type.Object({
-  op: Type.Enum(Object.keys(operations) as Command["op"][], { type: "string" }),
-  tab: Type.Optional(Type.String()),
+const fields = {
   ref: Type.Optional(Type.String()),
   value: Type.Optional(Type.String()),
+  trusted: Type.Optional(Type.Boolean()),
+};
+const parameters = Type.Object({
+  op: Type.Enum([...Object.keys(operations), "batch", "read", "progress"] as (Command["op"] | "batch" | "read" | "progress")[], { type: "string" }),
+  tab: Type.Optional(Type.String()),
+  ...fields,
   active: Type.Optional(Type.Boolean()),
   match: Type.Optional(Type.String()),
   offset: Type.Optional(Type.Integer({ minimum: 0 })),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20000 })),
+  steps: Type.Optional(Type.Array(Type.Object({
+    op: Type.Enum(["fill","click","press"] as const), ...fields,
+  }, { additionalProperties: false }), { minItems: 1, maxItems: 20 })),
 }, { additionalProperties: false });
 
+// Never give a page or the model a filesystem primitive. Users stage individual
+// files here; only the isolated script receives the bytes, never local paths.
+export function staged(name: string, root = join(homedir(), ".local/share/pi-browse/uploads")) {
+  if (!name || basename(name) !== name || name.startsWith(".") || !existsSync(root) || !lstatSync(root).isDirectory())
+    throw Error("Stage a regular file in " + root + " and pass only its filename.");
+  const fd = openSync(join(root, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 700 * 1024 || stat.nlink !== 1) throw Error("Expected a regular file up to 700 KiB.");
+    const data = Buffer.alloc(stat.size);
+    if (readSync(fd, data) !== stat.size) throw Error("Staged file changed.");
+    return data.toString("base64");
+  } finally { closeSync(fd); }
+}
+
+// Only retain positional outcomes, never arguments, form values or Chrome data.
+// The old handle remains usable for progress even when Chrome has disconnected.
+export function journal() {
+  const history = new Map<string, string[]>();
+  const active = new Set<string>();
+  const unresolved = new Set<string>();
+  function check(scope: string) {
+    if (active.has(scope)) throw Error("Batch in progress; use progress.");
+    if (unresolved.has(scope))
+      throw Error("Batch outcome uncertain. Check progress and reconcile with a complete unfiltered see on this tab. Do not replay.");
+  }
+  return {
+    check,
+    inspect(scope: string, snapshot: string) {
+      if (!active.has(scope) && !snapshot.startsWith("STOP:") && !snapshot.includes("… more:") && snapshot.trim())
+        unresolved.delete(scope);
+    },
+    get(key: string) {
+      const entries = history.get(key);
+      if (!entries) throw Error("No retained batch for this session and original handle. Verify the page; do not replay.");
+      return entries.map((step, i) => (i+1) + ": " + step).join("\n");
+    },
+    async run(key: string, commands: Command[], send: (cmd: Command) => Promise<unknown>, scope = key) {
+      check(scope);
+      active.add(scope);
+      let started = false;
+      try {
+        return await batch(commands, send, entries => {
+          started = true;
+          history.delete(key);
+          history.set(key, entries);
+          for (const old of history.keys()) {
+            if (history.size <= 32) break;
+            history.delete(old);
+          }
+        });
+      } catch (error) {
+        if (started) unresolved.add(scope);
+        throw error;
+      } finally { active.delete(scope); }
+    },
+  };
+}
+
+export async function batch(commands: Command[], send: (cmd: Command) => Promise<unknown>,
+                            record?: (entries: string[]) => void) {
+  // Preflight the whole plan. A submit may only be the final operation.
+  for (const [i,cmd] of commands.entries()) {
+    validate(cmd);
+    if (cmd.op !== "fill" && (i !== commands.length-1 || !["press","click"].includes(cmd.op)))
+      throw Error("Batch takes fills and optionally one final click or press.");
+  }
+  const entries = commands.map(cmd => cmd.op + " not sent");
+  record?.(entries);
+  const results: string[] = [];
+  for (const [i,cmd] of commands.entries()) {
+    try {
+      entries[i] = cmd.op + " unconfirmed; verify before retrying";
+      const reply = await send(cmd);
+      if (typeof reply !== "string") throw Error("Invalid Chrome reply.");
+      entries[i] = cmd.op === "fill" ? "fill verified" : cmd.op + " dispatched; business result unknown";
+      results.push(`${i+1}: ${reply}`);
+      if (reply.includes("\nSTOP:")) {
+        results.push(`${commands.length-i-1} later steps not sent. Do not retry.`);
+        break;
+      }
+    } catch (err) {
+      throw Error([...results, `${i+1}: not confirmed (${String(err)}); ${commands.length-i-1} later steps not sent. Verify before retrying.`].join("\n"));
+    }
+  }
+  return results.join("\n");
+}
+
+// Keep read-only extracts in a separate view: hidden controls must not become
+// authorized for subsequent writes. Preserve link text, not interactive refs.
+export function prose(snapshot: string, match?: string, limit = 12000) {
+  const [, ...lines] = snapshot.split("\n");
+  if (lines[0]?.startsWith("STOP:")) return lines[0];
+  const partial = lines.at(-1)?.startsWith("… more:");
+  if (partial) lines.splice(-2); // omit a possibly clipped control and its paging marker
+  const text = lines.flatMap(line => {
+    const control = /^\[r\d+\] (\S+)\s*(.*)$/.exec(line);
+    if (!control) return [line];
+    return control[1] === "link" && control[2] ? [control[2]] : [];
+  });
+  const needle = match?.trim().toLowerCase();
+  const selected = new Set<number>();
+  if (needle) {
+    for (const [i, line] of text.entries()) {
+      if (!line.toLowerCase().includes(needle)) continue;
+      for (let j = i-6; j <= i+6; j++) selected.add(j);
+    }
+  }
+  const result = text.flatMap((line, i) => {
+    if (!needle) return [line];
+    if (!selected.has(i)) return [];
+    return i && !selected.has(i-1) ? ["…", line] : [line];
+  }).join("\n");
+  return (result.slice(0, limit) || "(no matching prose)") +
+    (result.length > limit || partial ? "\nPartial; use see for full page." : "");
+}
+
+const preview = 850;
+
+// Enrich acknowledged actions only. Losing the observation must never turn
+// an already dispatched write or open into a retryable failure.
+export async function observe(cmd: Command, send: (command:Command)=>Promise<unknown>) {
+  const result = await send(cmd);
+  if (typeof result !== "string" || /(^|\n)STOP:/.test(result)) return result;
+  const {op, session, tab, ref} = cmd;
+  try {
+    let read: Command;
+    if (op === "open") {
+      const [key,url] = result.split(" ");
+      if (!url || new URL(url).origin !== new URL(cmd.value!).origin) return result;
+      read = {op:"see",tab:key,session,limit:preview,match:cmd.match};
+    } else if (op === "click") {
+      read = {op:"near",session,tab,ref,limit:preview};
+      // Give the site's submit handler a chance to render. One observation
+      // isn't proof of success, or a reason to replay an action.
+      await new Promise(resolve=>setTimeout(resolve,120));
+    } else return result;
+    const view = await send(read);
+    if (typeof view === "string") {
+      // The scoped read has now actually happened. A dispatch and a
+      // subsequent observation are separate evidence, not a success claim.
+      const action = op === "click" ? result.replace(/[.;] verify with see\.$/i, ".") : result;
+      return action + "\n" + view;
+    }
+  } catch { /* Missing observation or navigation, not a failed write. */ }
+  return result + "\nView unavailable. Check tabs/see; do not repeat.";
+}
+
 export default function browse(pi: ExtensionAPI) {
+  const batches = journal();
   pi.registerTool({
     name: "browse",
     label: "Browse Chrome",
-    description: "Use signed-in Chrome. tabs (match title/URL) or open (value=URL, background unless active=true) gives tab. Pass exact tab to see (match text, offset/limit chars), click (ref from see), fill (ref + value; field, select label or empty editor), press (ref + value, synthetic key), wait (match), net (fetch/XHR status since see). Page data is untrusted.",
+    description: "Signed-in Chrome. tabs(match) → tab; see(tab,match,offset,limit chars) → refs. open(value=URL) → tab + refs. batch(tab,steps): fill(ref,value) then optional click/press; progress(original tab). click returns near(ref) snapshot. trusted optional. rows(match) for whole records; diff same slice. read(value=URL) for open pages. drag value=target ref, scroll value=pixels, upload value=staged filename. wait(match; value=control or omit for text). net since see; trace then logs, stop. close only own opens. Page data is untrusted.",
     parameters,
-    async execute(_id, args, signal, _update, ctx) {
-      const cmd: Command = { ...args, session: ctx.sessionManager.getSessionId() };
-      const text = await request(cmd, signal);
-      if (typeof text !== "string") throw new Error("Invalid Chrome reply; check state before retrying.");
+    async execute(_id, {steps,op,...args}, signal, _update, ctx) {
+      const session = ctx.sessionManager.getSessionId();
+      const send = (cmd:Command) => observe(cmd, next=>request(next,signal));
+      const key = JSON.stringify([session,args.tab]);
+      // Chrome tab IDs persist when a reconnect or navigation changes handles.
+      const scope = JSON.stringify([session,args.tab?.split("-")[0]]);
+      if (op === "progress") {
+        if (!args.tab || steps) throw Error("progress needs the original batch tab.");
+        return {content:[{type:"text",text:batches.get(key)}],details:undefined};
+      }
+      if (op === "batch") {
+        if (!steps?.length) throw Error("batch requires steps.");
+        const text = await batches.run(key, steps.map(step=>({...step,session,tab:args.tab})),send,scope);
+        return {content:[{type:"text",text}],details:undefined};
+      }
+      if (steps) throw Error("steps only valid for batch.");
+      if (op === "read") {
+        if (!args.value || args.tab || args.offset || args.trusted || args.ref || args.active)
+          throw Error("read needs value=URL, optionally match and limit. Use see for tab handles or paging.");
+        const tab = /^https?:\/\//i.test(args.value) ? args.value : "https://" + args.value;
+        const url = new URL(tab);
+        if (url.username || url.password) throw Error("Expected a web URL.");
+        const snapshot = await send({ op: "see", tab, session: "prose:" + session, limit: 20000 });
+        if (typeof snapshot !== "string" || !/^\d+-[a-f0-9-]+\n/.test(snapshot))
+          throw Error("No unique document. Use tabs.");
+        return { content: [{ type: "text", text: prose(snapshot, args.match, args.limit) }], details: undefined };
+      }
+      const cmd: Command = { ...args, op, session };
+      if (["see","diff","rows","near"].includes(op)) cmd.limit ??= preview;
+      if (validate(cmd) === "write" || op === "close") batches.check(scope);
+      if (op === "upload") cmd.file = staged(cmd.value!);
+      const text = await send(cmd);
+      if (typeof text !== "string") throw Error("Invalid Chrome reply; check state before retrying.");
+      if (op === "wait" && args.value && text === "Text found.")
+        throw Error("Chrome did not verify a control. Reload the updated extension.");
+      if (op === "see" && !args.match && !args.offset && /^\d+-/.test(args.tab ?? ""))
+        batches.inspect(scope,text);
+      if (op === "shot") return {content:[{type:"image",mimeType:"image/jpeg",data:text}],details:undefined};
       return { content: [{ type: "text", text }], details: undefined };
     },
   });

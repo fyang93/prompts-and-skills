@@ -11,7 +11,7 @@ Chrome MV3：根据 `chrome/manifest.json` 的固定公钥计算扩展 ID：
 
 [安装与卸载](../README.md#一次性安装)。多个 Chrome 个人资料同时连接时拒绝分发，不猜测目标。
 
-私有目录默认 `~/.pi-browse`（0700），同一系统用户的进程均可操作浏览器。
+用户级部署固定在 `~/.local/share/pi-browse/`，Chrome 扩展也复制到其 `chrome/` 子目录；从不同项目运行安装器会更新同一份副本。首次调用未连接时会自动注册 Native Messaging 并给出剩余 Chrome 手动步骤。私有 socket 目录默认 `~/.local/share/pi-browse`（0700），同一系统用户的进程均可操作浏览器。
 隔离联调请在安装和 Pi 进程中指定同一 `PI_BROWSE_DIR` 绝对路径，安装时另设
 `PI_BROWSE_USER_DATA_DIR` 为临时 Chrome `--user-data-dir`（不是 Default 子目录）。
 `node --test native/*.test.mjs` 使用临时目录，不访问日常 Chrome。

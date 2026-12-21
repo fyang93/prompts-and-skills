@@ -2,13 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createBrowser } from "../chrome/browser.js";
 
-function fixture() {
+function fixture(debuggerApi) {
   const events = {};
   const on = name => ({ addListener(fn) { events[name] = fn; } });
   const tab = { id: 41, title: "Inbox", windowId: 2, url: "https://example.org/inbox" };
   const frame = { documentId: "doc1", documentLifecycle: "active", url: tab.url };
   const calls = [];
   const api = {
+    debugger: debuggerApi,
     tabs: {
       query: async () => [tab], get: async () => tab,
       onRemoved: on("closed"), onReplaced: on("replaced"),
@@ -211,4 +212,145 @@ test("network evidence is bounded and belongs to the observed document only", as
   assert.equal(log.match(/^#\d+ POST blocked/gm).length, 12);
   assert.match(log, /truncated/i);
   assert.match(log, /last 12 of 40/);
+});
+
+test("URL shorthand only reads a unique document; disconnect invalidates all handles",async()=>{
+  const {api,run,call,calls}=fixture();
+  const live=await api.tabs.get();
+  const snapshot=await call("see",live.url);
+  const key=snapshot.split("\n")[0];
+  assert.match(key,/^41-/);
+  await assert.rejects(call("click",live.url));
+  api.tabs.query=async()=>[live,{...live,id:42,url:live.url+"?other"}];
+  await assert.rejects(call("see",live.url),/exactly one/);
+  await assert.rejects(call("close",key),/opened by/);
+  run.disconnect();
+  await assert.rejects(call("click",key));
+  assert.equal(calls.length,1);
+});
+
+test("tab URLs omit secrets, writes stop on same-origin access failures across sessions",async()=>{
+  for (const code of [403,429]) {
+    const {api,call,key,events,frame,calls,run}=fixture();
+    const live=await api.tabs.get();
+    live.url=frame.url="https://example.org/inbox?ticket=private#secret";
+    assert.doesNotMatch(await call("tabs"),/private|secret/);
+    const a=await key();
+    await call("see",a);
+    const emit=(url,requestId,method="POST")=>{
+      const e={tabId:41,documentId:"doc1",method,requestId,url};
+      events.start(e);
+      events.done({...e,statusCode:code});
+    };
+    if (code===403) emit("https://other.test/metrics","1","GET");
+    await call("fill",a);
+    emit("https://example.org/save","2");
+    assert.throws(run.assertReloadable,/restriction/);
+    const b=await key("b");
+    assert.match(await call("see",b,"b"),/STOP/);
+    const before=calls.length;
+    await assert.rejects(call("click",a),/STOP/);
+    await assert.rejects(call("fill",b,"b"),/STOP/);
+    assert.equal(calls.length,before);
+    assert.match(await call("net",a),new RegExp("POST "+code));
+    events.route({frameId:0,tabId:41});
+    assert.match(await call("see",await key()),/STOP/);
+    frame.documentId="doc2";
+    events.commit({frameId:0,tabId:41,documentId:"doc2"});
+    const fresh=await key();
+    run.assertReloadable();
+    await call("see",fresh);
+    await call("fill",fresh);
+  }
+});
+
+test("after send, require inspection; distant updates omit unchanged middle rows",async()=>{
+  const {api,call,key,calls,run}=fixture();
+  const tab=await key();
+  let text="before\nunchanged\nold";
+  api.scripting.executeScript=async opts=>{
+    calls.push(opts);
+    return [{documentId:"doc1",result:{text}}];
+  };
+  await call("see",tab);
+  await call("click",tab);
+  await assert.rejects(call("click",tab),/Previous action/);
+  assert.throws(run.assertReloadable,/Unverified/);
+  assert.equal(calls.length,2);
+  text="after\nunchanged\nnew";
+  const diff=await call("diff",tab);
+  assert.match(diff,/after.*new/s);
+  assert.doesNotMatch(diff,/unchanged/);
+});
+
+test("a filtered unrelated read cannot clear an action fence",async()=>{
+  const {api,run,key}=fixture();
+  const tab=await key();
+  const cmd={session:"a",tab,ref:"r8"};
+  api.scripting.executeScript=async ({args:[c]})=>[{
+    documentId:"doc1",result:{text:c.match==="other"?"other":"send",checked:c.match==="send" && c.checkRef==="r8",complete:true}
+  }];
+  await run({...cmd,op:"see"});
+  await run({...cmd,op:"click"});
+  assert.match(await run({...cmd,op:"see",match:"other"}),/paused/);
+  await assert.rejects(run({...cmd,op:"click"}),/Previous/);
+  await run({...cmd,op:"see",match:"send"});
+  await run({...cmd,op:"fill",value:"a"});
+});
+
+test("cross-origin API POST denial and document HTTP 429 both stop writes",async()=>{
+  for(const main of [false,true]) {
+    const {events,key,call}=fixture();
+    const tab=await key();
+    await call("see",tab);
+    const e={tabId:41,documentId:"doc1",requestId:"q",type:main?"main_frame":"xmlhttprequest",
+      method:"POST",url:"https://api.example.org/orders"};
+    if(!main) events.start(e);
+    events.done({...e,statusCode:main?429:403});
+    await assert.rejects(call("click",tab),/STOP/);
+  }
+});
+
+test("failed debugger detach blocks writes across handles, never readback; Chrome detach clears the guard", async () => {
+  let detach;
+  const {api,run,key,call}=fixture({
+    onEvent:{addListener(){}},onDetach:{addListener(fn){detach=fn;}},
+    attach:async()=>{},detach:async()=>{throw Error("not confirmed");},
+    sendCommand:async()=>({data:"image"})
+  });
+  const a=await key(), b=await key("b");
+  await assert.rejects(run({op:"shot",tab:a,session:"a"}),/cleanup unresolved/);
+  for(const [tab,session] of [[a,"a"],[b,"b"]]){
+    assert.equal(await call("see",tab,session),"ok");
+    await assert.rejects(call("click",tab,session),/writes paused/);
+  }
+  detach({tabId:(await api.tabs.get()).id});
+  assert.equal(await call("click",a),"ok");
+});
+
+test("near preserves the diff baseline, reports new HTTP failures without URLs, and requires the original target", async()=>{
+  const {api,run,key,events}=fixture();
+  const tab=await key();
+  const command=(op,ref="r4")=>run({op,session:"a",tab,ref});
+  let view="before\nunchanged";
+  api.scripting.executeScript=async ({args:[c]})=>[{
+    documentId:"doc1", result:{text:c.op==="near"?"local":view,complete:true,checked:c.checkRef===c.ref}
+  }];
+  await command("see");
+  const fail=(requestId,statusCode)=>{
+    const e={tabId:41,documentId:"doc1",method:"POST",url:"https://example.org/private?key=secret",requestId};
+    events.start(e);events.done({...e,statusCode});
+  };
+  fail("early",500);
+  await command("click");
+  fail("later",409);
+  assert.match(await command("near","r5"),/paused/);
+  await assert.rejects(command("click"),/Previous action/);
+  const after=await command("near");
+  assert.match(after,/HTTP 409.*cause unknown/);
+  assert.doesNotMatch(after,/500|private|secret/);
+  view="now\nunchanged";
+  const diff=await command("diff");
+  assert.match(diff,/before.*now/s);
+  assert.doesNotMatch(diff,/local|unchanged/);
 });

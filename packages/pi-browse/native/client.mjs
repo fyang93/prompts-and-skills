@@ -1,4 +1,6 @@
 import { once } from "node:events";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
@@ -56,7 +58,7 @@ async function findHost(signal) {
  * @param {AbortSignal} [signal]
  * @returns {Promise<unknown>}
  */
-export async function request(payload, signal) {
+export async function request(payload, signal, prepare = true) {
   signal?.throwIfAborted();
   const deadline = Date.now() + timeout;
   const timer = AbortSignal.timeout(timeout);
@@ -67,7 +69,18 @@ export async function request(payload, signal) {
   try {
     socket = await findHost(stop);
     stop.throwIfAborted();
-    if (!socket) throw Error("Chrome not connected. Run node native/install.mjs and enable Pi Browse in Chrome.");
+    if (!socket) {
+      if (!prepare || (process.env.PI_BROWSE_DIR && !process.env.PI_BROWSE_USER_DATA_DIR))
+        throw Error("Chrome not connected; check the configured Chrome user data directory and enable Pi Browse.");
+      // Prepare the user-level host registration once the tool is first used.
+      // No browser UI can be automated here; report the exact remaining step.
+      const installer = new URL("./install.mjs", import.meta.url);
+      const prepared = spawnSync(process.execPath, [fileURLToPath(installer), "--prepare"], { encoding: "utf8", timeout: 15_000 });
+      const output = prepared.stdout?.trim();
+      const detail = prepared.error?.message || prepared.stderr?.trim();
+      if (prepared.status !== 0) throw Error(`Chrome not connected; setup failed${detail ? `: ${detail}` : ""}`);
+      throw Error(`Chrome not connected.\n${output}`);
+    }
     socket.write(data);
     for await (const reply of frames(socket, replyLimit)) {
       stop.throwIfAborted();

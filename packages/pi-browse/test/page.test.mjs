@@ -319,3 +319,131 @@ inPage("wait for rendered text, not hidden text or source; timeout is an error",
   check((await run("wait", { match: "missing" })).error);
   check((await run("wait")).error);
 });
+
+inPage("three same-origin frames, shadow controls, focus and stale drafts", async () => {
+  let doc = document;
+  for (let n=0;n<3;n++) {
+    const frame = doc.createElement("iframe");
+    doc.body.append(frame);
+    doc = frame.contentDocument;
+  }
+  const shadow = doc.body.appendChild(doc.createElement("section")).attachShadow({mode:"open"});
+  shadow.innerHTML = '<form><input aria-label="Deep" value="draft"><button type="button">Save deep</button></form>';
+  const snap = await see();
+  const ref = refOf(snap,"Deep");
+  const save = refOf(snap,"Save deep");
+  const field = shadow.querySelector("input");
+  field.value = "manual";
+  check((await run("click",{ref:save})).error);
+  check((await run("fill",{ref,value:"wrong"})).error);
+  check(field.value === "manual");
+  const fresh = refOf(await see(),"Deep");
+  check((await run("fill",{ref:fresh,value:"done"})).text);
+  check(field.value === "done");
+  document.querySelector("iframe").remove();
+  check((await run("click",{ref:save})).error);
+});
+
+inPage("filter a specific record, retain controls, reject recycled rows and visible challenges", async()=>{
+  document.body.innerHTML = '<p>Documentation: captcha, 429 too many requests</p>' +
+    '<table><tr><td>Case-350</td><td>Kim</td><td><button>Edit</button></td></tr>' +
+    '<tr><td>Case-35</td><td>Kim</td><td><button>Edit</button></td></tr></table>';
+  const buttons = document.querySelectorAll("button");
+  let actions=0;
+  buttons[1].onclick=()=>actions++;
+  const {text} = await run("rows",{match:"case-35"});
+  check(text.includes("Case-35") && !text.includes("Case-350") && text.match(/Edit/g).length===1,text);
+  const ref=refOf(text,"Edit");
+  check((await run("click",{ref})).text && actions===1);
+  document.querySelectorAll("tr")[1].dataset.id="another";
+  check((await run("click",{ref})).error && actions===1);
+  document.querySelectorAll("tr")[1].cells[0].textContent="Case-77";
+  check((await run("click",{ref})).error && actions===1);
+  const next=refOf((await run("rows",{match:"Case-77"})).text,"Edit");
+  const shadow=document.body.appendChild(document.createElement("div")).attachShadow({mode:"open"});
+  shadow.innerHTML='<input name="captcha" hidden>';
+  check(!(await see()).includes("STOP:"));
+  shadow.querySelector("input").hidden=false;
+  check((await see({match:"Kim"})).includes("STOP:"));
+  check((await run("click",{ref:next})).error.includes("STOP:") && actions===1);
+});
+
+inPage("only a complete read of the original node counts; a timer and a clone do not",async()=>{
+  document.body.innerHTML='<div id="timer">Case 5</div><button>Case send</button>';
+  const button=document.querySelector("button");
+  const checkRef=refOf(await see({match:"Case"}),"Case send");
+  const read=opts=>run("see",{checkRef,match:"Case",...opts});
+  document.getElementById("timer").textContent="Case 4";
+  check(!(await read({limit:12})).checked);
+  check((await read({})).checked);
+  button.replaceWith(button.cloneNode(true));
+  check(!(await read({})).checked);
+});
+
+inPage("wait follows delayed visible enabled controls, not private drafts or hidden fields", async () => {
+  document.body.innerHTML = '<p>delayed</p><input id="delayed" hidden disabled value="private">' +
+    '<textarea>private</textarea><div contenteditable>private</div><select><option>private</option></select>';
+  const input = document.querySelector("input");
+  setTimeout(() => { input.hidden = false; }, 80);
+  setTimeout(() => { input.disabled = false; }, 400);
+  const hit = await run("wait", {match:"delayed",value:"control"});
+  check(!input.disabled && !input.hidden && hit.text === "Visible enabled control found.");
+  check((await run("fill",{ref:"r1",value:"wrong"})).error && input.value==="private");
+  setTimeout(() => document.body.insertAdjacentHTML("beforeend","<p>private</p>"), 350);
+  const message = await run("wait",{match:"private"});
+  check(document.querySelector("p") && message.text === "Text found.");
+});
+
+inPage("an absent or synthetic event cannot supply a trusted click receipt", async () => {
+  document.body.innerHTML="<button>One</button>";
+  const ref=refOf(await see(),"One");
+  const click=phase=>run("click",{ref,trusted:true,phase});
+  for (const synthetic of [false,true]) {
+    check((await click("armClick")).text);
+    if (synthetic) document.querySelector("button").click();
+    check((await click("confirm")).error.includes("not confirmed"));
+  }
+});
+
+inPage("scoped readback reports new controls but keeps neighboring drafts and nested records private", async () => {
+  document.body.innerHTML = `
+    <article data-id="A"><button>Expand</button>
+      <section hidden>Two choices<select><option value="">Left</option><option>Right</option></select></section>
+      <input value="private"><textarea>private</textarea><div contenteditable>private</div>
+      <select><option>private</option></select>
+      <article id="B">private <button>Unrelated</button></article></article>
+    <article id="C">private</article>`;
+  const btn = document.querySelector("button");
+  let count=0;
+  btn.onclick=()=>{ count++;document.querySelector("section").hidden=false; };
+  const ref=refOf(await see({match:"Expand"}),"Expand");
+  check((await run("click",{ref})).text && count===1);
+  const after=await run("near",{ref,checkRef:ref});
+  check(after.checked && after.text.includes("Two choices") && !/private|Unrelated/.test(after.text),after.text);
+  const again=refOf(after.text,"Expand");
+  check((await run("click",{ref:again})).error && count===1);
+  const picker=refOf(after.text,"options:");
+  check((await run("fill",{ref:picker,value:"Right"})).text);
+  document.querySelector("article").dataset.id="other";
+  check((await run("near",{ref:again})).error);
+  check((await run("near",{ref:"r9999"})).error);
+});
+
+inPage("near does not read other cards via a form, or expand a disclosure", async () => {
+  document.body.innerHTML=`<form>
+    <article><button type=button>Save A</button><output>A OK</output></article>
+    <article><output>unrelated B</output></article>
+    <button type=button>Check</button><output>Ready</output>
+    <textarea>unrelated</textarea></form>
+    <details><summary>History</summary>unrelated hidden</details>`;
+  const initial=await see();
+  const near=label=>run("near",{ref:refOf(initial,label)});
+  const first=await near("Save A");
+  check(first.text.includes("A OK") && !/unrelated|Ready|History/.test(first.text), first.text);
+  const other=await near("Check");
+  check(other.text.includes("Ready") && other.text.includes("History collapsed") &&
+    !/unrelated|A OK/.test(other.text), other.text);
+  const anchor=refOf(initial,"Check");
+  document.querySelector("form").replaceWith(document.querySelector("form").cloneNode(true));
+  check((await run("near",{ref:anchor})).error);
+});

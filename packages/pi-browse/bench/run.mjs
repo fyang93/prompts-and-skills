@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { accessSync, appendFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { isolated, installLite, launch, lite, prepare, until } from "./chrome.mjs";
+import { isolated, installPeer, launch, lite, piChrome, prepare, until } from "./chrome.mjs";
 import { fixture } from "./fixture.mjs";
 import { summarize } from "./metrics.mjs";
 import { startPi } from "./pi.mjs";
@@ -11,15 +11,20 @@ import { stub } from "./smoke.mjs";
 const suites = { idle: ["idle"], resume: ["resume"], work: ["first", "continuous"] };
 const { positionals, values: args } = parseArgs({
   allowPositionals: true, options: Object.fromEntries(
-    ["arm", "suite", "model", "thinking", "codemode", "repeat", "out", "models", "auth", "timeout", "start"]
+    ["arm", "suite", "model", "thinking", "codemode", "repeat", "out", "models", "auth", "timeout", "start", "previous"]
       .map(k => [k, { type: "string" }])),
 });
 const smoke = positionals[0] === "smoke";
 if (positionals.length !== 1 || (!smoke && positionals[0] !== "run")) {
-  console.error("node run.mjs smoke | run --model provider/id --out NEW.jsonl [--arm lite|browse|ablate] [--suite idle|resume|work]");
+  console.error("node run.mjs smoke | run --model provider/id --out NEW.jsonl [--arm lite|chrome|browse|ablate|pair|race] [--suite idle|resume|work]");
   process.exit(2);
 }
-const arms = args.arm === "ablate" ? ["lite", "guided", "lean"] : args.arm ? [args.arm] : ["lite", "browse"];
+const groups = new Map([
+  ["race", ["lite","chrome","previous","browse"]],
+  ["pair", ["previous","browse"]],
+  ["ablate", ["lite","guided","lean"]],
+]);
+const arms = groups.get(args.arm) ?? (args.arm ? [args.arm] : ["lite","browse"]);
 const start = Number(args.start ?? 1);
 assert.ok(Number.isSafeInteger(start) && start > 0);
 const repeat = Number(args.repeat ?? 1);
@@ -27,7 +32,8 @@ const options = {
   ...args, codemode: args.codemode ?? "only", timeout: Number(args.timeout ?? 300),
   thinking: args.thinking ?? "low", smoke,
 };
-assert.ok(arms.every(a => ["lite", "browse", "lean", "guided"].includes(a)));
+assert.ok(arms.every(a => ["lite", "chrome", "previous", "browse", "lean", "guided"].includes(a)));
+if (arms.includes("previous")) assert.ok(args.previous, "--previous /absolute/path/to/old/packages/pi-browse");
 assert.ok(!args.suite || Object.hasOwn(suites, args.suite));
 assert.ok(["on", "only"].includes(options.codemode));
 assert.ok(Number.isSafeInteger(repeat) && repeat > 0);
@@ -45,7 +51,7 @@ const rows = [];
 let piVersion;
 async function trial(arm, site, suite, iteration) {
   const env = isolated(mkdtempSync(root + "/case-"));
-  const { entry, extension, port } = await prepare(arm, env, root);
+  const { entry, extension, port } = await prepare(arm, env, root, args.previous);
   accessSync(entry);
   const browser = await launch(env, extension);
   let pi, local;
@@ -57,7 +63,7 @@ async function trial(arm, site, suite, iteration) {
     if (port) await until(async () => {
       const res = await fetch("http://127.0.0.1:" + port + "/status").catch(() => null);
       return res?.ok && (await res.json()).connected;
-    }, "lite bridge");
+    }, arm + " bridge");
     else await until(() => readdirSync(env.PI_BROWSE_DIR).some(f => f.endsWith(".sock")), "native socket");
     if (smoke) {
       const result = await pi.prompt(site.prompts.first);
@@ -79,12 +85,15 @@ async function trial(arm, site, suite, iteration) {
       console.error(`#${iteration} ${arm} ${phase} …`);
       const prompt = site.prompts[phase];
       const result = failure
-        ? { failure: "blocked by " + failure, answer: "", tokens: 0, rounds: 0, complete: false }
+        ? { failure: "blocked by " + failure, answer: "", tokens: 0, rounds: 0, complete: false, calls: [] }
         : await pi.prompt(prompt);
       failure = result.failure;
       const last = phase === suites[suite].at(-1);
-      // Only grade the final phase after session_shutdown. The original
-      // documents and drafts must survive the extension's cleanup.
+      // Keep both scores: some bridges close automation tabs on shutdown.
+      // The original post-exit rubric remains the primary result.
+      const beforeExit = last && phase === "continuous"
+        ? (await site.check(browser, phase, result.answer, target)) : undefined;
+      if (beforeExit) beforeExit.checks.sameTab = !!target && target === beforeExit.workTarget;
       if (last) {
         if (await pi.close() !== 0) result.failure ??= "Pi shutdown";
         pi = null;
@@ -94,9 +103,10 @@ async function trial(arm, site, suite, iteration) {
       target = workTarget;
       if (phase === "idle") checks.noTools = result.tools?.length === 0;
       const row = {
-        iteration, arm, suite, phase, piVersion, chrome: browser.product, baseline: lite,
-        ...config, prompt, ...result, checks, writes,
-        success: !result.failure && Object.values(checks).every(Boolean),
+        iteration, arm, suite, phase, piVersion, chrome: browser.product, baseline: arm === "chrome" ? piChrome : lite,
+        ...config, prompt, ...result, checks, writes, beforeExit:beforeExit?.checks,
+        success: !!result.complete && !result.failure && Object.keys(checks).length > 0
+          && Object.values(checks).every(value => value === true),
       };
       rows.push(row);
       appendFileSync(args.out, JSON.stringify(row) + "\n");
@@ -112,7 +122,8 @@ async function trial(arm, site, suite, iteration) {
 
 try {
   piVersion = execFileSync("pi", ["--version"], { env: isolated(root), cwd: root, encoding: "utf8" }).trim();
-  if (arms.includes("lite")) installLite(root);
+  if (arms.includes("lite")) installPeer(root, lite);
+  if (arms.includes("chrome")) installPeer(root, piChrome);
   for (let i = start; i < start + repeat; i++) {
     const shift = (i - 1) % arms.length;
     const order = arms.slice(shift).concat(arms.slice(0, shift));

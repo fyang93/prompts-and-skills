@@ -7,17 +7,23 @@ const rows = process.argv.slice(2).flatMap(path =>
   readFileSync(path, "utf8").trim().split("\n").map(JSON.parse));
 assert.ok(rows.length, "Supply paired JSONL files");
 const phases = ["idle", "resume", "first", "continuous"];
-const arms = ["lean", "guided", "lite"];
+const race = rows.some(r=>r.arm === "chrome");
+const arms = race ? ["previous","browse","lite","chrome"] : rows.some(r=>r.arm === "browse") ? ["browse","lite"] : ["lean", "guided", "lite"];
 const first = rows[0];
 const seeds = [...new Set(rows.map(r => r.iteration))].sort((a, b) => a - b);
 assert.equal(rows.length, seeds.length * phases.length * arms.length, "Incomplete or duplicate trials");
 for (const r of rows) {
-  for (const k of ["baseline", "model", "thinking", "piVersion", "chrome", "codemode"]) {
+  assert.equal(r.baseline, rows.find(other=>other.arm === (r.arm === "chrome"?"chrome":"lite"))?.baseline,
+    "Mixed or missing baseline package");
+  for (const k of ["model", "thinking", "piVersion", "chrome", "codemode"]) {
     assert.equal(r[k], first[k], "Mixed " + k);
   }
-  assert.ok(r.complete && r.rounds > 0 && r.tokens > 0, "Incomplete usage");
-  assert.equal(r.tokens, r.calls.reduce((sum, c) => sum + c.total, 0));
-  assert.equal(r.success, !r.failure && Object.values(r.checks).every(Boolean));
+  assert.ok(Array.isArray(r.calls) && r.checks && typeof r.checks === "object" && Object.keys(r.checks).length > 0,
+    "Missing calls or objective checks");
+  assert.equal(r.rounds, r.calls.filter(c => c.kind === "assistant").length);
+  if (r.complete) assert.ok(r.calls.length && r.calls.every(c=>Number.isSafeInteger(c.total) && c.total>0));
+  assert.equal(r.tokens, r.calls.reduce((sum, c) => sum + (Number.isFinite(c.total) ? c.total : 0), 0));
+  assert.equal(r.success, !!r.complete && !r.failure && Object.values(r.checks).every(value => value === true));
 }
 for (const phase of phases) {
   for (const seed of seeds) {
@@ -31,7 +37,8 @@ const totals = arms.map(arm => {
   const all = rows.filter(r => r.arm === arm);
   const tasks = all.filter(r => r.phase !== "idle");
   return [arm, tasks.filter(r => r.success).length + "/" + tasks.length,
-    all.reduce((s, r) => s + r.tokens, 0), all.reduce((s, r) => s + r.rounds, 0)];
+    all.every(r=>r.complete) ? all.reduce((s,r)=>s+r.tokens,0) : null,
+    all.every(r=>r.rounds>0) ? all.reduce((s,r)=>s+r.rounds,0) : null];
 });
 function table(headers, data) {
   return [headers, headers.map(() => "---"), ...data]
@@ -43,7 +50,7 @@ const stats = summarize(rows).sort((a, b) =>
 console.log(`# pi-browse 对照与指令消融
 
 ${first.model}（${first.thinking}），Pi ${first.piVersion}，codemode=${first.codemode}，
-${first.chrome}，lite = ${first.baseline}。[任务、取舍标准与计量口径](README.md)
+${first.chrome}，${[...new Set(rows.map(r=>r.baseline))].join("、")}。[任务、取舍标准与计量口径](README.md)
 
 成功数不计闲置；总消耗计入闲置、缓存、失败尝试和历史。样本有限，只比较这些任务。
 
@@ -55,5 +62,30 @@ ${table(["阶段", "条件", "成功", "tokens/成功", "往返/成功", ...seed
   stats.map(s => [s.phase, s.arm, s.passed + "/" + s.attempts, s.tokensPerSuccess, s.roundsPerSuccess,
     ...seeds.map(i => {
       const r = rows.find(r => r.iteration === i && r.phase === s.phase && r.arm === s.arm);
-      return (r.success ? "" : "× ") + r.tokens + " / " + r.rounds;
+      return (r.success ? "" : "× ") + (r.complete ? r.tokens : "—") + " / " + (r.rounds || "—");
     })]))}`);
+
+
+if (race) {
+  const costs = [];
+  for (const [label, phases, before] of [
+    ["全部任务", ["resume","first","continuous"],false],
+    ["共同新开页", ["first","continuous"],false],
+    ["共同新开页（退出前）", ["first","continuous"],true],
+  ]) {
+    const combined = rows.filter(r=>phases.includes(r.phase)).map(r=>{
+      const success=before && r.phase==="continuous"
+        ? r.complete && !r.failure && r.beforeExit && Object.keys(r.checks).every(k=>r.beforeExit[k]===true)
+        : r.success;
+      return {...r,phase:label,success};
+    });
+    for (const s of summarize(combined)) {
+      const group=combined.filter(r=>r.arm===s.arm);
+      costs.push([label,s.arm,s.passed+"/"+s.attempts,s.incomplete,
+        group.reduce((sum,r)=>sum+r.tokens,0),group.reduce((sum,r)=>sum+r.rounds,0),
+        s.tokensPerSuccess,s.incomplete ? null : s.roundsPerSuccess]);
+    }
+  }
+  console.log("\n排除闲置，不排除失败；不完整组只列已计量下界，不推算单次成功成本。\n");
+  console.log(table(["范围","条件","成功","不完整","已计 tokens","已计往返","tokens/成功","往返/成功"],costs));
+}

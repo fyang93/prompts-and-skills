@@ -301,20 +301,23 @@ export default function larkBot(pi: ExtensionAPI): void {
           const unlock = await acquireLock(stateDir);
           try {
             if (await loadConfig(stateDir) && !await ctx.ui.confirm("Reconnect or replace this project's bot?", "Reconnecting the same bot keeps its existing admin. Existing sessions will be preserved.", { signal: setupAbort.signal })) return;
-            const { connectBot } = await import("./setup.ts");
+            const { connectBot, requestBotPermissions } = await import("./setup.ts");
             const config = await connectBot(ctx, setupAbort.signal);
             if (!config || shuttingDown) return;
             const saved = await saveCredentials(stateDir, config);
             ctx.ui.notify("Credentials saved in project .pi/lark-bot/. Checking bot permissions…", "info");
-            const missing = await missingBotPermissions(config, setupAbort.signal);
+            let missing = await missingBotPermissions(config, setupAbort.signal);
+            if (missing?.length && !shuttingDown) {
+              missing = await requestBotPermissions(ctx, config, missing, setupAbort.signal);
+            }
             if (shuttingDown) return;
             if (missing?.length === 0) {
               if (saved.adminId) ctx.ui.notify(`Admin: ${saved.adminId}. Required bot permissions are granted. Run /lark-bot on to start listening.`, "info");
             } else {
-              const title = missing ? "机器人缺少所需权限" : "无法确认机器人权限";
-              const note = permissionInstructions(config, missing);
+              const title = missing ? "机器人权限尚未确认生效" : "无法确认机器人权限";
+              const note = missing ? permissionInstructions(config, missing)
+                : "连接已保存。请稍后重试 /lark-bot link，或在开放平台核对机器人权限。";
               ctx.ui.notify(`${title}\n${note}`, "warning");
-              await ctx.ui.confirm(title, `${note}\n\nClose this notice when finished (credentials are already saved).`, { signal: setupAbort.signal });
             }
             if (!saved.adminId && !shuttingDown) ctx.ui.notify(missingAdmin, "warning");
           } finally { await unlock(); }
