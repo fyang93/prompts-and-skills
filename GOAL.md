@@ -14,6 +14,7 @@
 - `packages/pi-codex-plan/`：.goals/packages/pi-codex-plan.md
 - `packages/pi-flex-footer/`：.goals/packages/pi-flex-footer.md
 - `packages/pi-lark-bot/`：.goals/packages/pi-lark-bot.md
+- `packages/pi-search/`：.goals/packages/pi-search.md
 - `packages/pi-wake/`：.goals/packages/pi-wake.md
 
 ## 技能（skills）

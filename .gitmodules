@@ -18,3 +18,7 @@
 	path = packages/pi-wake
 	url = https://github.com/norepfy/pi-wake.git
 	branch = main
+[submodule "packages/pi-search"]
+	path = packages/pi-search
+	url = https://github.com/norepfy/pi-search.git
+	branch = main

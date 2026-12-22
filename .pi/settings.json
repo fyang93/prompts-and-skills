@@ -1,6 +1,7 @@
 {
   "packages": [
     "../packages/pi-flex-footer",
+    "../packages/pi-search",
     "../packages/pi-wake"
   ],
   "skills": ["../skills"],
