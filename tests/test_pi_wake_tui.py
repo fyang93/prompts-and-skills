@@ -87,7 +87,7 @@ class WakeTerminalTests(unittest.TestCase):
         os.write(self.master, b"unsent draft")
         self.wait_for("unsent draft")
         self.wake("emit", "--source", "build", "--kind", "finished")
-        self.wait_for("⏰ 1 pending")
+        self.wait_for("🕐 1 pending")
         self.wake("after", "0.1", "--label", "check")
         self.wait_for("check due · 1 pending")
         events = Path(self.env["XDG_CACHE_HOME"], "pi-wake/inbox", self.env["PI_WAKE_SESSION_ID"])
