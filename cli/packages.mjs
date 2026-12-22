@@ -63,22 +63,3 @@ export function packageInfo({ name, source }, sources, scope) {
   }
   return { status, registeredSource, managed };
 }
-
-// Pi removes the entire checkout, even when Git has local changes.
-export function checkCheckout(scope, source) {
-  const repo = gitRepository(source);
-  let dir = scope.dir;
-  for (const part of ["git", ...repo.path.split("/")]) {
-    dir = join(dir, part);
-    if (!inspect(dir)) return; // Registration only, no checkout.
-  }
-  if (!inspect(join(dir, ".git"))?.isDirectory()) throw new Error(`Not a Pi checkout: ${dir}`);
-  const run = (...args) => execFileSync("git", ["--no-optional-locks", "-C", dir, ...args], { encoding: "utf8" }).trim();
-  const remote = gitRepository(run("config", "--get", "remote.origin.url"));
-  if (remote?.path.toLowerCase() !== repo.path.toLowerCase()) throw new Error(`Different source in ${dir}`);
-  const changes = run("status", "--porcelain", "--untracked-files=normal", "--ignored=matching").split("\n");
-  if (changes.some(line => line && line !== "!! node_modules/") ||
-      run("rev-list", "-1", "--all", "HEAD", "--not", "--remotes=origin")) {
-    throw new Error(`Refusing to remove local changes in ${dir}; review with git status`);
-  }
-}

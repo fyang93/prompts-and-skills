@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileStatus, inspect, installFile, readJson, removeFile } from "./files.mjs";
-import { checkCheckout, packageInfo } from "./packages.mjs";
+import { packageInfo } from "./packages.mjs";
 
 export function installationScopes(project = process.cwd(), home = homedir()) {
   const agentDir = process.env.PI_CODING_AGENT_DIR || "~/.pi/agent";
@@ -40,9 +40,7 @@ export function installation(item, scope) {
 
 function runPi(action, scope, source) {
   const flags = scope.label === "Project" ? ["--local", "--approve"] : ["--no-approve"];
-  // Keep npm from writing a new lockfile into Pi's clean Git checkout.
-  const env = action === "install" ? { ...process.env, npm_config_save: "false" } : process.env;
-  return promisify(execFile)("pi", [action, ...flags, source], { env });
+  return promisify(execFile)("pi", [action, ...flags, source]);
 }
 
 export async function uninstall(item, scope) {
@@ -52,7 +50,6 @@ export async function uninstall(item, scope) {
   if (status === "new") return "unchanged";
   if (status === "registered") {
     if (!state.managed) throw new Error(`Externally managed: local package ${registeredSource} in ${path}`);
-    checkCheckout(scope, registeredSource);
     await runPi("remove", scope, registeredSource);
   } else if (status === "current" || status === "update available") {
     removeFile(item, state);
