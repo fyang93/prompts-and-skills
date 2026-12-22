@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { failedTurnEnd, piAnchor, piReply } from '../skills/herdr-delegation/scripts/pi-reply.mts';
+import { failedTurnEnd, piAnchor, piReply } from '../skills/agent-delegation/scripts/pi-reply.mts';
 
-import { claude } from '../skills/herdr-delegation/scripts/transcripts.mts';
+import { claude } from '../skills/agent-delegation/scripts/transcripts.mts';
 
 test('Claude parallel tool siblings retain provenance after cd and a follow-up', () => {
   const cwd = process.cwd(), sessionId = 'review';

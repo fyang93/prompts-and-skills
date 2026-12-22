@@ -33,7 +33,7 @@ after(() => {
 });
 
 const { authorize, configuration, piNeedsTrustFallback, resourceHelp } =
-  await import('../skills/herdr-delegation/scripts/config.mts');
+  await import('../skills/agent-delegation/scripts/config.mts');
 const { global, project: local } = configuration();
 assert.equal(global, join(root, '.agents/herdr-delegation.json'));
 assert.equal(local, join(project, '.agents/herdr-delegation.json'));
@@ -158,7 +158,7 @@ test('no user text grants access by itself or serves as an implicit permit', () 
 });
 
 test('long parent sessions do not relax the full native transcript limit', async () => {
-  const { bounded } = await import('../skills/herdr-delegation/scripts/transcripts.mts');
+  const { bounded } = await import('../skills/agent-delegation/scripts/transcripts.mts');
   writeFileSync(path, JSON.stringify({ old: '旧'.repeat(3_000_000) }) + '\n' + readFileSync(path, 'utf8'));
   assert.ok(once('claude').grant);
   assert.throws(() => bounded(path), /session_unconfirmed/);
@@ -213,7 +213,7 @@ test('children can re-delegate Pi but cannot attest to a new user request', () =
 });
 
 test('delegation provenance survives missing pane hints without denying ordinary dispatch', async () => {
-  const { sessionMarker } = await import('../skills/herdr-delegation/scripts/state.mts');
+  const { sessionMarker } = await import('../skills/agent-delegation/scripts/state.mts');
   const value = join(root, 'worker.jsonl');
   writeFileSync(value, readFileSync(path));
   const child = { ...parent, agent_session: { ...parent.agent_session, value } };
@@ -260,7 +260,7 @@ test('a Pi-only project cannot erase a global native model limit', () => {
 });
 
 test('each parent defaults to itself; all cross edges require a fresh user request, including Pi targets', async () => {
-  const { confirmGrant } = await import('../skills/herdr-delegation/scripts/config.mts');
+  const { confirmGrant } = await import('../skills/agent-delegation/scripts/config.mts');
   const kinds = ['pi', 'claude', 'codex', 'agy', 'opencode'];
   const id = '8aa7ea76-9390-45f1-b3b7-4bb615fae231';
   const task = 'review';
@@ -321,7 +321,7 @@ test('each parent defaults to itself; all cross edges require a fresh user reque
 });
 
 test('the delegated session marker survives native id/path representation changes', async () => {
-  const { sessionMarker } = await import('../skills/herdr-delegation/scripts/state.mts');
+  const { sessionMarker } = await import('../skills/agent-delegation/scripts/state.mts');
   const id = '12345678-aaaa-aaaa-bbbb-123456789012';
   const value = join(root, id + '.jsonl');
   const caller = { pane_id: 'caller', agent_session: { agent: 'claude', kind: 'path', value, source: 'herdr:claude' } };

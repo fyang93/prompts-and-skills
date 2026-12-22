@@ -203,7 +203,7 @@ class NativeTests(unittest.TestCase):
         self.root = Path(os.environ["HD_CLAUDE_FIXTURE"])
         self.assertEqual(str(self.root), os.environ["CLAUDE_CONFIG_DIR"])
         self.assertTrue(os.environ["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:"))
-        self.hd = Path(__file__).resolve().parents[1] / "skills/herdr-delegation/scripts/herdr-delegate"
+        self.hd = Path(__file__).resolve().parents[1] / "skills/agent-delegation/scripts/delegate"
         self.options = dict(cwd=self.root / "empty", env=request_fixture(self.root, "claude", "agy"))
 
     def call(self, *args, code=0):
@@ -271,7 +271,9 @@ class NativeTests(unittest.TestCase):
                 def working():
                     state = herdr("api", "snapshot")["snapshot"]
                     tabs = {t["tab_id"] for t in state["tabs"] if t["label"] == label}
-                    return any(a["tab_id"] in tabs and a["agent_status"] == "working" for a in state["agents"])
+                    return any(a["tab_id"] in tabs and a.get("agent_session") and
+                               any(label in p.read_text() for p in (self.root / "projects").glob("*/*.jsonl"))
+                               for a in state["agents"])
                 self.wait(working)
             finally:
                 if proc.poll() is None:
@@ -287,7 +289,7 @@ class NativeTests(unittest.TestCase):
         try:
             self.assertEqual(job["cleanup"], "kept")
             agent = herdr("agent", "get", pane)["agent"]
-            self.assertTrue(agent["interactive_ready"])
+            self.assertIn(agent["agent_status"], ("idle", "done"))
             self.assertEqual(agent["agent"], "claude")
             procs = herdr("pane", "process-info", "--pane", pane)["process_info"]["foreground_processes"]
             cli = next(p for p in procs if p["name"] == "claude")
@@ -307,11 +309,40 @@ class NativeTests(unittest.TestCase):
             herdr("pane", "close", pane)
             self.closed(pane)
 
+    def test_quick_visit_keeps_native_draft_and_returns_reply(self):
+        task = "Probe-" + uuid4().hex + " 'literal'\n$(touch must-not-run)"
+        draft = "draft-" + uuid4().hex[:10]
+        job = self.call("run", "--async", "--kind", "claude", "--task", task)
+        pane = job["pane"]
+        parent = os.environ["HERDR_TAB_ID"]
+        try:
+            self.wait(lambda: any(json.dumps(task)[1:-1] in p.read_text() for p in
+                                  (self.root / "projects").glob("*/*.jsonl")))
+            tab = herdr("pane", "get", pane)["pane"]["tab_id"]
+            herdr("tab", "focus", tab)
+            herdr("pane", "send-text", pane, draft)
+            herdr("tab", "focus", parent)
+            result = self.call("collect", job["receipt"])
+            self.assertEqual((result["result"], result["cleanup"], result["reason"]),
+                             ("interactive-ok", "kept", "user_active"))
+            self.assertFalse((self.options["cwd"] / "must-not-run").exists())
+            self.assertIn(draft, subprocess.check_output(
+                ["herdr", "pane", "read", pane, "--source", "visible", "--format", "text"], text=True))
+            [log] = (self.root / "projects").glob("*/" + result["session"] + ".jsonl")
+            inputs = [r["message"]["content"] for r in map(json.loads, log.read_text().splitlines())
+                      if r["type"] == "user"]
+            self.assertEqual(inputs, [task])
+        finally:
+            herdr("tab", "focus", parent)
+            if any(p["pane_id"] == pane for p in herdr("pane", "list")["panes"]):
+                herdr("pane", "close", pane)
+            self.closed(pane)
+
     def test_wait_budget_does_not_kill_active_work(self):
         scripts = shutil.copytree(self.hd.parent, self.root / "budget")
         config = scripts / "config.mts"
         config.write_text(config.read_text().replace("nativeSeconds = 360", "nativeSeconds = 1"))
-        self.hd = scripts / "herdr-delegate"
+        self.hd = scripts / "delegate"
         job = self.call("run", "--kind", "claude", "--task", "Long job")
         self.assertEqual(job["status"], "submitted")
         self.closed(job["pane"])
@@ -330,37 +361,79 @@ class NativeTests(unittest.TestCase):
         self.assertTrue((self.options["cwd"] / "failed-once").is_dir())
         self.assertEqual(before, {t["tab_id"] for t in herdr("tab", "list")["tabs"]})
 
+    def agy_transcript(self, session):
+        return (self.root / ".gemini/antigravity-cli/brain" / session
+                / ".system_generated/logs/transcript_full.jsonl")
+
+    def verify_agy(self, job, *tasks):
+        rows = list(map(json.loads, self.agy_transcript(job["session"]).read_text().splitlines()))
+        starts = [i for i, row in enumerate(rows) if row["type"] == "USER_INPUT"]
+        self.assertEqual(len(starts), len(tasks))
+        for index, (start, end, task) in enumerate(zip(starts, starts[1:] + [len(rows)], tasks, strict=True)):
+            self.assertTrue(rows[start]["content"].startswith(f"<USER_REQUEST>\n{task}\n</USER_REQUEST>"))
+            answer = rows[end - 1]
+            self.assertEqual((answer["type"], answer["status"]), ("PLANNER_RESPONSE", "DONE"))
+            self.assertTrue(answer["content"].strip())
+            if index == 0:
+                self.assertTrue(job["result"] == answer["content"], "agy transcript mismatch")
+
+    def test_agy_draft_survives_collection(self):
+        self.options["cwd"] = self.hd.parents[3]
+        task = "Do not use tools. Briefly acknowledge probe " + uuid4().hex
+        job = self.call("run", "--async", "--kind", "agy", "--task", task)
+        pane, parent = job["pane"], os.environ["HERDR_TAB_ID"]
+        draft = "Draft-" + uuid4().hex[:8] + "-R"
+
+        def visible():
+            return subprocess.check_output(
+                ["herdr", "pane", "read", pane, "--source", "visible", "--format", "text"], text=True)
+
+        try:
+            self.wait(lambda: herdr("agent", "get", pane)["agent"].get("agent_session"))
+            agent = herdr("agent", "get", pane)["agent"]
+            session = session_id(agent["agent_session"])
+            log = self.agy_transcript(session)
+            self.wait(lambda: log.exists() and task in log.read_text())
+            herdr("tab", "focus", agent["tab_id"])
+            herdr("pane", "send-text", pane, draft)
+            herdr("agent", "send-keys", pane, "left")
+            self.wait(lambda: draft in visible())
+            herdr("tab", "focus", parent)
+            self.assertFalse(any(r["type"] == "PLANNER_RESPONSE" and r["status"] == "DONE"
+                                 for r in map(json.loads, log.read_text().splitlines())), "missed active turn")
+
+            result = self.call("collect", job["receipt"])
+            self.assertEqual((result["session"], result["cleanup"], result["reason"]),
+                             (session, "kept", "user_active"))
+            self.verify_agy(result, task)
+            self.assertTrue(herdr("tab", "get", parent)["tab"]["focused"])
+            self.assertIn(draft, visible())
+            herdr("tab", "focus", agent["tab_id"])
+            herdr("pane", "send-text", pane, "X")
+            self.wait(lambda: draft[:-1] + "XR" in visible())
+            self.verify_agy(result, task)
+        finally:
+            herdr("tab", "focus", parent)
+            if any(p["pane_id"] == pane for p in herdr("pane", "list")["panes"]):
+                herdr("pane", "close", pane)
+            self.closed(pane)
+
     def test_agy_live_handoff_and_cleanup(self):
         self.options["cwd"] = self.hd.parents[3]
-        def transcript(job):
-            return (self.root / ".gemini/antigravity-cli/brain" / job["session"]
-                    / ".system_generated/logs/transcript_full.jsonl")
-
-        def verify(job, *tasks):
-            rows = list(map(json.loads, transcript(job).read_text().splitlines()))
-            starts = [i for i, row in enumerate(rows) if row["type"] == "USER_INPUT"]
-            self.assertEqual(len(starts), len(tasks))
-            for index, (start, end, task) in enumerate(zip(starts, starts[1:] + [len(rows)], tasks, strict=True)):
-                self.assertTrue(rows[start]["content"].startswith(f"<USER_REQUEST>\n{task}\n</USER_REQUEST>"))
-                answer = rows[end - 1]
-                self.assertEqual((answer["type"], answer["status"]), ("PLANNER_RESPONSE", "DONE"))
-                self.assertTrue(answer["content"].strip())
-                if index == 0:
-                    self.assertTrue(job["result"] == answer["content"], "agy transcript mismatch")
 
         task = "Do not use tools. Briefly acknowledge probe "
         first = task + uuid4().hex
         job = self.call("run", "--kind", "agy", "--task", first)
         self.assertEqual(job["cleanup"], "closed")
         self.closed(job["pane"])
-        verify(job, first)
+        self.verify_agy(job, first)
         kept = task + uuid4().hex
         job = self.call("run", "--kind", "agy", "--keep", "--task", kept)
         pane = job["pane"]
         try:
             self.assertEqual(job["cleanup"], "kept")
             agent = herdr("agent", "get", pane)["agent"]
-            self.assertTrue(agent["interactive_ready"])
+            self.assertIn(agent["agent_status"], ("idle", "done"))
             self.assertEqual(agent["agent"], "agy")
             self.assertTrue(session_id(agent["agent_session"]) == job["session"], "wrong kept session")
             procs = herdr("pane", "process-info", "--pane", pane)["process_info"]["foreground_processes"]
@@ -370,10 +443,10 @@ class NativeTests(unittest.TestCase):
             second = task + uuid4().hex
             herdr("agent", "prompt", pane, second, "--wait", "--until", "working", "--timeout", "8000")
             herdr("agent", "wait", pane, "--timeout", "20000")
-            verify(job, kept, second)
+            self.verify_agy(job, kept, second)
             nested = task + uuid4().hex
             child = native_caller(self.hd, self.root, self.options["cwd"], "agy", job, nested)
-            verify(child, nested)
+            self.verify_agy(child, nested)
         finally:
             herdr("pane", "close", pane)
             self.closed(pane)
@@ -381,7 +454,7 @@ class NativeTests(unittest.TestCase):
     def test_transient_observation_failure_does_not_interrupt_work(self):
         scripts = shutil.copytree(self.hd.parent, self.root / "lookup")
         native = scripts / "native.mts"
-        line = "current = await verify();"
+        line = "current = await verify(pid);"
         self.assertEqual(native.read_text().count(line), 1)
         native.write_text(native.read_text().replace(line, """
           if (!failures && !settled && !(await import('node:fs')).existsSync('missed')) {
@@ -389,7 +462,7 @@ class NativeTests(unittest.TestCase):
             throw Error('herdr_failed');
           }
         """ + line))
-        self.hd = scripts / "herdr-delegate"
+        self.hd = scripts / "delegate"
         job = self.call("run", "--kind", "claude", "--task", "Transient lookup")
         self.assertEqual((self.options["cwd"] / "missed").read_text(), job["pane"])
         self.assertEqual(job["result"], "interactive-ok")
@@ -404,7 +477,7 @@ class NativeTests(unittest.TestCase):
           (await import('node:fs')).writeFileSync('verified', pane);
           await sleep(2000);
         """))
-        self.hd = scripts / "herdr-delegate"
+        self.hd = scripts / "delegate"
         job = self.call("run", "--async", "--kind", "claude", "--task", "Exit after answer")
         verified = self.options["cwd"] / "verified"
         self.wait(verified.exists)

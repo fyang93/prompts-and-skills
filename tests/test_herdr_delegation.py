@@ -19,7 +19,7 @@ from uuid import uuid4
 
 
 DELEGATE = os.environ.get("HD_TEST_DELEGATE", str(
-    Path(__file__).resolve().parents[1] / "skills/herdr-delegation/scripts/herdr-delegate"
+    Path(__file__).resolve().parents[1] / "skills/agent-delegation/scripts/delegate"
 ))
 PI_ARGS = ["--", "--no-tools", "--no-skills", "--no-mcp", "--thinking", "off"]
 
@@ -127,6 +127,7 @@ fi
 """)
         shim.chmod(0o700)
         original = os.environ["PATH"]
+        self.original_path = original
         self.addCleanup(os.environ.__setitem__, "PATH", original)
         os.environ["PATH"] = f"{self.trace}:{original}"
 
@@ -202,6 +203,40 @@ fi
                 with self.subTest(receipt=receipt):
                     self.call("close", receipt)
 
+    def test_preserve_parent_and_child_drafts(self):
+        from delegation_drafts import check_drafts
+        from test_herdr_native import herdr
+
+        # Use a real Pi as the nested caller, without the root's session shim.
+        outer = self.call("run", "--keep", "--task", "Briefly acknowledge the outer probe.", *PI_ARGS)
+        parent = outer["pane"]
+        tab = herdr("pane", "get", parent)["pane"]["tab_id"]
+        env = dict(os.environ, HERDR_PANE_ID=parent, HERDR_TAB_ID=tab, PATH=self.original_path)
+
+        def call(*args, code=0):
+            proc = subprocess.run([DELEGATE, *args, *(PI_ARGS if args[0] == "run" else [])],
+                                  env=env, text=True, capture_output=True, timeout=120)
+            self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
+            return json.loads(proc.stdout)
+
+        def screen(pane):
+            return subprocess.check_output(["herdr", "pane", "read", pane, "--source", "visible", "--format", "text"],
+                                           text=True)
+
+        def focused():
+            return next(p["pane_id"] for p in snapshot()["panes"] if p["focused"])
+
+        try:
+            herdr("tab", "focus", tab)
+            task = "Briefly acknowledge follow-up " + uuid4().hex
+            follow = check_drafts(parent, call, lambda p, t: herdr("pane", "send-text", p, t),
+                                  lambda p, k: herdr("agent", "send-keys", p, k), screen, focused, task)
+            self.assertTrue(follow["result"].strip())
+            self.assertEqual(call("pending"), [])
+        finally:
+            herdr("tab", "focus", os.environ["HERDR_TAB_ID"])
+            self.call("close", outer["receipt"])
+
     def test_async_closes_before_collect_even_when_cancelled(self):
         task = "Briefly acknowledge the automatic close probe."
         good, cancelled = self.call(
@@ -228,7 +263,7 @@ fi
                 "export async function piReply() { throw Error('pi_turn_unconfirmed'); }\n"
             )
             job = json.loads(subprocess.check_output([
-                scripts / "herdr-delegate", "run", "--async", "--task", "Briefly acknowledge the decoder probe.", *PI_ARGS,
+                scripts / "delegate", "run", "--async", "--task", "Briefly acknowledge the decoder probe.", *PI_ARGS,
             ], timeout=60))
             self.wait_closed(job["pane"])
             result = self.call("collect", job["receipt"], code=1)

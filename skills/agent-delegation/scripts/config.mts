@@ -167,19 +167,16 @@ export async function confirmGrant(job: Dispatch, herdr: <T>(...args: string[]) 
   }
 }
 
-export function resourceHelp(resources: Resources, parent?: RequestPane) {
-  const lines = [
-    'Default: the calling session’s own harness. Model lists do not authorize another harness.',
-    'Use native interactive Herdr tabs only. If unavailable, report the blocker; never use a standalone CLI.',
-  ];
-  if (!parent || canAttest(parent)) lines.push(
-    'For a different harness explicitly requested by the user for this task (not mentions, questions, quotes or refusals):',
-    '  run --user-requested --kind <pi|' + [...nativeTargets].join('|') + '> --label TITLE --task TEXT',
-    'Cross-harness ask also requires --user-requested. No config entry needed.',
-    'Respect configured models; otherwise omit --model unless the user named an exact ID.');
-  lines.push('Use --async then collect RECEIPT, or allow ' + (nativeSeconds + 30) + 's for a synchronous call.');
+export function resourceHelp(resources: Resources, parent?: RequestPane, tern = false) {
+  const lines = [tern
+    ? 'Tern shortcut: Pi → Pi. Other workflows: references/tern.md or tern COMMAND --help.'
+    : 'Herdr: defaults to caller’s harness. Native guide: herdr --skill.'];
+  if (!tern && (!parent || canAttest(parent))) lines.push(
+    'Only for a different harness explicitly requested this turn (not a mention or question):',
+    '  run --user-requested --kind <pi|' + [...nativeTargets].join('|') + '> --task TEXT',
+    'Cross-harness ask also needs --user-requested. Respect model limits; never guess IDs.');
   for (const [kind, { models }] of Object.entries(resources)) {
-    if (models) lines.push(kind + ' allowed models (select with --model ID): ' + models.join(', '));
+    if (models && (!tern || kind === 'pi')) lines.push(kind + ' allowed models (select with --model ID): ' + models.join(', '));
   }
   return '\n' + lines.join('\n');
 }

@@ -1,6 +1,8 @@
 // Private, parent-scoped files. A project cannot select the directory.
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -32,6 +34,24 @@ export function sessionMarker(kind: 'delegated' | 'spent', identity: string) {
       return true;
     },
   };
+}
+
+// Exclusive bind, not a message channel. On Linux the kernel drops the name
+// even on SIGKILL, so a new collector can recover without deleting stale locks.
+export async function guardPane(pane: string, socket = process.env.HERDR_SOCKET_PATH) {
+  const id = digest(JSON.stringify([socket, pane]));
+  if (process.platform !== 'linux') {
+    console.error('Experimental Pi locking outside Linux: a crash can leave the pane busy.');
+  }
+  const key = process.platform === 'linux' ? '\0hd-' + id : '/tmp/hd-' + id + '.sock';
+  const guard = createServer(socket => socket.destroy());
+  try {
+    guard.listen(key);
+    await once(guard, 'listening');
+  } catch (error) {
+    throw new Error((error as NodeJS.ErrnoException).code === 'EADDRINUSE' ? 'pane_busy' : 'guard_unavailable');
+  }
+  return () => new Promise<void>(resolve => guard.close(() => resolve()));
 }
 
 export function parentState(pane = process.env.HERDR_PANE_ID, session?: string) {

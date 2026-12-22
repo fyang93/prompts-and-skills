@@ -22,7 +22,7 @@ after(() => {
   rmSync(root, { recursive: true, force: true });
 });
 assert.equal(homedir(), root);
-const { parentKind, parentRequest } = await import('../skills/herdr-delegation/scripts/parent.mts');
+const { parentKind, parentRequest } = await import('../skills/agent-delegation/scripts/parent.mts');
 const id = '12345678-1234-1234-1234-123456789abc';
 const pane = (agent: string, value = id, kind = 'id') => ({
   pane_id: 'w:p1', agent, agent_session: { agent, kind, value,

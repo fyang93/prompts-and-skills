@@ -107,7 +107,7 @@ trust_level = "trusted"
 
 
 def exercise(kind):
-    hd = Path(__file__).resolve().parents[1] / "skills/herdr-delegation/scripts/herdr-delegate"
+    hd = Path(__file__).resolve().parents[1] / "skills/agent-delegation/scripts/delegate"
     root = Path.home()
     cwd = root / "empty"
     env = request_fixture(root, kind)
@@ -115,7 +115,7 @@ def exercise(kind):
     def run(*args):
         p = subprocess.run([hd, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=70)
         if p.returncode:
-            raise RuntimeError(f"{kind}: {args[0]} failed")
+            raise RuntimeError(f"{kind}: {args[0]} failed: {json.loads(p.stdout).get('reason')}")
         return json.loads(p.stdout)
 
     def check(ok, detail):
@@ -134,7 +134,7 @@ def exercise(kind):
             time.sleep(.3)
         agent = herdr("agent", "get", pane)["agent"]
         session = session_id(agent["agent_session"])
-        check(agent["interactive_ready"] and agent["agent"] == kind, "no live session")
+        check(agent["agent_status"] in ("idle", "done") and agent["agent"] == kind, "no live session")
         info = herdr("pane", "process-info", "--pane", pane)["process_info"]
         cli = next(p for p in info["foreground_processes"] if p["name"] == kind)
         check(not {"exec", "run", "--print", "-p"}.intersection(cli["argv"]), "headless")

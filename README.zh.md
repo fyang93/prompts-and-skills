@@ -37,7 +37,7 @@ pi-kit/
 │   ├── agent-link/                 # 收发消息和文件（发起端需 Python 3 + cloudflared，Pi 另需 pi-wake）
 │   ├── bilibili-download/          # 下载 B 站视频为 MP4（Python 3）
 │   ├── bitter-lesson/              # 围绕项目目标验证假设
-│   ├── herdr-delegation/           # 在 Herdr 中分派任务（Bun 或 Node.js 22.19+）
+│   ├── agent-delegation/           # 在 Herdr 或 Tern 中分派任务（Bun 或 Node.js 22.19+）
 │   └── transcribe/                 # 豆包云端转写音视频（Python 3 + FFmpeg）
 ├── prompts/                        # Pi 斜杠命令
 │   ├── setup-flake.md              # 配置 Nix flake 开发环境（direnv + nix-direnv）

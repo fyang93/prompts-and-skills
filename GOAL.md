@@ -20,5 +20,5 @@
 
 - `skills/agent-link/`：.goals/skills/agent-link.md
 - `skills/bilibili-download/`：.goals/skills/bilibili-download.md
-- `skills/herdr-delegation/`：.goals/skills/herdr-delegation.md
+- `skills/agent-delegation/`：.goals/skills/agent-delegation.md
 - `skills/transcribe/`：.goals/skills/transcribe.md

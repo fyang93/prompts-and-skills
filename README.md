@@ -37,7 +37,7 @@ pi-kit/
 │   ├── agent-link/                 # Share files and messages (host: Python 3 + cloudflared; Pi also needs pi-wake)
 │   ├── bilibili-download/          # Download Bilibili videos as MP4 (Python 3)
 │   ├── bitter-lesson/              # Test assumptions against project goals
-│   ├── herdr-delegation/           # Delegate tasks in Herdr (Bun or Node.js 22.19+)
+│   ├── agent-delegation/           # Delegate tasks in Herdr or Tern (Bun or Node.js 22.19+)
 │   └── transcribe/                 # Transcribe via Doubao cloud (Python 3 + FFmpeg)
 ├── prompts/                        # Pi slash commands
 │   ├── setup-flake.md              # Set up a Nix flake (direnv + nix-direnv)

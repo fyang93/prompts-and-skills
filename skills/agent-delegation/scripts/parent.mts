@@ -19,7 +19,11 @@ export function sessionBinding(p: RequestPane): { agent: string; id: string; pat
   requireData(typeof p.pane_id === 'string' && p.pane_id.trim() && s && typeof s.agent === 'string' &&
     typeof s.value === 'string' && s.value && (p.agent === undefined || p.agent === s.agent));
   const { agent, kind, value } = s;
-  if (agent === 'pi') return { agent, id: piPath(s) };
+  if (agent === 'pi') {
+    if (s.source === 'tern:pi' && p.pane_id.startsWith('tern:') && kind === 'path' &&
+        isAbsolute(value) && value.endsWith('.jsonl')) return { agent, id: value };
+    return { agent, id: piPath(s) };
+  }
   requireData(s.source === 'herdr:' + (agent === 'agy' ? 'antigravity_cli' : agent));
   if (agent === 'opencode') {
     requireData(kind === 'id' && /^ses_[\w-]+$/.test(value));
