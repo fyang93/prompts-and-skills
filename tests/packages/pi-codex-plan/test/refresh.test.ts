@@ -271,19 +271,20 @@ async function spentSession(t: TestContext) {
 	await first.start();
 	first.choose("Connect Chrome");
 	await first.command("credits");
-	await t.waitFor(() => assert.match(first.widget()![0], /100% \$0\/\$100/));
+	await t.waitFor(() => assert.match(first.notifications.at(-1)!, /API credits \$0\.00/));
+	assert.doesNotMatch(first.widget()![0], /Credit|\$0/);
 	assert.equal(chrome.calls, 1);
 	return { app, first, chrome, header, spent, usage: () => usage, renew: () => { expires = "2026-12-24T12:00:00Z"; } };
 }
 
-test("spent grants stay visible across sessions and quota resets without rechecking Chrome", async t => {
+test("spent grants stay hidden across sessions and quota resets without rechecking Chrome", async t => {
 	const { app, first, chrome, usage } = await spentSession(t);
 	const checkedAt = app.now();
 	const initialUsage = usage();
 
 	app.advance(8 * 60_000);
 	await first.tick();
-	assert.match(first.widget()![0], /Credit 14d11h ━+ 100% \$0\/\$100/);
+	assert.doesNotMatch(first.widget()![0], /Credit|\$0/);
 	app.advance(60_000);
 	const second = app.session();
 	await second.start();
@@ -291,7 +292,7 @@ test("spent grants stay visible across sessions and quota resets without recheck
 	await second.turn();
 	assert.equal(usage(), initialUsage + 3);
 	assert.match(second.widget()![0], new RegExp("5h ━+ " + usage() + "%"));
-	assert.match(second.widget()![0], /100% \$0\/\$100/);
+	assert.doesNotMatch(second.widget()![0], /Credit|\$0/);
 	assert.equal(chrome.calls, 1);
 	const saved = JSON.parse(await readFile(join(app.dir, "codex-plan-usage.json"), "utf8"));
 	assert.equal(saved.view.apiCredits.snapshot.checkedAt, checkedAt);
@@ -313,7 +314,7 @@ test("/codex detects a top-up and resumes automatic balance checks", async t => 
 	app.advance(60_000);
 	await first.turn();
 	assert.equal(chrome.calls, 3);
-	assert.match(first.widget()![0], /100% \$0\/\$100/);
+	assert.doesNotMatch(first.widget()![0], /Credit|\$0/);
 });
 
 test("renewal resumes checks even if the new grant hasn't posted yet", async t => {

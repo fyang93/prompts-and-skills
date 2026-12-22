@@ -76,11 +76,13 @@ test("a non-expiring grant has no countdown, and the bar uses its actual issued 
 	assert.match(renderQuota({ apiCredits }, 80, tagged, now)[0], /<error>Credit <error>━+<dim>━+ <error>80% \$5\/\$25$/);
 });
 
-test("a fully spent current grant shows 100%, not an unknown balance or an expired grant", () => {
+test("a fully spent current grant is hidden from the bar, not an unknown balance or an expired grant", () => {
 	for (const state of ["Available", "Inactive", "Exhausted", "Used"]) {
 		const grants = parseGrants(table.replace("Available", state).replace("61.05", "0.00"), benefit, now)!;
 		const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
-		assert.match(renderQuota({ apiCredits }, 90, paint, now)[0], /Credit 2d ━+ 100% \$0\/\$100$/);
+		assert.doesNotMatch(renderQuota({ apiCredits }, 90, paint, now)[0], /Credit|\$0/);
+		assert.match(apiSegment(apiCredits, now).plain, /API credits \$0\.00 as of/);
+		assert.equal(apiSegment(apiCredits, benefit.expiresAt).plain, "Credit expired");
 	}
 });
 
@@ -89,7 +91,7 @@ test("pausing needs a verified spent period grant and no other balance", () => {
 	const other = { ...grant, issuedCents: 500, expiresAt: now + 3600_000 };
 	const credits = { ...benefit, verified: true, periodCents: 10000, snapshot: { checkedAt: now, grants: [other, grant] } };
 	assert.equal(verifiedSpent(credits), true);
-	assert.match(renderQuota({ apiCredits: credits }, 90, paint, now)[0], /Credit 2d ━+ 100% \$0\/\$105$/);
+	assert.doesNotMatch(renderQuota({ apiCredits: credits }, 90, paint, now)[0], /Credit|\$0/);
 	assert.equal(verifiedSpent({ ...credits, stale: true }), false);
 	assert.equal(verifiedSpent({ ...credits, verified: undefined }), false);
 	for (const grants of [[], [other], [{ ...other, expiresAt: grant.expiresAt }], [grant, { ...other, cents: 1 }]]) {
