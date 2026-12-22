@@ -9,4 +9,4 @@ Run `scripts/delegate --help` in the project. The launcher selects [Herdr](refer
 
 The old launcher path and [policy](references/configure.md) files (`.agents/herdr-delegation.json`) remain valid. No migration or second allowlist is needed.
 
-Integration checks: `python3 tests/check_tern_delegation.py` (local model fixture) and `python3 tests/check_herdr_goal.py` (requires configured Herdr clients).
+Integration checks: `python3 tests/skills/agent-delegation/check_tern_delegation.py` (local model fixture) and `python3 tests/skills/agent-delegation/check_herdr_goal.py` (requires configured Herdr clients).

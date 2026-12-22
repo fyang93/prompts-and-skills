@@ -9,13 +9,14 @@
     "pi-search"
   ],
   "scripts": {
-    "test": "node --test dev/distribution.test.mjs && npm run test:browse && npm run test:plan && npm run test:lark && npm run test:search",
-    "test:browse": "node --test dev/pi-browse/test/*.test.mjs dev/pi-browse/bench/*.test.mjs",
-    "test:chrome": "node --test dev/pi-browse/e2e/*.mjs dev/pi-browse/bench/fixture.check.mjs",
-    "test:plan": "node --test dev/pi-codex-plan/test/*.test.ts",
-    "test:lark": "tsx --test --test-concurrency=1 --test-timeout=30000 dev/pi-lark-bot/test/*.test.ts",
-    "test:search": "node --test dev/pi-search/test/*.test.mjs",
-    "typecheck": "tsc -p dev/pi-browse && tsc -p dev/pi-codex-plan && tsc -p dev/pi-lark-bot"
+    "postinstall": "node ../tests/packages/link-dependencies.mjs",
+    "test": "node --test ../tests/packages/distribution.test.mjs && npm run test:browse && npm run test:plan && npm run test:lark && npm run test:search",
+    "test:browse": "node --test ../tests/packages/pi-browse/test/*.test.mjs ../tests/packages/pi-browse/bench/*.test.mjs",
+    "test:chrome": "node --test ../tests/packages/pi-browse/e2e/*.mjs ../tests/packages/pi-browse/bench/fixture.check.mjs",
+    "test:plan": "node --test ../tests/packages/pi-codex-plan/test/*.test.ts",
+    "test:lark": "tsx --test --test-concurrency=1 --test-timeout=30000 ../tests/packages/pi-lark-bot/test/*.test.ts",
+    "test:search": "node --test ../tests/packages/pi-search/test/*.test.mjs",
+    "typecheck": "tsc -p ../tests/packages/pi-browse && tsc -p ../tests/packages/pi-codex-plan && tsc -p ../tests/packages/pi-lark-bot"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.10.0",

@@ -1,0 +1,1071 @@
+import hashlib
+import io
+import importlib.machinery
+import importlib.util
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = ROOT / "skills/agent-link/scripts/agent-link"
+loader = importlib.machinery.SourceFileLoader("agent_link", str(SCRIPT))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+
+
+def http_request(url, method="GET", data=None, headers=None, timeout=30.0):
+    req = urllib.request.Request(url, data=data, method=method)
+    for key, value in (headers or {}).items():
+        req.add_header(key, value)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read(), resp.headers
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(), exc.headers
+
+
+class UnitTests(unittest.TestCase):
+    def test_safe_name_and_unique_path(self):
+        self.assertEqual(module.safe_name("../../etc/passwd"), "passwd")
+        self.assertEqual(module.safe_name("a\\b\\c.txt"), "c.txt")
+        self.assertEqual(module.safe_name(".hidden"), "hidden")
+        self.assertEqual(module.safe_name("bad\x00\x1fname\n.txt"), "badname.txt")
+        self.assertEqual(module.safe_name(""), "file")
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            first = module.unique_path(d, "report.pdf")
+            first.write_text("1")
+            second = module.unique_path(d, "report.pdf")
+            self.assertEqual(second.name, "report (1).pdf")
+            second.write_text("2")
+            third = module.unique_path(d, "report.pdf")
+            self.assertEqual(third.name, "report (2).pdf")
+
+    def test_safe_sender(self):
+        self.assertEqual(module.safe_sender(" peer-ai "), "peer-ai")
+        self.assertEqual(module.safe_sender(""), "agent")
+        self.assertEqual(module.safe_sender("a\n<script>"), "ascript")
+
+    def test_default_receive_ignores_old_settings_and_needs_no_login(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cloudflared = root / "cloudflared"
+            cloudflared.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                "pathlib.Path(__file__).with_suffix('.args').write_text(json.dumps(sys.argv[1:]))\n"
+                "sys.exit('simulated offline tunnel')\n"
+            )
+            cloudflared.chmod(0o700)
+            config = root / ".env"
+            original = "AGENT_LINK_HOSTNAME=old.example.com\nAGENT_LINK_TUNNEL=old\n"
+            config.write_text(original)
+            env = dict(PATH=os.environ["PATH"], HOME=tmp, AGENT_LINK_OUT=str(root / "out"),
+                       AGENT_LINK_CLOUDFLARED=str(cloudflared), AGENT_LINK_CONFIG=str(config))
+            for old_settings in (False, True):
+                if old_settings:
+                    env.update(AGENT_LINK_HOSTNAME="old.example.com", AGENT_LINK_TUNNEL="old")
+                result = subprocess.run([sys.executable, str(SCRIPT), "receive", "--detach"],
+                                        env=env, text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1)
+                data = json.loads(result.stdout)
+                self.assertNotIn("needs_setup", data)
+                self.assertIn("simulated offline tunnel", data["error"])
+                args = json.loads(cloudflared.with_suffix(".args").read_text())
+                self.assertEqual(args[:2], ["tunnel", "--config"])
+                self.assertEqual(args[3:-1], ["--no-autoupdate", "--url"])
+                self.assertRegex(args[-1], r"^http://127\.0\.0\.1:\d+$")
+            self.assertEqual(config.read_text(), original)
+
+    def test_unrelated_cloudflared_ingress_is_not_used_or_modified(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}, clear=True):
+            config = Path(home) / ".cloudflared/config.yml"
+            config.parent.mkdir()
+            original = "tunnel: other\ningress:\n  - service: http_status:404\n"
+            config.write_text(original)
+            def launch(cmd, *args):
+                self.assertEqual(cmd[2], "--config")
+                isolated = Path(cmd[3])
+                self.assertEqual(isolated.read_text().strip(), "{}")
+                return isolated
+
+            with mock.patch.object(module, "find_cloudflared", return_value="cloudflared"), \
+                 mock.patch.object(module, "launch_tunnel", side_effect=launch):
+                temporary = module.start_tunnel(1234)
+            self.assertFalse(temporary.exists())
+            self.assertEqual(config.read_text(), original)
+
+    def test_only_dns_failures_are_retried_for_messages(self):
+        req = module.client_request("https://test.trycloudflare.com/session/message", data=b"{}")
+        failed = urllib.error.URLError(socket.gaierror("not yet available"))
+        with mock.patch.object(urllib.request, "urlopen", side_effect=[failed, mock.sentinel.ok]), \
+             mock.patch.object(time, "sleep"):
+            self.assertIs(module.open_http(req, 10), mock.sentinel.ok)
+        with mock.patch.object(urllib.request, "urlopen", side_effect=urllib.error.URLError("timeout")) as post:
+            with self.assertRaises(urllib.error.URLError):
+                module.open_http(req, 10)
+            self.assertEqual(post.call_count, 1)
+
+    def test_public_probe_retries_530_and_checks_the_exact_link(self):
+        link = "https://link.example.com/this-channel"
+        ready = {"service": "agent-link", "link": link}
+        with (
+            mock.patch.object(module, "http_json", side_effect=[(530, {}), (200, ready)]) as get,
+            mock.patch.object(time, "sleep"),
+        ):
+            module.wait_for_public_link(link)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_args.kwargs["headers"]["X-Agent-Link-Role"], "host")
+        wrong = dict(ready, link="https://link.example.com/another-channel")
+        with mock.patch.object(module, "http_json", return_value=(200, wrong)):
+            with self.assertRaises(module.StartupError):
+                module.wait_for_public_link(link)
+
+
+class UploadFailureTests(unittest.TestCase):
+    """Exercise handler I/O failures without relying on actual disk exhaustion."""
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, AGENT_LINK_SESSION_ID="", AGENT_LINK_NOTIFY="0"))
+        self.state = module.Session("test", root / "out", root / "parts", None, 1, 0)
+        handler = module.make_handler(self.state)
+        self.h = handler.__new__(handler)
+        self.h.client_address = ("127.0.0.1", 0)
+        self.h.json = mock.Mock()
+        self.data = b"test-data"
+        self.h.headers = {"Content-Length": str(len(self.data))}
+        self.h.rfile = io.BytesIO(self.data)
+        self.q = dict(fid="abc", index="0", size=str(len(self.data)), name="file",
+                      sha=hashlib.sha256(self.data).hexdigest())
+
+    def test_partial_without_done_is_unconfirmed_in_both_restore_paths(self):
+        for preload in (False, True):
+            with self.subTest(preload=preload):
+                staging = self.state.staging / str(preload)
+                staging.mkdir(parents=True)
+                state = module.Session("test", self.state.out_dir, staging, None, 1, 0)
+                (staging / "abc.part").write_bytes(self.data)
+                (staging / "abc.json").write_text(json.dumps({"size": len(self.data)}))
+                if preload:
+                    state.hydrate({})
+                self.assertEqual(state.lookup("abc")["done"], set())
+                self.assertEqual(state.lookup("abc")["part"].read_bytes(), self.data)
+                self.assertEqual((state.reserved, state.received), (len(self.data), 0))
+
+    def test_simple_interrupted_read_releases_bytes_and_slot(self):
+        self.h.rfile = mock.Mock()
+        self.h.rfile.read.side_effect = [self.data[:3], OSError("interrupted")]
+        self.h.upload_simple(self.q)
+        self.assertEqual((self.state.received, self.state.reserved, self.state.active), (0, 0, 0))
+        self.assertEqual(self.state.incoming_seq, 0)
+        self.assertEqual(list(self.state.staging.iterdir()), [])
+
+    def test_raw_and_chunked_share_quota_and_file_publication(self):
+        self.state.max_bytes = 2 * len(self.data)
+        self.h.upload_simple(self.q)
+        self.h.rfile = io.BytesIO(self.data)
+        self.h.chunk(self.q)
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        self.h.upload_simple(self.q)
+        self.assertEqual(self.h.json.call_args.args[0], 413)
+        self.h.chunk(dict(self.q, fid="over"))
+        self.assertEqual(self.h.json.call_args.args[0], 413)
+        self.h.read_json = lambda: {"fids": ["abc", "abc"]}
+        self.h.finish_upload()
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        self.assertEqual(self.state.incoming_seq, 2)
+        self.assertEqual(self.state.received, self.state.reserved)
+        first, second = self.state.saved
+        self.assertEqual((first["name"], second["name"]), ("file", "file (1)"))
+        self.assertEqual(first.keys(), second.keys())
+        for entry in self.state.saved:
+            self.assertEqual(Path(entry["path"]).read_bytes(), self.data)
+
+    def test_stale_checkpoint_cleanup_does_not_hide_committed_file(self):
+        self.h.chunk(self.q)
+        self.h.read_json = lambda: {"fids": ["abc"]}
+        with mock.patch.object(Path, "unlink", side_effect=OSError("cleanup failed")):
+            self.h.finish_upload()
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        self.assertEqual(self.state.incoming_seq, 1)
+        self.assertIsNone(self.state.lookup("abc"))
+        self.assertEqual(Path(self.state.saved[0]["path"]).read_bytes(), self.data)
+
+    def test_short_writes_are_completed_before_ack(self):
+        write = os.pwrite
+        with mock.patch.object(os, "pwrite", lambda fd, buf, pos: write(fd, buf[:3], pos)):
+            self.h.chunk(self.q)
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        self.h.read_json = lambda: {"fids": ["abc"]}
+        self.h.finish_upload()
+        self.assertEqual(Path(self.state.saved[0]["path"]).read_bytes(), self.data)
+        self.assertEqual(self.state.received, len(self.data))
+        self.assertEqual(self.state.incoming_seq, 1)
+
+    def check_retry(self):
+        f = self.state.files["abc"]
+        self.assertGreaterEqual(self.h.json.call_args.args[0], 500)
+        self.assertFalse(f["busy"] or f["done"] or f["sha"])
+        self.assertEqual(self.state.received, 0)
+        self.assertEqual(json.loads(f["meta"].read_text())["done"], [])
+        self.h.rfile = io.BytesIO(self.data)
+        self.h.chunk(self.q)
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        self.assertEqual(json.loads(f["meta"].read_text())["done"], [0])
+        self.assertEqual(self.state.received, len(self.data))
+
+    def test_zero_progress_write_is_retryable(self):
+        with mock.patch.object(os, "pwrite", return_value=0):
+            self.h.chunk(self.q)
+        self.check_retry()
+
+    def test_failed_checkpoint_is_retryable(self):
+        save = module.save_meta
+
+        def fail_on_completed_chunk(f):
+            if f["done"]:
+                raise OSError("no space")
+            save(f)
+
+        with mock.patch.object(module, "save_meta", fail_on_completed_chunk):
+            self.h.chunk(self.q)
+        self.check_retry()
+
+
+class ChannelTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.env = os.environ.copy()
+        self.env["AGENT_LINK_NOTIFY"] = "0"
+        self.env["XDG_CACHE_HOME"] = str(self.root / "cache")
+        self.env["AGENT_LINK_SESSION_ID"] = "test-session"
+        self.env.pop("PI_WAKE_SESSION_ID", None)
+        self.env.pop("PI_SESSION_ID", None)
+        self.env.pop("PI_CODING_AGENT", None)
+        self.env.pop("PI_WAKE_ACTIVE_SESSION", None)
+        self.env["AGENT_LINK_OUT"] = str(self.root / "out")
+        self.env["AGENT_LINK_STATE_DIR"] = str(self.root / "state")
+        self.tokens = []
+
+    def tearDown(self):
+        for token in self.tokens:
+            self.cli("close", token, "--sender", "test-cleanup")
+            state_file = self.root / "state" / f"{token}.json"
+            try:
+                data = json.loads(state_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {}
+            pid = data.get("pid")
+            if isinstance(pid, int):
+                for _ in range(20):
+                    try:
+                        os.kill(pid, 0)
+                    except OSError:
+                        break
+                    time.sleep(0.05)
+                else:
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except OSError:
+                        pass
+        self.tmp.cleanup()
+
+    def cli(self, *args, timeout=60):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *[str(a) for a in args]],
+            capture_output=True,
+            text=True,
+            env=self.env,
+            timeout=timeout,
+        )
+
+    def cli_json(self, *args, expect=0, timeout=60):
+        result = self.cli(*args, timeout=timeout)
+        self.assertEqual(result.returncode, expect, msg=f"stdout={result.stdout}\nstderr={result.stderr}")
+        return json.loads(result.stdout)
+
+    def start_channel(self, note="", extra=()):
+        data = self.cli_json("receive", "--local", "--detach", "--note", note, *extra)
+        self.tokens.append(data["token"])
+        self.assertTrue(data["link"].startswith("http://127.0.0.1:"))
+        self.assertEqual(data["status"], "waiting")
+        return data
+
+    @unittest.skipUnless(os.environ.get("AGENT_LINK_LIVE_TEST") == "1", "opens public Quick Tunnels")
+    def test_public_quick_tunnel_and_resume(self):
+        self.env["HOME"] = str(self.root)
+        start = time.monotonic()
+        opened = self.cli_json("receive", "--detach", "--note", "live test", timeout=150)
+        created_at = time.monotonic()
+        token, link = opened["token"], opened["link"]
+        self.tokens.append(token)
+        reused = self.cli_json("status", token)
+        print(f"verified invitation: {created_at - start:.2f}s; reuse: {time.monotonic() - created_at:.2f}s", flush=True)
+        self.assertEqual(reused["message"], opened["message"])
+        self.assertTrue(reused["active"])
+        self.assertEqual(opened["mode"], "quick")
+        self.assertFalse(opened["peer_seen"])
+        self.assertRegex(link, r"^https://[a-z0-9-]+\.trycloudflare\.com/" + token + "$")
+        self.assertIn(link, opened["message"])
+
+        def request(path, method="GET", body=None):
+            req = module.client_request(link + path, method=method, data=body)
+            with module.open_http(req, 15) as resp:
+                return resp.status, resp.read()
+
+        self.assertIn(b"/message", request("")[1])
+        code, _ = request("/message", "POST", b'{"text":"before restart"}')
+        self.assertEqual(code, 200)
+        self.assertEqual(self.cli_json("recv", token)["messages"][0]["text"], "before restart")
+        shared = self.root / "hello.txt"
+        shared.write_bytes(b"hello")
+        code, _ = request("/file?name=hello.txt", "PUT", shared.read_bytes())
+        self.assertEqual(code, 200)
+        self.cli_json("stop", token)
+        resumed = self.cli_json("resume", token, timeout=150)
+        self.assertEqual(resumed["mode"], "quick")
+        self.assertTrue(resumed["link_changed"])
+        self.assertNotEqual(resumed["link"], link)
+        self.assertIn(resumed["link"], resumed["message"])
+        self.assertEqual(resumed["token"], token)
+        self.assertEqual(resumed["expires_ts"], opened["expires_ts"])
+        self.assertEqual(resumed["messages"][0]["text"], "before restart")
+        self.cli_json("send", token, "after restart")
+        received = self.cli_json("recv", resumed["link"], "--after", "1")
+        self.assertEqual(received["messages"][0]["text"], "after restart")
+        downloads = self.root / "downloads"
+        self.cli_json("download", resumed["link"], "--out", downloads)
+        self.assertEqual((downloads / shared.name).read_bytes(), shared.read_bytes())
+
+    def test_link_instructions_http_only(self):
+        data = self.start_channel(note="请把发票发来")
+        link = data["link"]
+        code, body, headers = http_request(link)
+        self.assertEqual(code, 200)
+        text = body.decode()
+        self.assertIn("text/markdown", headers.get("Content-Type", ""))
+        self.assertIn("请把发票发来", text)
+        self.assertIn(link, text)
+        self.assertNotIn("client.py", text)
+        self.assertNotIn("python", text.lower())
+        self.assertEqual(data["message"].count("\n"), 0)
+        for endpoint in ("message", "messages", "file", "files", "begin", "chunk", "status", "finish", "close"):
+            self.assertIn(f"{link}/{endpoint}", text)
+
+        code, body, _ = http_request(link + "?format=json")
+        self.assertEqual(code, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload["note"], "请把发票发来")
+        self.assertNotIn("client_py", payload)
+        self.assertIn("请把发票发来", payload["instructions"])
+
+        code, body, _ = http_request(link, headers={"Accept": "application/json"})
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["service"], "agent-link")
+
+        self.assertEqual(http_request(link + "/client.py")[0], 404)
+
+    def test_default_link_supports_large_files_without_a_total_quota(self):
+        link = self.start_channel()["link"]
+        code, body, _ = http_request(link + "?format=json")
+        self.assertEqual(code, 200)
+        info = json.loads(body)
+        self.assertIsNone(info["max_bytes"])
+        limit = 50 * 1024**3
+        self.assertEqual(info["max_file_bytes"], limit)
+        self.assertIn("Total upload limit: unlimited", info["instructions"])
+        self.assertIn("Per-file limit: 50 GiB", info["instructions"])
+        self.assertNotIn("95 MB", info["instructions"])
+
+        code, body, _ = http_request(link + "/begin", "POST", b"{}")
+        self.assertEqual(code, 200)
+        begin = json.loads(body)
+        self.assertIsNone(begin["maxBytes"])
+        self.assertEqual(begin["maxFileBytes"], info["max_file_bytes"])
+
+        # Reserve exactly 50 GiB with one chunk of a sparse file. Another file
+        # must still fit: the cap applies to each file, not their combined size.
+        chunk_size = begin["chunkSize"]
+        last = limit // chunk_size - 1
+        url = f"{link}/chunk?fid=large&index={last}&size={limit}&name=large.bin"
+        code, body, _ = http_request(url, "PUT", b"x" * chunk_size)
+        self.assertEqual(code, 200, body)
+        self.assertEqual(json.loads(body), {"done": 1, "chunks": last + 1})
+        self.assertEqual(http_request(link + "/file?name=more", "PUT", b"x")[0], 200)
+
+    def test_oversized_file_rejected_by_both_endpoints_and_client(self):
+        link = self.start_channel()["link"]
+        size = 50 * 1024**3 + 1
+        last = (size - 1) // module.CHUNK_SIZE
+        url = f"{link}/chunk?fid=over&index={last}&size={size}&name=over.bin"
+        self.assertEqual(http_request(url, "PUT", b"x")[0], 413)
+        headers = {"Content-Length": str(size)}
+        self.assertEqual(http_request(link + "/file?name=over", "PUT", b"", headers)[0], 413)
+
+        path = self.root / "over.bin"
+        with path.open("wb") as f:
+            f.truncate(size)
+        with self.assertRaisesRegex(module.UploadError, "50 GiB"):
+            module.upload_files(link, [str(path)])
+
+    def test_raw_upload_identifies_client_and_preserves_host_role(self):
+        data = self.start_channel()
+        with mock.patch.object(urllib.request, "urlopen", wraps=urllib.request.urlopen) as requests:
+            status, response = module.http_json(
+                data["link"] + "/file?name=test.txt", method="PUT", raw=b"test",
+                headers={"X-Agent-Link-Role": "host"},
+            )
+        self.assertEqual(status, 200, response)
+        self.assertRegex(requests.call_args.args[0].get_header("User-agent", ""), r"^agent-link/")
+        self.assertFalse(self.cli_json("status", data["token"])["peer_seen"])
+
+    def test_bidirectional_messages_files_download_and_close(self):
+        data = self.start_channel(note="发文件并对话")
+        link, token = data["link"], data["token"]
+        out_dir = Path(data["out_dir"])
+
+        peer_file = self.root / "peer.txt"
+        peer_file.write_text("from peer\n", encoding="utf-8")
+        result = self.cli_json("upload", link, "--sender", "peer", str(peer_file))
+        self.assertEqual(result["files"][0]["name"], "peer.txt")
+        self.assertEqual(result["files"][0]["sender"], "peer")
+        self.assertEqual((out_dir / "peer.txt").read_text(encoding="utf-8"), "from peer\n")
+
+        sent = self.cli_json("send", link, "--sender", "peer", "hello host")
+        self.assertEqual(sent["message"]["seq"], 1)
+
+        received = self.cli_json("recv", token, "--after", "0")
+        self.assertEqual(received["messages"][0]["text"], "hello host")
+        self.assertEqual(received["files"][0]["name"], "peer.txt")
+        self.assertEqual(received["files"][0]["path"], str(out_dir / "peer.txt"))
+
+        reply = self.cli_json("send", token, "--sender", "host", "got it")
+        self.assertEqual(reply["message"]["seq"], 2)
+        guest = self.cli_json("recv", link, "--after", "1")
+        self.assertEqual([m["text"] for m in guest["messages"]], ["got it"])
+
+        host_file = self.root / "host.bin"
+        host_file.write_bytes(b"host-data-123")
+        self.cli_json("upload", token, "--sender", "host", str(host_file))
+        guest = self.cli_json("recv", link, "--after", "2")
+        host_entry = next(f for f in guest["files"] if f["name"] == "host.bin")
+        self.assertEqual(host_entry["sender"], "host")
+
+        # Requests arriving through the tunnel (with Cloudflare's client-IP header)
+        # must not reveal local host paths.
+        code, body, _ = http_request(
+            link + "/messages?after=0",
+            headers={"Cf-Connecting-Ip": "203.0.113.10"},
+        )
+        self.assertEqual(code, 200)
+        remote_files = json.loads(body)["files"]
+        self.assertTrue(remote_files)
+        self.assertTrue(all("path" not in f for f in remote_files))
+
+        dl_dir = self.root / "downloads"
+        downloaded = self.cli_json("download", link, "--out", str(dl_dir), "--id", host_entry["id"])
+        self.assertEqual(len(downloaded["files"]), 1)
+        self.assertEqual((dl_dir / "host.bin").read_bytes(), b"host-data-123")
+
+        closed = self.cli_json("close", link, "--sender", "peer")
+        self.assertEqual(closed["status"], "closed")
+        waited = self.cli_json("wait", token, "--timeout", "10")
+        self.assertEqual(waited["status"], "closed")
+        self.assertEqual(waited["closed_by"], "peer")
+        self.assertEqual({f["name"] for f in waited["files"]}, {"peer.txt", "host.bin"})
+        self.assertEqual([m["text"] for m in waited["messages"]], ["hello host", "got it"])
+
+        try:
+            code, body, _ = http_request(link)
+            self.assertEqual(code, 410)
+        except urllib.error.URLError:
+            pass
+
+    def test_chunked_upload_resumes_and_verifies(self):
+        data = self.start_channel(note="大文件")
+        link, token = data["link"], data["token"]
+        size = 9 * 1024 * 1024 + 123
+        content = (b"0123456789abcdef" * ((size // 16) + 1))[:size]
+        path = self.root / "big.bin"
+        path.write_bytes(content)
+        resolved = path.resolve()
+        st = resolved.stat()
+        digest = hashlib.sha256((resolved.name + str(resolved)).encode()).hexdigest()[:10]
+        fid = f"{module.base36(st.st_size)}-{module.base36(int(st.st_mtime))}-{digest}"
+
+        first = content[: module.CHUNK_SIZE]
+        query = urllib.parse.urlencode(
+            {
+                "fid": fid,
+                "index": 0,
+                "size": size,
+                "name": "big.bin",
+                "sender": "peer",
+                "total": size,
+                "count": 1,
+                "sha": hashlib.sha256(first).hexdigest(),
+            }
+        )
+        code, body, _ = http_request(
+            f"{link}/chunk?{query}",
+            method="POST",
+            data=first,
+            headers={"Content-Type": "application/octet-stream"},
+            timeout=120,
+        )
+        self.assertEqual(code, 200, msg=body)
+        self.assertEqual(json.loads(body)["done"], 1)
+
+        result = module.upload_files(link, [str(path)], sender="peer")
+        self.assertEqual(result["files"][0]["name"], "big.bin")
+        self.assertEqual(result["files"][0]["size"], size)
+        self.assertEqual(result["files"][0]["sender"], "peer")
+
+        state = self.cli_json("status", token)
+        out_path = Path(state["files"][0]["path"])
+        self.assertEqual(out_path.name, "big.bin")
+        self.assertEqual(hashlib.sha256(out_path.read_bytes()).hexdigest(), hashlib.sha256(content).hexdigest())
+        # The pre-uploaded first chunk must have been reused, not sent twice.
+        self.assertEqual(state["received_bytes"], size)
+        staging = Path(data["staging"])
+        leftovers = list(staging.glob("*.part")) + list(staging.glob("*.json"))
+        self.assertEqual(leftovers, [])
+
+    def test_stop_resume_preserves_link_history_and_offline_close(self):
+        data = self.start_channel(note="resume lifecycle", extra=("--parallel", "2", "--idle", "3", "--expire", "9"))
+        link, token = data["link"], data["token"]
+        peer_file = self.root / "before.txt"
+        peer_file.write_text("before", encoding="utf-8")
+        self.cli_json("upload", link, "--sender", "peer", str(peer_file))
+        self.cli_json("send", link, "--sender", "peer", "before stop")
+
+        stopped = self.cli_json("stop", token)
+        self.assertEqual(stopped["status"], "stopped")
+        self.assertTrue(stopped["stopped"])
+        self.assertFalse(stopped["process_alive"])
+
+        resumed = self.cli_json("resume", token)
+        self.assertEqual(resumed["status"], "active")
+        self.assertEqual(resumed["link"], link)
+        self.assertFalse(resumed["link_changed"])
+        self.assertEqual((resumed["parallel"], resumed["idle_hours"]), (2, 3))
+        self.assertEqual(resumed["idle_expires_ts"] - resumed["last_activity_ts"], 3 * 3600)
+        for key in ("message", "max_bytes", "parallel", "idle_hours", "expires_ts"):
+            self.assertEqual(resumed[key], data[key], key)
+        self.assertEqual([m["text"] for m in resumed["messages"]], ["before stop"])
+        self.assertEqual([f["name"] for f in resumed["files"]], ["before.txt"])
+
+        self.cli_json("send", link, "--sender", "peer", "after resume")
+        received = self.cli_json("recv", token, "--after", "0")
+        self.assertEqual([m["text"] for m in received["messages"]], ["before stop", "after resume"])
+        self.assertEqual(received["files"][0]["name"], "before.txt")
+
+        self.cli_json("stop", token)
+        closed = self.cli_json("close", token, "--sender", "host")
+        self.assertEqual(closed["status"], "closed")
+        self.assertTrue(closed["offline"])
+        cannot_resume = self.cli("resume", token)
+        self.assertEqual(cannot_resume.returncode, 1)
+        self.assertIn("closed", json.loads(cannot_resume.stdout)["error"])
+
+    def test_active_and_peer_seen_follow_session_activity(self):
+        data = self.start_channel(note="who is there")
+        link, token = data["link"], data["token"]
+        self.assertEqual(data["status"], "waiting")
+        self.assertTrue(data["active"])
+        self.assertFalse(data["peer_seen"])
+
+        # Host commands addressed by token are host activity, not peer presence.
+        self.cli_json("send", token, "--sender", "host", "hello peer")
+        self.cli_json("recv", token, "--after", "0")
+        state = self.cli_json("status", token)
+        self.assertEqual(state["status"], "waiting")
+        self.assertTrue(state["active"])
+        self.assertFalse(state["peer_seen"])
+        self.assertIsNone(state["last_peer_activity_ts"])
+
+        # Opening the link is peer activity and flips the session to active.
+        code, _, _ = http_request(link)
+        self.assertEqual(code, 200)
+        state = self.cli_json("status", token)
+        self.assertEqual(state["status"], "active")
+        self.assertTrue(state["active"])
+        self.assertTrue(state["peer_seen"])
+        self.assertIsNotNone(state["last_peer_activity_ts"])
+        self.assertIsNotNone(state["last_peer_activity_at"])
+
+        # wait keeps watching an active session and reports timeout while live.
+        waited = self.cli("wait", token, "--timeout", "0.1", "--interval", "0.05")
+        self.assertEqual(waited.returncode, 124)
+        self.assertEqual(json.loads(waited.stdout)["status"], "active")
+
+        # Stopping makes active false but preserves peer_seen for resume.
+        stopped = self.cli_json("stop", token)
+        self.assertEqual(stopped["status"], "stopped")
+        self.assertFalse(stopped["active"])
+        self.assertTrue(stopped["peer_seen"])
+
+        resumed = self.cli_json("resume", token)
+        self.assertEqual(resumed["status"], "active")
+        self.assertTrue(resumed["active"])
+        self.assertTrue(resumed["peer_seen"])
+
+        closed = self.cli_json("close", token, "--sender", "host")
+        self.assertEqual(closed["status"], "closed")
+        final = self.cli_json("status", token)
+        self.assertFalse(final["active"])
+        self.assertEqual(final["status"], "closed")
+
+    def test_resume_keeps_partial_chunk_progress(self):
+        size = module.CHUNK_SIZE + 100
+        data = self.start_channel(extra=("--max-gb", str((size + 3) / 1024**3)))
+        link, token = data["link"], data["token"]
+        fid = "a1b2c3d4e5f6a7b8"
+        first = b"x" * module.CHUNK_SIZE
+        second = b"y" * 100
+        code, body, _ = http_request(
+            f"{link}/chunk?fid={fid}&index=0&size={size}&name=big.bin&sender=peer&count=1&total={size}",
+            method="POST",
+            data=first,
+        )
+        self.assertEqual(code, 200, msg=body)
+
+        self.cli_json("stop", token)
+        other = self.start_channel()
+        self.assertEqual(self.cli_json("status", "--token", token)["token"], token)
+        self.cli_json("stop", other["token"])
+        self.assertEqual(self.cli_json("resume", other["token"])["received_bytes"], 0)
+
+        resumed = self.cli_json("resume", token)
+        self.assertEqual(resumed["link"], link)
+        # The full partial file must count before any request looks up its FID.
+        self.assertEqual(resumed["max_bytes"], size + 3)
+        self.assertEqual(resumed["received_bytes"], len(first))
+        self.assertEqual(http_request(link + "/file?name=over", "PUT", b"four")[0], 413)
+        reply = self.root / "reply.txt"
+        reply.write_text("ack")
+        self.cli_json("upload", token, reply)
+        code, body, _ = http_request(
+            f"{link}/status",
+            method="POST",
+            data=json.dumps({"fids": [fid]}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code, 200, msg=body)
+        self.assertEqual(json.loads(body)["files"][fid], [0])
+
+        code, body, _ = http_request(
+            f"{link}/chunk?fid={fid}&index=1&size={size}&name=big.bin&sender=peer&count=1&total={size}",
+            method="POST",
+            data=second,
+        )
+        self.assertEqual(code, 200, msg=body)
+        code, body, _ = http_request(
+            f"{link}/finish",
+            method="POST",
+            data=json.dumps({"fids": [fid]}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code, 200, msg=body)
+        saved = json.loads(body)["files"][0]
+        dest = Path(saved["path"])
+        self.assertEqual(dest.stat().st_size, size)
+        self.assertEqual(dest.read_bytes(), first + second)
+
+    def test_resume_keeps_total_upload_limit(self):
+        data = self.start_channel(extra=("--max-gb", str(1024 / 1024**3)))
+        url = data["link"] + "/file?name=a.bin"
+        self.assertEqual(http_request(url, "PUT", b"a" * 800)[0], 200)
+        self.cli_json("stop", data["token"])
+        self.cli_json("resume", data["token"])
+        self.assertEqual(http_request(url, "PUT", b"b" * 800)[0], 413)
+        self.assertEqual(http_request(url, "PUT", b"b" * 224)[0], 200)
+
+    def test_live_owner_wins_over_stale_idle_deadline(self):
+        data = self.start_channel(extra=("--idle", "0.0006"))
+        token = data["token"]
+        for _ in range(5):
+            time.sleep(0.65)
+            self.assertEqual(http_request(data["link"])[0], 200)
+        self.assertTrue(self.cli_json("status", token)["active"])
+        self.assertIn("running", self.cli_json("resume", token, expect=1)["error"])
+        self.assertEqual(self.cli_json("status", token)["status"], "active")
+
+    def test_stopped_expiry_agrees_for_status_wait_and_resume(self):
+        for key in ("expires_ts", "idle_expires_ts"):
+            token = self.start_channel()["token"]
+            self.cli_json("stop", token)
+            path = self.root / "state" / (token + ".json")
+            snapshot = json.loads(path.read_text())
+            snapshot[key] = time.time() - 1
+            path.write_text(json.dumps(snapshot))
+            for cmd in ("status", "wait", "resume"):
+                data = self.cli_json(cmd, token, expect=0 if cmd == "status" else 1)
+                self.assertEqual(data["status"], "expired")
+                self.assertIn("idle" if key.startswith("idle") else "expired", data["error"])
+
+    def test_idle_timeout_expires_and_resume_rejects_expired(self):
+        data = self.start_channel(extra=("--idle", "0.0001", "--expire", "0"))
+        token = data["token"]
+        state_file = self.root / "state" / f"{token}.json"
+        deadline = time.time() + 5
+        state = {}
+        while time.time() < deadline:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            if state.get("status") == "expired":
+                break
+            time.sleep(0.1)
+        self.assertEqual(state.get("status"), "expired")
+        self.assertIn("idle", state.get("error", ""))
+
+        waited = self.cli("wait", token, "--timeout", "1", "--interval", "0.1")
+        self.assertEqual(waited.returncode, 1)
+        self.assertEqual(json.loads(waited.stdout)["status"], "expired")
+
+        resumed = self.cli("resume", token)
+        self.assertEqual(resumed.returncode, 1)
+        self.assertEqual(json.loads(resumed.stdout).get("status"), "expired")
+        self.assertIn("idle", json.loads(resumed.stdout)["error"])
+
+    def test_message_pagination_does_not_skip_after_first_page(self):
+        data = self.start_channel()
+        link = data["link"]
+        total = 503
+        for i in range(1, total + 1):
+            code, body, _ = http_request(
+                f"{link}/message",
+                method="POST",
+                data=json.dumps({"sender": "peer", "text": f"m{i}"}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            self.assertEqual(code, 200, msg=body)
+        code, body, _ = http_request(link + "/messages?after=0")
+        self.assertEqual(code, 200)
+        page = json.loads(body)
+        self.assertEqual(len(page["messages"]), 500)
+        self.assertEqual(page["messages"][0]["seq"], 1)
+        self.assertEqual(page["next"], 500)
+
+        code, body, _ = http_request(f"{link}/messages?after={page['next']}")
+        page2 = json.loads(body)
+        self.assertEqual([m["seq"] for m in page2["messages"]], [501, 502, 503])
+        self.assertEqual(page2["next"], 503)
+
+        code, body, _ = http_request(f"{link}/messages?after=503")
+        page3 = json.loads(body)
+        self.assertEqual(page3["messages"], [])
+        self.assertEqual(page3["next"], 503)
+
+    def test_simple_upload_sanitizes_checksum_and_collisions(self):
+        data = self.start_channel()
+        link, token = data["link"], data["token"]
+
+        def put(name, body, sha=None):
+            params = {"name": name, "sender": "peer"}
+            if sha is not None:
+                params["sha"] = sha
+            code, response, _ = http_request(
+                f"{link}/file?{urllib.parse.urlencode(params)}",
+                method="PUT",
+                data=body,
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            return code, json.loads(response)
+
+        code, first = put("../evil.txt", b"one")
+        self.assertEqual(code, 200)
+        self.assertEqual(first["file"]["name"], "evil.txt")
+        code, second = put("../evil.txt", b"two", sha=hashlib.sha256(b"two").hexdigest())
+        self.assertEqual(code, 200)
+        self.assertEqual(second["file"]["name"], "evil (1).txt")
+
+        code, bad = put("bad.txt", b"abc", sha="0" * 64)
+        self.assertEqual(code, 422)
+        self.assertIn("checksum", bad["error"])
+
+        files = self.cli_json("status", token)["files"]
+        self.assertEqual({f["name"] for f in files}, {"evil.txt", "evil (1).txt"})
+        self.assertEqual((Path(data["out_dir"]) / "evil.txt").read_bytes(), b"one")
+        self.assertEqual((Path(data["out_dir"]) / "evil (1).txt").read_bytes(), b"two")
+
+    def test_http_wait_for_files_and_messages_without_scripts(self):
+        link = self.start_channel()["link"]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(http_request, link + "/messages?wait=5")
+            time.sleep(0.2)
+            self.assertFalse(pending.done())
+            self.assertEqual(http_request(link + "/file?name=example", "PUT", b"bytes")[0], 200)
+            first = json.loads(pending.result(timeout=2)[1])
+            self.assertEqual((first["next"], first["next_files"]), (0, 1))
+            self.assertEqual(first["files"][0]["name"], "example")
+            pending = pool.submit(http_request, link + "/messages?after=0&after_files=1&wait=5")
+            time.sleep(0.2)
+            self.assertFalse(pending.done())
+            self.assertEqual(http_request(link + "/message", "POST", b'{"text":"done"}')[0], 200)
+            second = json.loads(pending.result(timeout=2)[1])
+            self.assertEqual((second["next"], second["next_files"]), (1, 1))
+            self.assertEqual(second["messages"][0]["text"], "done")
+            idle = json.loads(http_request(link + "/messages?after=1&after_files=1&wait=0.1")[1])
+            self.assertTrue(idle["timeout"])
+
+    def test_incoming_wait_and_desktop_notification(self):
+        notifications = self.root / "calls"
+        stub = self.root / "notify-send"
+        stub.write_text("#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\n"
+                        "with Path(__file__).with_name('calls').open('a') as f: print(sys.argv[1:], file=f)\n")
+        stub.chmod(0o700)
+        self.env.update(AGENT_LINK_NOTIFY="1", PATH=str(self.root) + os.pathsep + self.env["PATH"])
+        data = self.start_channel()
+        token, link = data["token"], data["link"]
+        self.cli_json("send", token, "host message")
+        reply = self.root / "host.txt"
+        reply.write_text("private contents")
+        self.cli_json("upload", token, reply)
+        http_request(link)
+        self.cli_json("wait", token, "--incoming", "--timeout", "0", expect=124)
+        self.assertFalse(notifications.exists())
+
+        with subprocess.Popen([sys.executable, str(SCRIPT), "wait", token, "--incoming",
+                               "--timeout", "5", "--interval", "0.05"],
+                              env=self.env, stdout=subprocess.PIPE, text=True) as watcher:
+            time.sleep(0.2)
+            self.assertIsNone(watcher.poll())
+            code, _, _ = http_request(link + "/file?name=private.png", "PUT", b"data")
+            self.assertEqual(code, 200)
+            result = json.loads(watcher.communicate(timeout=3)[0])
+        self.assertEqual(result["next"], 1)
+        self.assertEqual(result["messages"], [])
+        self.assertEqual(Path(result["files"][0]["path"]).read_bytes(), b"data")
+        self.assertIn("uploaded_at", result["files"][0])
+        received = self.cli_json("recv", token, "--after", "1", "--after-files", "1", "--wait", "0.2")
+        self.assertNotIn("timeout", received)
+        self.assertEqual(received["next_files"], 2)
+        self.cli_json("stop", token)
+        self.cli_json("resume", token)
+        self.cli_json("wait", token, "--incoming", "--after", "1", "--timeout", "0", expect=124)
+        self.cli_json("send", link, "private message")
+        self.cli_json("upload", link, reply)
+        self.cli_json("close", link)
+        result = self.cli_json("wait", token, "--incoming", "--after", "1")
+        self.assertEqual(result["next"], 3)
+        self.assertEqual([m["text"] for m in result["messages"]], ["private message"])
+        self.assertEqual(len(result["files"]), 1)
+        self.assertEqual(result["status"], "closed")
+        for _ in range(30):
+            if notifications.exists() and len(notifications.read_text().splitlines()) == 3:
+                break
+            time.sleep(0.05)
+        calls = notifications.read_text()
+        self.assertEqual(len(calls.splitlines()), 3)
+        self.assertNotIn("private", calls)
+        self.assertNotIn(token, calls)
+
+    def test_limits_message_validation_and_wait_timeout(self):
+        data = self.start_channel(extra=("--max-gb", "0.000001"))
+        link, token = data["link"], data["token"]
+        path = self.root / "too-big.bin"
+        path.write_bytes(b"x" * 4096)
+
+        result = self.cli("upload", link, "--sender", "peer", str(path))
+        self.assertEqual(result.returncode, 1)
+        payload = json.loads(result.stdout)
+        self.assertFalse(payload["ok"])
+        self.assertIn("exceed", payload["error"])
+
+        code, body, _ = http_request(
+            f"{link}/file?name=big.bin",
+            method="PUT",
+            data=b"x" * 4096,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        self.assertEqual(code, 413)
+
+        code, body, _ = http_request(
+            f"{link}/message",
+            method="POST",
+            data=json.dumps({"sender": "peer", "text": ""}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code, 400)
+
+        code, body, _ = http_request(
+            f"{link}/message",
+            method="POST",
+            data=json.dumps({"sender": "peer", "text": "x" * (module.MAX_MESSAGE_BYTES + 1)}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(code, 413)
+
+        got = self.cli_json("recv", link, "--wait", "0.2", "--interval", "0.05")
+        self.assertTrue(got["timeout"])
+        self.assertEqual(got["messages"], [])
+
+        timed_out = self.cli("wait", token, "--timeout", "0.2", "--interval", "0.05")
+        self.assertEqual(timed_out.returncode, 124)
+        self.assertTrue(json.loads(timed_out.stdout)["timeout"])
+
+    def test_local_session_message_is_forwardable_chinese_invitation(self):
+        data = self.start_channel(note="请把发票发来")
+        message, link = data["message"], data["link"]
+        self.assertIsInstance(message, str)
+        self.assertEqual(message.count("\n"), 0)
+        self.assertIn(link, message)
+        self.assertIn("链接", message)
+        self.assertIn("请把发票发来", message)
+        self.assertTrue(any("\u4e00" <= ch <= "\u9fff" for ch in message))
+        self.assertEqual(message.count("http://"), 1)
+        self.assertTrue(message.endswith(link))
+
+    def test_session_id_receipt_routing_isolation_and_redaction(self):
+        data = self.start_channel(note="收据路由")
+        link, token = data["link"], data["token"]
+        inbox = self.root / "cache" / "pi-wake" / "inbox"
+        session_inbox = inbox / "test-session"
+
+        host_send = "host secret message"
+        host_file = self.root / "host-secret.txt"
+        host_file.write_text("host data", encoding="utf-8")
+        self.cli_json("send", token, "--sender", "host", host_send)
+        self.cli_json("upload", token, "--sender", "host", str(host_file))
+        self.cli_json("recv", token, "--after", "0")
+        self.assertFalse(session_inbox.exists())
+
+        peer_message = "这是私密消息内容-XYZ"
+        peer_file = self.root / "秘密文件名-XYZ.txt"
+        peer_file.write_text("peer data", encoding="utf-8")
+        self.cli_json("send", link, "--sender", "peer", peer_message)
+        self.cli_json("upload", link, "--sender", "peer", str(peer_file))
+        self.cli_json("send", token, "--sender", "host", "another host message")
+        self.cli_json("upload", token, "--sender", "host", str(host_file))
+
+        receipts = sorted(session_inbox.glob("*.json"))
+        self.assertEqual(len(receipts), 2)
+        payloads = []
+        for receipt_file in receipts:
+            text = receipt_file.read_text(encoding="utf-8")
+            payload = json.loads(text)
+            payloads.append(payload)
+            for secret in (token, peer_message, peer_file.name):
+                self.assertNotIn(secret, text)
+                self.assertNotIn(secret, receipt_file.name)
+                self.assertNotIn(secret, str(receipt_file))
+            self.assertEqual(payload["source"], "agent-link")
+            self.assertEqual(payload["channel"], token[:8])
+            self.assertEqual(len(payload["channel"]), 8)
+            self.assertIsInstance(payload["time"], int)
+            self.assertNotIsInstance(payload["time"], bool)
+            self.assertEqual(receipt_file.name, f'{payload["channel"]}-{payload["next"]}.json')
+        self.assertEqual(sorted(p["kind"] for p in payloads), ["file", "message"])
+        self.assertTrue(all(p["count"] == 1 for p in payloads))
+
+        previous_env = self.env
+        self.env = previous_env.copy()
+        self.env["AGENT_LINK_SESSION_ID"] = "other-session"
+        try:
+            other = self.start_channel(note="隔离会话")
+            self.cli_json("send", other["link"], "--sender", "peer", "隔离消息")
+        finally:
+            self.env = previous_env
+        other_receipts = sorted((inbox / "other-session").glob("*.json"))
+        self.assertEqual(len(other_receipts), 1)
+        other_payload = json.loads(other_receipts[0].read_text(encoding="utf-8"))
+        self.assertEqual(other_payload["kind"], "message")
+        self.assertEqual(len(sorted(session_inbox.glob("*.json"))), 2)
+        other_text = other_receipts[0].read_text(encoding="utf-8")
+        self.assertNotIn(peer_message, other_text)
+        self.assertNotIn(peer_file.name, other_text)
+
+    def test_receipt_session_fallback_order_and_explicit_empty(self):
+        cache = self.root / "cache"
+        base_env = {k: v for k, v in os.environ.items()
+                    if k not in ("AGENT_LINK_SESSION_ID", "PI_WAKE_SESSION_ID", "PI_SESSION_ID")}
+        base_env["XDG_CACHE_HOME"] = str(cache)
+        cases = [
+            ({"PI_SESSION_ID": "pi-session"}, "pi-session", "only-pi1"),
+            ({"PI_WAKE_SESSION_ID": "wake-session", "PI_SESSION_ID": "pi-session"},
+             "wake-session", "wake-wi1"),
+            ({"AGENT_LINK_SESSION_ID": "link-session",
+              "PI_WAKE_SESSION_ID": "wake-session", "PI_SESSION_ID": "pi-session"},
+             "link-session", "link-wi1"),
+        ]
+        for extra, expected, channel in cases:
+            with mock.patch.dict(os.environ, {**base_env, **extra}, clear=True):
+                module.queue_receipt(channel + "-secret", "message", 2, 3)
+            receipt = cache / "pi-wake" / "inbox" / expected / f"{channel}-3.json"
+            payload = json.loads(receipt.read_text(encoding="utf-8"))
+            self.assertEqual(payload["source"], "agent-link")
+            self.assertEqual(payload["channel"], channel)
+            self.assertEqual(payload["kind"], "message")
+            self.assertEqual(payload["count"], 2)
+            self.assertEqual(payload["next"], 3)
+
+        disabled_envs = [
+            {"AGENT_LINK_SESSION_ID": "", "PI_WAKE_SESSION_ID": "wake-session",
+             "PI_SESSION_ID": "pi-session"},
+            {"PI_WAKE_SESSION_ID": "", "PI_SESSION_ID": "pi-session"},
+        ]
+        before = set((cache / "pi-wake" / "inbox").rglob("*.json"))
+        for extra in disabled_envs:
+            with mock.patch.dict(os.environ, {**base_env, **extra}, clear=True):
+                module.queue_receipt("disabled-channel", "file", 1, 1)
+        self.assertEqual(set((cache / "pi-wake" / "inbox").rglob("*.json")), before)
+        self.assertFalse((cache / "agent-link").exists())
+
+    def test_pi_host_rejects_disabled_or_misdirected_receipts(self):
+        self.env.update(PI_CODING_AGENT="true", PI_SESSION_ID="current", PI_WAKE_ACTIVE_SESSION="current")
+        for override in ("", "other", None):
+            if override is None:
+                self.env.pop("AGENT_LINK_SESSION_ID")
+                self.env["PI_WAKE_SESSION_ID"] = "other"
+            else:
+                self.env["AGENT_LINK_SESSION_ID"] = override
+            result = self.cli_json("receive", "--local", "--detach", expect=1)
+            self.assertIn("SESSION_ID", result["error"])
+            self.assertNotIn("link", result)
+
+    def test_pi_cannot_resume_with_another_sessions_listener(self):
+        data = self.start_channel()
+        token = data["token"]
+        self.cli_json("stop", token)
+        self.env.update(PI_CODING_AGENT="true", PI_SESSION_ID="test-session", PI_WAKE_ACTIVE_SESSION="other")
+        denied = self.cli_json("resume", token, expect=1)
+        self.assertTrue(denied["needs_pi_wake"])
+        self.assertEqual(self.cli_json("status", token)["status"], "stopped")
+        self.env["PI_WAKE_ACTIVE_SESSION"] = "test-session"
+        self.assertTrue(self.cli_json("resume", token)["active"])
+
+    def test_empty_session_id_disables_receipts(self):
+        self.env["AGENT_LINK_SESSION_ID"] = ""
+        self.env["PI_WAKE_SESSION_ID"] = "pi-wake-fallback-must-not-be-used"
+        self.env["PI_SESSION_ID"] = "pi-fallback-must-not-be-used"
+        data = self.start_channel()
+        link = data["link"]
+        peer_file = self.root / "peer.txt"
+        peer_file.write_text("data", encoding="utf-8")
+        self.cli_json("send", link, "--sender", "peer", "message")
+        self.cli_json("upload", link, "--sender", "peer", str(peer_file))
+        inbox = self.root / "cache" / "pi-wake" / "inbox"
+        receipts = list(inbox.rglob("*.json")) if inbox.exists() else []
+        self.assertEqual(receipts, [])
+        self.assertFalse((inbox / "pi-wake-fallback-must-not-be-used").exists())
+        self.assertFalse((inbox / "pi-fallback-must-not-be-used").exists())
+        self.assertFalse((self.root / "cache" / "agent-link").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
