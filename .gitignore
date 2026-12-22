@@ -4,6 +4,6 @@ __pycache__/
 *.checkpoint.json
 *.part
 
-node_modules/
+node_modules
 .pi/git/
 .pi/npm/

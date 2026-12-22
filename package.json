@@ -1,0 +1,31 @@
+{
+  "name": "pibuff",
+  "version": "0.3.2",
+  "description": "Give your Pi a buff. Pick and install skills, prompts and extensions from pi-buff.",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/norepfy/pi-buff.git"
+  },
+  "bin": {
+    "pibuff": "cli/pibuff.mjs"
+  },
+  "files": [
+    "cli",
+    ".gitmodules",
+    "skills",
+    "!skills/**/__pycache__",
+    "!skills/**/*.pyc",
+    "!skills/herdr-delegation",
+    "prompts/**/*.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/cli/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.12.0"
+  },
+  "dependencies": {
+    "@clack/prompts": "^1.8.1"
+  }
+}

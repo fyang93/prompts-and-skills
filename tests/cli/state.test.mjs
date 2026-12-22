@@ -1,0 +1,267 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { resources } from "../../cli/catalog.mjs";
+import { install, installation, installationScopes, uninstall } from "../../cli/install.mjs";
+import { changes, picker, resourceLabel } from "../../cli/ui.mjs";
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "pibuff-state-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const project = join(dir, "project");
+  const home = join(dir, "user");
+  const scopes = installationScopes(project, home);
+  // Keep even custom global Pi and XDG paths inside the test.
+  const [local, global] = scopes;
+  global.dir = join(home, "custom");
+  global.lock = join(global.agents, ".skill-lock.json");
+  const skill = { name: "demo", description: "Example", kind: "skills", source: join(dir, "kit") };
+  mkdirSync(skill.source);
+  const write = (dir, text) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "SKILL.md"), text);
+  };
+  write(skill.source, "original");
+  const target = join(local.agents, "skills/demo");
+  const legacy = join(local.dir, "skills/demo");
+  return { project, scopes, local, global, skill, write, target, legacy };
+}
+
+test("the picker sees both scopes, legacy Pi skills and external installs without writing", async t => {
+  const { project, scopes, local, global, skill, write, target, legacy } = fixture(t);
+  write(legacy, "original");
+  write(join(global.agents, "skills/demo"), "original");
+  assert.match(resourceLabel(skill, scopes), /Project: current.*Global: current/);
+  assert.equal(await install(skill, local), "unchanged");
+  assert.equal(await install(skill, global), "unchanged");
+  assert.deepEqual(readdirSync(project), [".pi"]);
+  assert.ok(!existsSync(target));
+  assert.ok(!existsSync(global.dir));
+  assert.deepEqual(readdirSync(join(global.agents, "skills")), ["demo"]);
+  assert.equal(installation(skill, local).path, legacy);
+});
+
+test("only a known baseline distinguishes an update from local edits; neither is overwritten", async t => {
+  const { local, skill, write, target, legacy } = fixture(t);
+  assert.equal(await install(skill, local), "installed");
+  write(skill.source, "upstream");
+  assert.equal(installation(skill, local).status, "update available");
+  assert.match(await install(skill, local), /skipped: update available/);
+  assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "original");
+  write(target, "custom");
+  assert.equal(installation(skill, local).status, "modified");
+  await assert.rejects(install(skill, local), /modified/);
+  assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "custom");
+  assert.ok(!existsSync(legacy));
+  assert.ok(!existsSync(local.dir));
+});
+
+test("external skills: unknown baseline, npx skills v2 hash and unrelated same-name lock", async t => {
+  const { local, skill, write, target } = fixture(t);
+  write(target, "original");
+  write(skill.source, "upstream");
+  assert.equal(installation(skill, local).status, "unknown");
+  await assert.rejects(install(skill, local), /unknown/);
+
+  const demo = {
+    source: "norepfy/pi-kit", sourceType: "github", skillPath: "skills/demo/SKILL.md",
+    computedHash: "6dfba090e0c43ded7b8e261b79ff801e760ac5a6e02eae2b8507b74bb50aad7e",
+  };
+  const save = () => writeFileSync(local.lock, JSON.stringify({ version: 2, skills: { demo } }));
+  save();
+  assert.equal(installation(skill, local).status, "update available");
+  write(target, "edited");
+  assert.equal(installation(skill, local).status, "modified");
+  write(target, "upstream");
+  demo.source = "other/repo";
+  save();
+  await assert.rejects(install(skill, local), /different source/);
+  assert.deepEqual(readdirSync(join(local.agents, "skills")), ["demo"]);
+});
+
+test("project and global copies are independent; old paths and settings are never written", async t => {
+  const { local, global, skill, legacy, target } = fixture(t);
+  mkdirSync(local.dir, { recursive: true });
+  writeFileSync(join(local.dir, "settings.json"), '{"theme":"dark"}');
+  assert.equal(await install(skill, global), "installed");
+  assert.equal(installation(skill, local).status, "new");
+  assert.equal(await install(skill, local), "installed");
+  assert.ok(existsSync(target) && existsSync(join(global.agents, "skills/demo/SKILL.md")));
+  assert.ok(!existsSync(legacy) && !existsSync(global.dir));
+  assert.deepEqual(readdirSync(local.dir), ["settings.json"]);
+  assert.equal(readFileSync(join(local.dir, "settings.json"), "utf8"), '{"theme":"dark"}');
+});
+
+test("never copy through a symlinked .agents or skills directory", async t => {
+  const { local, skill, project } = fixture(t);
+  mkdirSync(project);
+  symlinkSync(skill.source, local.agents);
+  await assert.rejects(install(skill, local), /symlink/);
+  rmSync(local.agents);
+  mkdirSync(local.agents);
+  symlinkSync(skill.source, join(local.agents, "skills"));
+  await assert.rejects(install(skill, local), /symlink/);
+  assert.deepEqual(readdirSync(skill.source), ["SKILL.md"]);
+});
+
+test("configured paths and filtered Git packages are recognized before a mixed install", async t => {
+  const { local, skill, project, target } = fixture(t);
+  mkdirSync(local.dir, { recursive: true });
+  cpSync(skill.source, join(project, "skills/demo"), { recursive: true });
+  const pkg = { kind: "packages", name: "pi-wake", source: "git:github.com/norepfy/pi-wake" };
+  const settings = JSON.stringify({ skills: ["../skills/demo/SKILL.md"], packages: [{ source: pkg.source, skills: [] }] });
+  writeFileSync(join(local.dir, "settings.json"), settings);
+  assert.equal(await install(skill, local), "unchanged");
+  assert.ok(!existsSync(target));
+  assert.equal(await install(pkg, local), "skipped: already registered");
+  assert.equal(readFileSync(join(local.dir, "settings.json"), "utf8"), settings);
+  writeFileSync(join(local.dir, "settings.json"), JSON.stringify({ packages: [{ source: pkg.source, extensions: [] }] }));
+  await assert.rejects(install(pkg, local), /disabled/);
+});
+
+test("skill discovery descends into categories but stops at a parent SKILL.md", async t => {
+  const { local, global, scopes, skill, project, target } = fixture(t);
+  const root = join(project, "library");
+  const group = join(root, "nested/tools");
+  const path = join(group, "demo");
+  cpSync(skill.source, path, { recursive: true });
+  mkdirSync(local.dir);
+  writeFileSync(join(local.dir, "settings.json"), '{"skills":["../library"]}');
+  assert.deepEqual(picker([skill], scopes, local).initialValues, [skill]);
+  assert.deepEqual(picker([skill], scopes, global).initialValues, []);
+  assert.equal(installation(skill, local).path, path);
+  assert.equal(await install(skill, local), "unchanged");
+  await assert.rejects(uninstall(skill, local), /Externally managed/);
+  assert.ok(!existsSync(target));
+  writeFileSync(join(group, "SKILL.md"), "parent");
+  assert.equal(installation(skill, local).status, "new");
+  cpSync(skill.source, join(global.agents, "skills/category/demo"), { recursive: true });
+  assert.deepEqual(picker([skill], scopes, global).initialValues, [skill]);
+});
+
+test("local package references use the checkout origin, never its name alone", async t => {
+  const { project, scopes, local, global } = fixture(t);
+  const item = resources.find(item => item.name === "pi-search");
+  const cwd = join(project, "packages/pi-search");
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(local.dir);
+  const settings = join(local.dir, "settings.json");
+  const entry = { source: "../packages/pi-search" };
+  const config = JSON.stringify({ packages: [entry] });
+  writeFileSync(settings, config);
+  writeFileSync(join(cwd, "package.json"), '{"name":"@norepfy/pi-search"}');
+  const git = (...args) => execFileSync("git", args, { cwd });
+  git("init", "-q");
+  git("remote", "add", "origin", "https://github.com/other/pi-search.git");
+  assert.equal(installation(item, local).status, "different source");
+  assert.deepEqual(picker([item], scopes, local).initialValues, []);
+  git("remote", "set-url", "origin", "git@github.com:norepfy/pi-search.git");
+  assert.deepEqual(picker([item], scopes, local).initialValues, [item]);
+  assert.deepEqual(picker([item], scopes, global).initialValues, []);
+  assert.equal(installation(item, local).managed, false);
+  assert.match(await install(item, local), /already registered/);
+  await assert.rejects(uninstall(item, local), /Externally managed/);
+  assert.equal(readFileSync(settings, "utf8"), config);
+  assert.ok(existsSync(join(cwd, "package.json")));
+  writeFileSync(settings, JSON.stringify({ packages: [{ ...entry, extensions: [] }] }));
+  assert.equal(installation(item, local).status, "disabled");
+});
+
+test("configured prompt directories preselect nested templates without installing duplicate files", async t => {
+  const { project, local, global, scopes } = fixture(t);
+  const prompts = resources.filter(item => item.kind === "prompts");
+  mkdirSync(local.dir, { recursive: true });
+  cpSync("prompts", join(project, "prompts"), { recursive: true });
+  writeFileSync(join(local.dir, "settings.json"), '{"prompts":["../prompts"]}');
+  assert.deepEqual(picker(prompts, scopes, local).initialValues.map(item => item.name), prompts.map(item => item.name));
+  assert.deepEqual(picker(prompts, scopes, global).initialValues, []);
+  const item = prompts.find(item => item.name === "sharpen");
+  const path = join(project, "prompts/poteto/sharpen.md");
+  assert.equal(installation(item, local).path, path);
+  assert.equal(await install(item, local), "unchanged");
+  await assert.rejects(uninstall(item, local), /Externally managed/);
+  assert.ok(existsSync(path));
+  assert.ok(!existsSync(join(local.dir, "prompts")));
+});
+
+test("prompt recursion is limited to configured directories and skips hidden and symlinked trees", t => {
+  const { project, local } = fixture(t);
+  const item = resources.find(item => item.kind === "prompts" && item.name === "sharpen");
+  const library = join(project, "library");
+  mkdirSync(library, { recursive: true });
+  for (const dir of [join(local.dir, "prompts/nested"), join(library, ".hidden"), join(library, "node_modules")]) {
+    mkdirSync(dir, { recursive: true });
+    cpSync(item.source, join(dir, "sharpen.md"));
+  }
+  symlinkSync(join(local.dir, "prompts/nested"), join(library, "link"));
+  writeFileSync(join(local.dir, "settings.json"), '{"prompts":["../library"]}');
+  assert.equal(installation(item, local).status, "new");
+  const path = join(library, "a/b/sharpen.md");
+  cpSync(item.source, path);
+  assert.equal(installation(item, local).path, path);
+  writeFileSync(path, "not the same template");
+  assert.equal(installation(item, local).status, "unknown");
+});
+
+test("only the chosen scope initializes switches and only toggles become changes", async t => {
+  const { scopes, local, global, skill, project, target } = fixture(t);
+  const prompt = { kind: "prompts", name: "demo", source: join(skill.source, "SKILL.md"), description: "test" };
+  const items = [skill, prompt];
+  await install(skill, global);
+  const list = picker(items, scopes, local);
+  assert.deepEqual(list.initialValues, []);
+  assert.match(list.options.Skills[0].label, /Global: current/);
+  assert.deepEqual(picker(items, scopes, global).initialValues, [skill]);
+  assert.ok(!existsSync(project));
+  await install(skill, local);
+  const { initialValues } = picker(items, scopes, local);
+  assert.deepEqual(initialValues, [skill]);
+  assert.deepEqual(changes(initialValues, [skill]), { selected: [], remove: [] });
+  assert.deepEqual(changes(initialValues, []), { selected: [], remove: [skill] });
+  const plan = changes(initialValues, [prompt]);
+  assert.deepEqual(plan, { selected: [prompt], remove: [skill] });
+  for (const item of plan.selected) await install(item, local);
+  for (const item of plan.remove) assert.equal(await uninstall(item, local), "uninstalled");
+  assert.ok(!existsSync(target));
+  assert.deepEqual(readdirSync(join(local.agents, "skills")), []);
+  assert.deepEqual(picker(items, scopes, global).initialValues, [skill]);
+  assert.deepEqual(picker(items, scopes, local).initialValues, [prompt]);
+  assert.equal(await uninstall(prompt, local), "uninstalled");
+  assert.deepEqual(readdirSync(join(local.dir, "prompts")), []);
+  assert.equal(await uninstall(prompt, local), "unchanged");
+});
+
+test("uninstall rechecks edits, ignored files and ownership, even on matching copies", async t => {
+  const { scopes, local, skill, target, write, legacy } = fixture(t);
+  await install(skill, local);
+  const { initialValues } = picker([skill], scopes, local);
+  assert.deepEqual(initialValues, [skill]);
+  write(target, "changed after selection");
+  await assert.rejects(uninstall(skill, local), /modified/);
+  write(target, "original");
+  writeFileSync(join(target, "extra.pyc"), "keep");
+  await assert.rejects(uninstall(skill, local), /extra assets/);
+  rmSync(join(target, "extra.pyc"));
+  write(skill.source, "upstream");
+  assert.equal(await uninstall(skill, local), "uninstalled");
+  write(legacy, "upstream");
+  await assert.rejects(uninstall(skill, local), /Externally managed/);
+  write(target, "upstream");
+  await assert.rejects(uninstall(skill, local), /Externally managed/);
+  writeFileSync(local.lock, '{"skills":{"demo":{"source":"another/kit"}}}');
+  assert.deepEqual(picker([skill], scopes, local).initialValues, []);
+  await assert.rejects(uninstall(skill, local), /different source/);
+  assert.ok(existsSync(legacy) && existsSync(target));
+});
+
+test("a project install from the home directory cannot accidentally become global", async t => {
+  const { project, skill } = fixture(t);
+  const [local] = installationScopes(project, project);
+  await assert.rejects(install(skill, local), /would be global/);
+  assert.ok(!existsSync(join(project, ".agents")));
+});
