@@ -53,6 +53,12 @@ test('turn delivery and safe cleanup have different acceptance criteria', async 
   turn(user, { ...assistant, stopReason: 'toolUse' }, { role: 'toolResult' },
     { role: 'system', content: '', toolsAdded: [{ name: 'lookup' }] }, stop);
   assert.equal(await reply(), 'answer');
+  turn(user, stop, { type: 'model_change', provider: 'p', modelId: 'other' });
+  assert.equal(await reply(), 'answer'); // collection must not rewrite history
+  await assert.rejects(piReply(path, anchor, async () => {}, 'p/m', true), /model_changed/);
+  turn(user, stop, { type: 'model_change', provider: 'p', modelId: 'other' },
+    { type: 'model_change', provider: 'p', modelId: 'm' });
+  assert.equal(await piReply(path, anchor, async () => {}, 'p/m', true), 'answer');
   turn(user, error, retry, stop);
   assert.equal(await reply(), 'answer');
 

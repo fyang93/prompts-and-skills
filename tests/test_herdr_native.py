@@ -8,6 +8,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -38,7 +39,14 @@ class Provider(http.server.BaseHTTPRequestHandler):
             ("message_delta", dict(delta=dict(stop_reason="end_turn", stop_sequence=None), usage=dict(output_tokens=4))),
             ("message_stop", {}),
         ]
-        time.sleep(2)
+        if "ReverseProbe-" in json.dumps(body.get("messages")):
+            # Keep this actual user turn live across both authorization checks.
+            for _ in range(450):
+                if (self.server.fixture / "release-reverse").exists():
+                    break
+                time.sleep(.1)
+        else:
+            time.sleep(2)
         try:
             for kind, data in events:
                 self.wfile.write(("event: " + kind + "\ndata: " + json.dumps(dict(type=kind, **data)) + "\n\n").encode())
@@ -62,7 +70,13 @@ def claude_fixture(root, env):
         hasCompletedOnboarding=True, lastOnboardingVersion="2.1.353", theme="dark",
         projects={str(project): dict(hasTrustDialogAccepted=True)},
         customApiKeyResponses=dict(approved=["local-test"]))))
+    # Claude can complete a turn with --session-id alone, but only its real
+    # SessionStart hook can establish the caller in Herdr. Install it locally.
+    subprocess.run(["herdr", "integration", "install", "claude"], cwd=project, check=True, timeout=15,
+                   env=dict(PATH=env["PATH"], HOME=str(root), CLAUDE_CONFIG_DIR=str(root),
+                            XDG_CONFIG_HOME=str(root / ".config")), capture_output=True)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
+        server.fixture = root
         env.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{server.server_port}", ANTHROPIC_API_KEY="local-test",
                    CLAUDE_CONFIG_DIR=str(root), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
                    DISABLE_AUTOUPDATER="1", HD_CLAUDE_FIXTURE=str(root))
@@ -73,9 +87,114 @@ def claude_fixture(root, env):
             server.shutdown()
 
 
-def herdr(*args):
-    result = subprocess.check_output(["herdr", *args], text=True, timeout=15)
+def herdr(*args, **options):
+    try:
+        result = subprocess.check_output(["herdr", *args], text=True, timeout=15, stderr=subprocess.PIPE, **options)
+    except subprocess.SubprocessError:
+        raise RuntimeError(f"Herdr {args[0]} {args[1]} failed") from None
     return json.loads(result)["result"] if result.strip() else {}
+
+
+def require_goal_session():
+    if not any(p.startswith("goal-") for p in Path(os.environ["HERDR_SOCKET_PATH"]).parts):
+        raise RuntimeError("isolated GOAL session required")
+
+
+def session_id(binding):
+    value = binding["value"]
+    if binding["kind"] == "id":
+        return value
+    if binding["kind"] == "path":
+        path = Path(value)
+        if binding["agent"] == "agy":
+            return path.parents[2].name  # brain/<session>/.system_generated/logs/transcript_full.jsonl
+        if binding["agent"] == "codex":
+            return path.stem[-36:]  # rollout-<timestamp>-<uuid>.jsonl
+        if binding["agent"] == "claude":
+            return path.stem
+    raise RuntimeError("unsupported native session binding")
+
+
+def caller_options(root, cwd, kind, kept):
+    """Use the live TUI's pane, not the Pi launcher's PATH shim or request."""
+    require_goal_session()
+    pane = herdr("pane", "get", kept["pane"])["pane"]
+    env = dict(os.environ, HOME=str(root), PWD=str(cwd), HERDR_PANE_ID=pane["pane_id"],
+               HERDR_TAB_ID=pane["tab_id"], HERDR_WORKSPACE_ID=pane["workspace_id"])
+    options = dict(cwd=cwd, env=env)
+    current = herdr("pane", "current", "--current", **options)["pane"]
+    binding = current.get("agent_session") or {}
+    source = "herdr:" + ("antigravity_cli" if kind == "agy" else kind)
+    session = kept["session"]
+    if (current["pane_id"] != kept["pane"] or current["cwd"] != str(cwd) or
+            binding != pane.get("agent_session") or binding.get("agent") != kind or
+            binding.get("source") != source or not session or session_id(binding) != session):
+        raise RuntimeError(f"{kind}: current pane does not identify the kept native session")
+    print(f"agent={kind} kind={binding['kind']} source={source}", flush=True)
+
+    return options
+
+
+def native_caller(hd, root, cwd, kind, kept, task):
+    options = caller_options(root, cwd, kind, kept)
+    binding = herdr("pane", "get", kept["pane"])["pane"]["agent_session"]
+
+    def inventory():
+        snapshot = herdr("api", "snapshot")["snapshot"]
+        return ({p["pane_id"] for p in snapshot["panes"]}, {t["tab_id"] for t in snapshot["tabs"]})
+
+    before = inventory()
+
+    def run(*args):
+        try:
+            p = subprocess.run([hd, "run", *args, "--task", task], capture_output=True, text=True,
+                               timeout=70, **options)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"{kind}: nested dispatch timed out") from None
+        if inventory() != before or herdr("pane", "get", kept["pane"])["pane"].get("agent_session") != binding:
+            raise RuntimeError(f"{kind}: panes, tabs or caller changed")
+        return p.returncode, json.loads(p.stdout)
+
+    try:
+        code, child = run()
+        if (code != 0 or child.get("status") != "result_candidate" or child.get("kind") != kind or
+                not child.get("session") or child["session"] == kept["session"] or not child.get("pane") or
+                child["pane"] in before[0] or child.get("cleanup") != "closed"):
+            raise RuntimeError(f"{kind}: default dispatch or automatic cleanup failed")
+        return child
+    finally:
+        code, denied = run("--kind", "pi")
+        if code != 1 or denied.get("reason") != "user_request_required" or denied.get("pane"):
+            raise RuntimeError(f"{kind}: unauthorized Pi dispatch not rejected")
+
+
+def request_fixture(root, *targets):
+    """The isolated test runner is a shell. Simulate only its Pi request, never child/UI facts."""
+    require_goal_session()
+    directory = root / ("parent-" + uuid4().hex)
+    directory.mkdir()
+    turn = directory / "request.jsonl"
+    turn.write_text(json.dumps(dict(type="message", id=uuid4().hex,
+                                    message=dict(role="user", content="Test " + "/".join(targets)))) + "\n")
+    session = dict(agent="pi", kind="path", source="herdr:pi", value=str(turn))
+    pane = os.environ["HERDR_PANE_ID"]
+    original = shlex.quote(shutil.which("herdr"))
+    wrapper = directory / "herdr"
+    wrapper.write_text(f"""#!/bin/sh
+set -eu
+if [ "$1 $2" = "pane current" ] || [ "$1 $2 ${{3-}}" = "pane get {pane}" ]; then
+    {original} "$@" | {shlex.quote(sys.executable)} -c {shlex.quote(f'''import json, sys
+data = json.load(sys.stdin)
+pane = data["result"]["pane"]
+assert pane["pane_id"] == {pane!r} and not pane.get("agent_session")
+pane["agent_session"] = {session!r}
+print(json.dumps(data))''')}
+else
+    exec {original} "$@"
+fi
+""")
+    wrapper.chmod(0o700)
+    return dict(os.environ, HOME=str(root), PATH=f"{directory}:{os.environ['PATH']}")
 
 
 @unittest.skipUnless(os.environ.get("HD_CLAUDE_FIXTURE"), "use tests/check_herdr_goal.py")
@@ -85,12 +204,16 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(str(self.root), os.environ["CLAUDE_CONFIG_DIR"])
         self.assertTrue(os.environ["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:"))
         self.hd = Path(__file__).resolve().parents[1] / "skills/herdr-delegation/scripts/herdr-delegate"
-        self.options = dict(cwd=self.root / "empty", env=dict(os.environ, HOME=str(self.root)))
+        self.options = dict(cwd=self.root / "empty", env=request_fixture(self.root, "claude", "agy"))
 
     def call(self, *args, code=0):
+        if args[0] == "run" and "thirdparty" not in args:
+            args = ("run", "--user-requested", *args[1:])
         p = subprocess.run([self.hd, *args], text=True, capture_output=True, timeout=50, **self.options)
-        self.assertEqual(p.returncode, code, p.stdout + p.stderr)
-        return json.loads(p.stdout)
+        answer = json.loads(p.stdout)
+        reason = answer.get("reason") if isinstance(answer, dict) else None
+        self.assertEqual(p.returncode, code, f"hd {args[0]} failed: {reason}")
+        return answer
 
     def wait(self, ready):
         for _ in range(200):
@@ -102,9 +225,47 @@ class NativeTests(unittest.TestCase):
     def closed(self, *panes):
         self.wait(lambda: set(panes).isdisjoint(p["pane_id"] for p in herdr("pane", "list")["panes"]))
 
+    def test_claude_primary_to_pi(self):
+        require_goal_session()
+        cwd = self.options["cwd"]
+        root = herdr("pane", "current", "--current")["pane"]
+        pane = herdr("tab", "create", "--workspace", root["workspace_id"], "--no-focus",
+                     "--label", "Reverse caller", "--cwd", str(cwd))["root_pane"]["pane_id"]
+        session = str(uuid4())
+        try:
+            herdr("agent", "start", "reverse-probe", "--kind", "claude", "--pane", pane,
+                  "--", "--session-id", session)
+            request = "Please ask Pi to acknowledge ReverseProbe-" + uuid4().hex
+            herdr("agent", "prompt", pane, request, "--wait", "--until", "working", "--timeout", "8000")
+            self.wait(lambda: any(request in p.read_text() for p in
+                                  (self.root / "projects").glob("*/" + session + ".jsonl")))
+            options = caller_options(self.root, cwd, "claude", dict(pane=pane, session=session))
+            task = "Briefly acknowledge the reverse caller probe."
+            def invoke(*args):
+                p = subprocess.run([self.hd, "run", "--kind", "pi", *args, "--task", task,
+                                    "--", "--no-tools", "--no-skills", "--no-mcp", "--thinking", "off"],
+                                   capture_output=True, text=True, timeout=90, **options)
+                return p.returncode, json.loads(p.stdout)
+
+            code, denial = invoke()
+            self.assertEqual((code, denial.get("reason")), (1, "user_request_required"))
+            code, child = invoke("--user-requested")
+            self.assertEqual(code, 0, child.get("reason"))
+            self.assertEqual(child["status"], "result_candidate")
+            self.assertEqual(child["cleanup"], "closed")
+            self.assertNotEqual(child["pane"], pane)
+            self.closed(child["pane"])
+            (self.root / "release-reverse").touch()
+            herdr("agent", "wait", pane, "--timeout", "10000")
+            self.assertEqual(session_id(herdr("agent", "get", pane)["agent"]["agent_session"]), session)
+        finally:
+            (self.root / "release-reverse").touch()
+            herdr("pane", "close", pane)
+            self.closed(pane)
+
     def test_killed_dispatcher_and_replay(self):
         label = "kill-" + uuid4().hex[:8]
-        with subprocess.Popen([self.hd, "run", "--kind", "claude", "--label", label, "--task", label],
+        with subprocess.Popen([self.hd, "run", "--user-requested", "--kind", "claude", "--label", label, "--task", label],
                               stdout=subprocess.DEVNULL, start_new_session=True, **self.options) as proc:
             try:
                 def working():
@@ -140,8 +301,11 @@ class NativeTests(unittest.TestCase):
                         and any(r["type"] == "assistant" and r["message"].get("stop_reason") == "end_turn"
                                 and "second-ok" in json.dumps(r["message"]["content"]) for r in rows))
             self.wait(answered)
+            child = native_caller(self.hd, self.root, self.options["cwd"], "claude", job, "Probe-" + uuid4().hex)
+            self.assertEqual(child["result"], "interactive-ok")
         finally:
             herdr("pane", "close", pane)
+            self.closed(pane)
 
     def test_wait_budget_does_not_kill_active_work(self):
         scripts = shutil.copytree(self.hd.parent, self.root / "budget")
@@ -155,12 +319,12 @@ class NativeTests(unittest.TestCase):
 
     def test_tab_rolls_back_before_watcher_registration(self):
         wrapper = self.root / "herdr"
-        original = shutil.which("herdr")
+        original = shutil.which("herdr", path=self.options["env"]["PATH"])
         wrapper.write_text("#!/bin/sh\n"
                            'if [ "$1 $2" = "pane process-info" ] && mkdir failed-once 2>/dev/null; then exit 1; fi\n'
                            f'exec {shlex.quote(original)} "$@"\n')
         wrapper.chmod(0o700)
-        self.options["env"]["PATH"] = f"{self.root}:{os.environ['PATH']}"
+        self.options["env"]["PATH"] = f"{self.root}:{self.options['env']['PATH']}"
         before = {t["tab_id"] for t in herdr("tab", "list")["tabs"]}
         self.call("run", "--kind", "claude", "--task", "Startup failure", code=1)
         self.assertTrue((self.options["cwd"] / "failed-once").is_dir())
@@ -168,35 +332,51 @@ class NativeTests(unittest.TestCase):
 
     def test_agy_live_handoff_and_cleanup(self):
         self.options["cwd"] = self.hd.parents[3]
-        task = "Do not use tools. Reply exactly with "
-        first = "confirmed-" + uuid4().hex[:8]
-        job = self.call("run", "--kind", "agy", "--task", task + first)
+        def transcript(job):
+            return (self.root / ".gemini/antigravity-cli/brain" / job["session"]
+                    / ".system_generated/logs/transcript_full.jsonl")
+
+        def verify(job, *tasks):
+            rows = list(map(json.loads, transcript(job).read_text().splitlines()))
+            starts = [i for i, row in enumerate(rows) if row["type"] == "USER_INPUT"]
+            self.assertEqual(len(starts), len(tasks))
+            for index, (start, end, task) in enumerate(zip(starts, starts[1:] + [len(rows)], tasks, strict=True)):
+                self.assertTrue(rows[start]["content"].startswith(f"<USER_REQUEST>\n{task}\n</USER_REQUEST>"))
+                answer = rows[end - 1]
+                self.assertEqual((answer["type"], answer["status"]), ("PLANNER_RESPONSE", "DONE"))
+                self.assertTrue(answer["content"].strip())
+                if index == 0:
+                    self.assertTrue(job["result"] == answer["content"], "agy transcript mismatch")
+
+        task = "Do not use tools. Briefly acknowledge probe "
+        first = task + uuid4().hex
+        job = self.call("run", "--kind", "agy", "--task", first)
         self.assertEqual(job["cleanup"], "closed")
-        self.assertIn(first, job["result"])
         self.closed(job["pane"])
-        job = self.call("run", "--kind", "agy", "--keep", "--task", task + "ready")
+        verify(job, first)
+        kept = task + uuid4().hex
+        job = self.call("run", "--kind", "agy", "--keep", "--task", kept)
         pane = job["pane"]
         try:
             self.assertEqual(job["cleanup"], "kept")
             agent = herdr("agent", "get", pane)["agent"]
             self.assertTrue(agent["interactive_ready"])
-            self.assertEqual(agent["agent_session"]["value"], job["session"])
+            self.assertEqual(agent["agent"], "agy")
+            self.assertTrue(session_id(agent["agent_session"]) == job["session"], "wrong kept session")
             procs = herdr("pane", "process-info", "--pane", pane)["process_info"]["foreground_processes"]
             cli = next(p for p in procs if p["name"] == "agy")
             self.assertIn("--no-server", cli["argv"])
             self.assertFalse({"-p", "--print", "--prompt"}.intersection(cli["argv"]))
-            mark = "second-" + uuid4().hex[:8]
-            herdr("agent", "prompt", pane, task + mark, "--wait", "--until", "working", "--timeout", "8000")
-            path = (self.root / ".gemini/antigravity-cli/brain" / job["session"]
-                    / ".system_generated/logs/transcript_full.jsonl")
-            def replied():
-                rows = list(map(json.loads, path.read_text().splitlines()))
-                return (sum(r["type"] == "USER_INPUT" for r in rows) == 2 and
-                        rows[-1]["type"] == "PLANNER_RESPONSE" and rows[-1]["status"] == "DONE" and
-                        mark in rows[-1]["content"])
-            self.wait(replied)
+            second = task + uuid4().hex
+            herdr("agent", "prompt", pane, second, "--wait", "--until", "working", "--timeout", "8000")
+            herdr("agent", "wait", pane, "--timeout", "20000")
+            verify(job, kept, second)
+            nested = task + uuid4().hex
+            child = native_caller(self.hd, self.root, self.options["cwd"], "agy", job, nested)
+            verify(child, nested)
         finally:
             herdr("pane", "close", pane)
+            self.closed(pane)
 
     def test_transient_observation_failure_does_not_interrupt_work(self):
         scripts = shutil.copytree(self.hd.parent, self.root / "lookup")

@@ -23,12 +23,33 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
+def independent(**checks):
+    """Run every independent check, reporting failures together without masking the first."""
+    failures = []
+    for name, check in checks.items():
+        try:
+            check()
+        except Exception as exc:
+            exc.add_note(name)
+            failures.append(exc)
+            print(f"FAIL: {name}: {exc}", flush=True)
+        else:
+            print(f"PASS: {name}", flush=True)
+    if failures:
+        raise ExceptionGroup("Herdr acceptance failures", failures)
+
+
 def suite():
+    # Keep Pi helper policy and receipts out of the user's HOME. The isolated
+    # Herdr server, not this test runner, launches the native clients.
+    home = Path(os.environ["HD_CLAUDE_FIXTURE"]) / "pi-helper"
+    home.mkdir()
+    os.environ["HOME"] = str(home)
     os.environ["HD_LIVE_TEST"] = "1"
     os.environ.pop("HD_TEST_DELEGATE", None)
     tests = unittest.defaultTestLoader.discover(str(ROOT / "tests"), "test_herdr*.py")
     result = unittest.TextTestRunner(verbosity=2).run(tests)
-    require(result.wasSuccessful() and not result.skipped and result.testsRun >= 18,
+    require(result.wasSuccessful() and not result.skipped and result.testsRun >= 23,
             "lifecycle cases missing, failed or skipped")
 
 
@@ -101,45 +122,55 @@ def gate(tmp, env, mode="--suite"):
         log, status = tmp / "test.log", tmp / "status"
         cmd = shlex.join([sys.executable, str(Path(__file__).resolve()), mode, name])
         script = f"{cmd} >{shlex.quote(str(log))} 2>&1; echo $? >{shlex.quote(str(status))}"
-        call("pane", "run", root["pane_id"], "sh -c " + shlex.quote(script))
-        deadline = time.monotonic() + 480
-        while not status.exists() or not status.stat().st_size:
-            require(time.monotonic() < deadline, "goal check timed out")
-            for pane, _ in inventory(snapshot())["panes"]:
-                if pane in originals:
-                    continue
-                try:
-                    info = processes(pane)
-                except subprocess.CalledProcessError:
-                    if pane in {p["pane_id"] for p in snapshot()["panes"]}:
-                        raise
-                    continue
-                for pid in [info["shell_pid"], *(p["pid"] for p in info["foreground_processes"])]:
-                    if pid > 0 and pid not in tracked:
-                        try:
-                            tracked[pid] = os.pidfd_open(pid)
-                        except ProcessLookupError:
-                            pass
-            time.sleep(.15)
-        print(log.read_text(), end="")
-        require(status.read_text().strip() == "0", "lifecycle suite failed")
-        require(tracked, "no child process observed")
-        # Measure before teardown. Closing the test server cannot mask leaks.
-        poll = select.poll()
-        for fd in tracked.values():
-            poll.register(fd, select.POLLIN)
-        deadline = time.monotonic() + 5
-        while True:
-            after = inventory(snapshot())
-            exited = {fd for fd, _ in poll.poll(0)}
-            alive = [pid for pid, fd in tracked.items() if fd not in exited]
-            stray = set(descendants()) - baseline
-            if before == after and not alive and not stray:
-                break
-            require(time.monotonic() < deadline, f"residue or collateral loss: {before=} {after=} {alive=} {stray=}")
-            time.sleep(.15)
-        require(all(processes(p)["shell_pid"] == pid for p, pid in originals.items()), "original shell replaced")
-        print(f"Verified {len(tracked)} exited processes; no extra agents, panes or tabs.")
+
+        def interaction():
+            call("pane", "run", root["pane_id"], "sh -c " + shlex.quote(script))
+            deadline = time.monotonic() + 480
+            while not status.exists() or not status.stat().st_size:
+                require(time.monotonic() < deadline, "goal check timed out")
+                for pane, _ in inventory(snapshot())["panes"]:
+                    if pane in originals:
+                        continue
+                    try:
+                        info = processes(pane)
+                    except subprocess.CalledProcessError:
+                        if pane in {p["pane_id"] for p in snapshot()["panes"]}:
+                            raise
+                        continue
+                    for pid in [info["shell_pid"], *(p["pid"] for p in info["foreground_processes"])]:
+                        if pid > 0 and pid not in tracked:
+                            try:
+                                tracked[pid] = os.pidfd_open(pid)
+                            except ProcessLookupError:
+                                pass
+                time.sleep(.15)
+            print(log.read_text(), end="")
+            require(status.read_text().strip() == "0", "lifecycle suite failed")
+
+        def residue():
+            # Measure before teardown. Closing the test server cannot mask leaks.
+            poll = select.poll()
+            for fd in tracked.values():
+                poll.register(fd, select.POLLIN)
+            deadline = time.monotonic() + 5
+            while True:
+                after = inventory(snapshot())
+                exited = {fd for fd, _ in poll.poll(0)}
+                alive = [pid for pid, fd in tracked.items() if fd not in exited]
+                stray = set(descendants()) - baseline
+                if before == after and not alive and not stray:
+                    break
+                require(time.monotonic() < deadline, f"residue or collateral loss: {before=} {after=} {alive=} {stray=}")
+                time.sleep(.15)
+            print(f"Verified {len(tracked)} exited processes; no extra agents, panes or tabs.")
+
+        def original_shell(pane, pid):
+            require(processes(pane)["shell_pid"] == pid, f"original shell replaced: {pane}")
+
+        independent(interaction=interaction, residue=residue,
+                    observed=lambda: require(tracked, "no child process observed"),
+                    **{f"original {p}": (lambda p=p, pid=pid: original_shell(p, pid))
+                       for p, pid in originals.items()})
     finally:
         for fd in tracked.values():
             os.close(fd)
@@ -153,22 +184,28 @@ def gate(tmp, env, mode="--suite"):
                     server.kill()
                     server.wait()
             subprocess.run(["herdr", "session", "delete", name], env=env, check=True, timeout=10)
-    print("PASS: Herdr automatic cleanup")
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] in ("--suite", "--clients"):
         require(sys.argv[2] in Path(os.environ["HERDR_SOCKET_PATH"]).parts, "wrong session")
         if sys.argv[1] == "--clients":
-            for kind in ("codex", "opencode"):
-                exercise(kind)
+            independent(codex=lambda: exercise("codex"), opencode=lambda: exercise("opencode"))
         else:
             suite()
     else:
         require(len(sys.argv) == 1, "usage: python3 tests/check_herdr_goal.py")
         env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "CLAUDE_", "ANTHROPIC_"))}
-        subprocess.run(["node", "--test", *sorted((ROOT / "tests").glob("herdr-*.test.mts"))], check=True)
-        with tempfile.TemporaryDirectory() as tmp, clients(Path(tmp)) as isolated:
-            gate(Path(tmp), isolated, "--clients")
-        with tempfile.TemporaryDirectory() as tmp, claude_fixture(Path(tmp), env):
-            gate(Path(tmp), env)
+
+        def offline():
+            subprocess.run(["node", "--test", *sorted((ROOT / "tests").glob("herdr-*.test.mts"))], check=True)
+
+        def local_clients():
+            with tempfile.TemporaryDirectory() as tmp, clients(Path(tmp)) as isolated:
+                gate(Path(tmp), isolated, "--clients")
+
+        def lifecycle():
+            with tempfile.TemporaryDirectory() as tmp, claude_fixture(Path(tmp), env):
+                gate(Path(tmp), env)
+
+        independent(offline=offline, local_clients=local_clients, lifecycle=lifecycle)

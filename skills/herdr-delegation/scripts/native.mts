@@ -7,14 +7,15 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { digest, parentState } from './state.mts';
-import { authorize, nativeTargets, nativeSeconds, type Grant, type RequestPane } from './config.mts';
+import { digest, parentState, sessionMarker } from './state.mts';
+import { confirmGrant, nativeSeconds, type Dispatch as Delivery } from './config.mts';
+import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
 import { agy, bounded, claude, codex, opencode, requireData } from './transcripts.mts';
 
 const exec = promisify(execFile);
 const safeFailures = new Set(['agent_blocked', 'agent_not_ready', 'native_timeout', 'session_changed',
-  'authorization_changed', 'native_session_required', 'timeout', 'agent_prompt_stalled', 'claude_auth_failed', 'claude_rate_limited']);
-type Job = { kind: string; title?: string; task: string; model?: string; grant?: Grant; keep?: boolean };
+  'authorization_changed', 'authorization_spent', 'native_session_required', 'timeout', 'agent_prompt_stalled', 'claude_auth_failed', 'claude_rate_limited']);
+type Job = Delivery & { title?: string; keep?: boolean };
 type Source = { session: string; path?: string };
 type Proof = Source & { answerHash: string };
 type Pointer = {
@@ -49,29 +50,25 @@ function rollout(id: string, start: number) {
 
 
 function source(kind: string, agent: Agent, assigned: string, start: number): Source {
-  const binding = agent.agent_session;
-  if (binding && binding.agent !== kind) throw Error('session_changed');
-  const id = binding?.kind === 'id' ? binding.value : undefined;
-  const path = binding?.kind === 'path' ? binding.value : undefined;
+  const binding = agent.agent_session && sessionBinding(agent);
+  const { id, path } = binding ?? {};
   if (kind === 'claude') {
     const root = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
     const file = join(root, 'projects', process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), assigned + '.jsonl');
     if ((path && path !== file) || (id && id !== assigned)) throw Error('session_changed');
     return { session: assigned, path: file };
   }
+  if (!id) throw Error('native_session_required');
   if (kind === 'agy') {
-    const session = id ?? path?.match(/\/brain\/([\da-f-]+)\//i)?.[1];
-    if (binding?.source !== 'herdr:antigravity_cli' || !session || !uuid.test(session)) throw Error('native_session_required');
+    const session = id;
     const brain = realpathSync(join(homedir(), '.gemini/antigravity-cli/brain'));
     const file = join(brain, session, '.system_generated/logs/transcript_full.jsonl');
     return { session, path: file };
   }
   if (kind === 'codex') {
-    const session = id ?? path?.match(/([\da-f-]{36})\.jsonl$/i)?.[1];
-    if (binding?.source !== 'herdr:codex' || !session || !uuid.test(session)) throw Error('native_session_required');
-    return { session, path: path ?? rollout(session, start) };
+    return { session: id, path: path ?? rollout(id, start) };
   }
-  if (kind !== 'opencode' || binding?.source !== 'herdr:opencode' || !id || !/^ses_[\w-]+$/.test(id)) throw Error('native_session_required');
+  requireData(kind === 'opencode');
   return { session: id };
 }
 
@@ -94,14 +91,6 @@ async function readProof(pointer: Pointer, proof: Proof) {
   const result = await readTurn(pointer, proof);
   requireData(digest(result) === proof.answerHash);
   return result;
-}
-
-async function confirmGrant(job: Job, herdr: Herdr) {
-  const parent = job.grant && (await herdr<{ pane: RequestPane }>('pane', 'get', job.grant.pane)).pane;
-  try {
-    const { model, grant } = authorize(job.kind, job.model, parent, !job.grant?.origin);
-    requireData(model === job.model && grant?.pane === job.grant?.pane && grant?.turn === job.grant?.turn);
-  } catch { throw Error('authorization_changed'); }
 }
 
 // Pin the actual foreground TUI and never close a replacement process or session.
@@ -132,7 +121,7 @@ export async function supervise(parentSession: string | undefined,
   const { job, receipt } = request;
   const { kind, model, task } = job;
   requireData(parentSession === request.parentSession && nativeTargets.has(kind) &&
-    (!job.grant || job.grant.pane === process.env.HERDR_PANE_ID) && receipt.startsWith('native.' + kind + '.'));
+    job.grant?.pane === process.env.HERDR_PANE_ID && receipt.startsWith('native.' + kind + '.'));
   const state = parentState(process.env.HERDR_PANE_ID, parentSession);
   const key = digest(receipt);
   requireData(!state.read(key));
@@ -152,7 +141,7 @@ export async function supervise(parentSession: string | undefined,
     pointer.target.pane = pane;
     verify = owner(herdr, tab, name, kind);
     await herdr('pane', 'report-metadata', pane, '--source', 'herdr-delegation',
-      '--agent', kind, '--display-agent', kind);
+      '--agent', kind, '--display-agent', kind, '--token', 'hd_parent=' + job.grant.pane);
     const flags = model ? ['--model', model] : [];
     if (kind === 'claude') flags.push('--session-id', assigned);
     if (kind === 'agy') flags.push('--no-server');
@@ -167,11 +156,13 @@ export async function supervise(parentSession: string | undefined,
       const screen = await herdr<string>('pane', 'read', pane, '--source', 'visible', '--format', 'text');
       if (!/^ *─{5,} *\r?\n *› [^\r\n]*\r?\n *─{5,} *$/m.test(screen)) throw Error('agent_not_ready');
     }
-    await confirmGrant(job, herdr);
+    if (ready.agent_session?.value) sessionMarker('delegated', sessionBinding(ready).id).claim();
+    await confirmGrant(job, herdr, true);
     const { agent } = await herdr<{ agent: Agent }>('agent', 'prompt', pane, task,
       '--wait', '--until', 'working', '--until', 'done', '--until', 'blocked', '--timeout', '10000');
     requireData(agent?.pane_id === pane && agent.name === name);
     if (agent.agent_status === 'blocked') throw Error('agent_blocked');
+    if (agent.agent_session?.value) sessionMarker('delegated', sessionBinding(agent).id).claim();
     accepted = true;
     state.write(key, pointer);
     let settled = 0, failures = 0;
@@ -200,6 +191,7 @@ export async function supervise(parentSession: string | undefined,
         try {
           const ref = source(kind, current, assigned, start);
           const result = await readTurn(pointer, ref);
+          sessionMarker('delegated', ref.session).claim();
           pointer.proof = { ...ref, answerHash: digest(result) };
           break;
         } catch (error) {

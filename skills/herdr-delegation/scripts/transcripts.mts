@@ -8,23 +8,35 @@ export function requireData(ok: unknown): asserts ok {
   if (!ok) throw new Error('session_unconfirmed');
 }
 
-export function bounded(path: string, scope: 'full' | 'recent-lines' = 'full') {
+export function bounded(path: string, scope: 'full' | 'recent-lines' | 'header-and-tail' = 'full') {
   requireData(realpathSync(path) === path);
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const a = fstatSync(fd);
     const limit = 8 * 1024 * 1024;
-    requireData(a.isFile() && a.size > 0 && (a.size <= limit || scope === 'recent-lines'));
-    const offset = Math.max(0, a.size - limit);
+    requireData(a.isFile() && a.size > 0 && (a.size <= limit || scope !== 'full'));
+    // Include the preceding byte to distinguish a record boundary from a partial line.
+    const offset = Math.max(0, a.size - limit - 1);
     const bytes = Buffer.alloc(a.size - offset);
     requireData(readSync(fd, bytes, 0, bytes.length, offset) === bytes.length);
+    // A long Codex thread still needs its immutable session header. Read
+    // both ranges on the same descriptor under the same change check.
+    let header: Buffer | undefined;
+    if (a.size > limit && scope === 'header-and-tail') {
+      const head = Buffer.alloc(limit);
+      requireData(readSync(fd, head, 0, limit, 0) === limit);
+      const newline = head.indexOf(10);
+      requireData(newline > 0);
+      header = head.subarray(0, newline + 1);
+    }
     const b = lstatSync(path);
     requireData(a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.ctimeMs === b.ctimeMs && a.mtimeMs === b.mtimeMs);
     // Only parent request evidence can use a suffix. Discard a partial first
     // record before UTF-8 decoding; native answers always require a full file.
-    const start = offset ? bytes.indexOf(10) + 1 : 0;
-    requireData(!offset || start > 0);
-    return new TextDecoder('utf8', { fatal: true }).decode(bytes.subarray(start));
+    const start = a.size > limit ? bytes.indexOf(10) + 1 : 0;
+    requireData(a.size <= limit || start > 0);
+    const tail = bytes.subarray(start);
+    return new TextDecoder('utf8', { fatal: true }).decode(header ? Buffer.concat([header, tail]) : tail);
   } finally { closeSync(fd); }
 }
 
@@ -48,10 +60,40 @@ function matches(input: string, expected: Task) {
     typeof input === 'string' && input.length === expected.length && digest(input) === expected.hash;
 }
 
-export function claude(raw: string, id: string, task: Task) {
-  let previous: string | null = null, started = false;
+// The parent and reply readers must recognize the same tool-result siblings.
+export function claudeLinks(previous: string | null = null) {
   const pendingTools = new Map<string, string>();
   const seen = new Set<string>();
+  function append(r: { uuid: string; type: string; parentUuid: string | null;
+    sourceToolAssistantUUID?: string; message?: { content?: unknown } }) {
+    requireData(typeof r.uuid === 'string' && r.uuid && !seen.has(r.uuid));
+    seen.add(r.uuid);
+    // Parallel results may be siblings: each references its own tool call
+    // rather than the last JSONL row. Never accept an arbitrary branch.
+    const results = r.type === 'user' && Array.isArray(r.message?.content)
+      ? r.message.content.filter((p: { type: string }) => p.type === 'tool_result') : [];
+    if (r.parentUuid !== previous) {
+      requireData(results.length && r.sourceToolAssistantUUID === r.parentUuid &&
+        results.every((p: { tool_use_id: string }) => pendingTools.get(p.tool_use_id) === r.parentUuid));
+    }
+    for (const p of results) {
+      if (r.sourceToolAssistantUUID !== undefined) requireData(pendingTools.get(p.tool_use_id) === r.sourceToolAssistantUUID);
+      requireData(pendingTools.delete(p.tool_use_id));
+    }
+    previous = r.uuid;
+    if (r.type === 'assistant' && Array.isArray(r.message?.content)) {
+      for (const p of r.message.content) if (p.type === 'tool_use') {
+        requireData(typeof p.id === 'string' && p.id && !pendingTools.has(p.id));
+        pendingTools.set(p.id, r.uuid);
+      }
+    }
+  }
+  return { append, settled: () => !pendingTools.size };
+}
+
+export function claude(raw: string, id: string, task: Task) {
+  let started = false;
+  const links = claudeLinks();
   let finalId: string | undefined;
   const parts: { type: string; text: string }[] = [];
   for (const r of records(raw)) {
@@ -62,18 +104,7 @@ export function claude(raw: string, id: string, task: Task) {
     const root = process.cwd();
     requireData(r.sessionId === id && !r.isSidechain && (r.cwd === root ||
       started && typeof r.cwd === 'string' && resolve(r.cwd) === r.cwd && r.cwd.startsWith(root + sep)));
-    requireData(typeof r.uuid === 'string' && r.uuid && !seen.has(r.uuid));
-    seen.add(r.uuid);
-    // Parallel results may be siblings: each references its own tool call
-    // rather than the last JSONL row. Never accept an arbitrary branch.
-    const results = r.type === 'user' && Array.isArray(r.message.content)
-      ? r.message.content.filter((p: { type: string }) => p.type === 'tool_result') : [];
-    if (r.parentUuid !== previous) {
-      requireData(results.length && r.sourceToolAssistantUUID === r.parentUuid &&
-        results.every((p: { tool_use_id: string }) => pendingTools.get(p.tool_use_id) === r.parentUuid));
-    }
-    for (const p of results) requireData(pendingTools.delete(p.tool_use_id));
-    previous = r.uuid;
+    links.append(r);
     if (r.isApiErrorMessage) {
       requireData(started && r.type === 'assistant');
       if (r.apiErrorStatus === 401) throw new Error('claude_auth_failed');
@@ -92,13 +123,9 @@ export function claude(raw: string, id: string, task: Task) {
       requireData(started && role === 'assistant');
       if (stop_reason !== 'end_turn') {
         requireData(!parts.length && (!stop_reason || stop_reason === 'tool_use'));
-        for (const p of content) if (p.type === 'tool_use') {
-          requireData(typeof p.id === 'string' && p.id && !pendingTools.has(p.id));
-          pendingTools.set(p.id, r.uuid);
-        }
         continue;
       }
-      requireData(!pendingTools.size);
+      requireData(links.settled());
       // Claude may persist thinking and text as distinct rows of one final message.
       if (parts.length) requireData(typeof finalId === 'string' && finalId && messageId === finalId);
       requireData(Array.isArray(content) && content.length &&

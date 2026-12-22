@@ -69,13 +69,15 @@ export async function failedTurnEnd(path: string, anchor: string, requirePrompt 
   return after.size;
 }
 
-function answer(data: Buffer, expected: string, model?: string): string {
+function answer(data: Buffer, expected: string, model?: string, followUp = false): string {
   requireTurn(data.at(-1) === 10);
   const records = new TextDecoder('utf-8', { fatal: true }).decode(data).slice(0, -1).split('\n');
   let started = false, previous: string | undefined, result: string | undefined;
   let retry: string | undefined;
+  let currentModel: string | undefined;
   for (const line of records) {
-    const { type, id, parentId, message, targetId, replacement } = JSON.parse(line);
+    const { type, id, parentId, message, targetId, replacement, provider, modelId } = JSON.parse(line);
+    if (type === 'model_change') currentModel = provider + '/' + modelId;
     if (!started && type === 'session') continue;
     requireTurn(typeof id === 'string' && id && (!started || (parentId === previous && id !== previous)));
     previous = id;
@@ -110,10 +112,11 @@ function answer(data: Buffer, expected: string, model?: string): string {
     result = content.filter(p => p.type === 'text').map(p => p.text).join('');
   }
   requireTurn(result && result.trim());
+  if (followUp && model && currentModel !== undefined && currentModel !== model) throw Error('model_changed');
   return result;
 }
 
-export async function piReply(path: string, anchor: string, recheck: (end: number) => Promise<unknown>, model?: string): Promise<string> {
+export async function piReply(path: string, anchor: string, recheck: (end: number) => Promise<unknown>, model?: string, followUp = false): Promise<string> {
   // Offset and request hash are covered by the already verified receipt.
   const [start, expected] = anchor.slice(1).split('-');
   const offset = Number(start);
@@ -128,7 +131,7 @@ export async function piReply(path: string, anchor: string, recheck: (end: numbe
     }
     const bytes = Buffer.allocUnsafe(length);
     requireTurn(readSync(fd, bytes, 0, length, offset) === length);
-    const result = answer(bytes, expected, model);
+    const result = answer(bytes, expected, model, followUp);
     await recheck(before.size);
     const after = lstatSync(path);
     requireTurn(after.dev === before.dev && after.ino === before.ino && after.size === before.size &&

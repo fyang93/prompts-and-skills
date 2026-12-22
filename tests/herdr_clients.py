@@ -12,7 +12,7 @@ import time
 import tomllib
 from uuid import uuid4
 
-from test_herdr_native import herdr
+from test_herdr_native import herdr, native_caller, request_fixture, session_id
 
 
 class Provider(http.server.BaseHTTPRequestHandler):
@@ -110,29 +110,30 @@ def exercise(kind):
     hd = Path(__file__).resolve().parents[1] / "skills/herdr-delegation/scripts/herdr-delegate"
     root = Path.home()
     cwd = root / "empty"
+    env = request_fixture(root, kind)
 
     def run(*args):
-        p = subprocess.run([hd, *args], cwd=cwd, capture_output=True, text=True, timeout=70)
+        p = subprocess.run([hd, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=70)
         if p.returncode:
-            raise RuntimeError(p.stdout + p.stderr)
+            raise RuntimeError(f"{kind}: {args[0]} failed")
         return json.loads(p.stdout)
 
     def check(ok, detail):
         if not ok:
             raise RuntimeError(f"{kind}: {detail}")
 
-    job = run("run", "--kind", kind, "--task", "Verify-" + uuid4().hex)
-    check(job["cleanup"] == "closed" and job["result"] == "first-ok", job)
+    job = run("run", "--user-requested", "--kind", kind, "--task", "Verify-" + uuid4().hex)
+    check(job["cleanup"] == "closed" and job["result"] == "first-ok", "first turn or cleanup failed")
     check(all(p["pane_id"] != job["pane"] for p in herdr("pane", "list")["panes"]), "pane left after return")
-    job = run("run", "--kind", kind, "--keep", "--async", "--task", "First-" + uuid4().hex)
+    job = run("run", "--user-requested", "--kind", kind, "--keep", "--async", "--task", "First-" + uuid4().hex)
     pane = job["pane"]
-    deadline = time.monotonic() + 30
-    while not any(r["receipt"] == job["receipt"] and r["recovered"] for r in run("pending")):
-        check(time.monotonic() < deadline, "first turn completion not recorded")
-        time.sleep(.3)
     try:
+        deadline = time.monotonic() + 30
+        while not any(r["receipt"] == job["receipt"] and r["recovered"] for r in run("pending")):
+            check(time.monotonic() < deadline, "first turn completion not recorded")
+            time.sleep(.3)
         agent = herdr("agent", "get", pane)["agent"]
-        session = agent["agent_session"]["value"]
+        session = session_id(agent["agent_session"])
         check(agent["interactive_ready"] and agent["agent"] == kind, "no live session")
         info = herdr("pane", "process-info", "--pane", pane)["process_info"]
         cli = next(p for p in info["foreground_processes"] if p["name"] == kind)
@@ -155,6 +156,9 @@ def exercise(kind):
         result = run("collect", job["receipt"])
         check(result["cleanup"] == "kept" and result["session"] == session and result["result"] == "first-ok",
               "receipt changed after takeover")
+        child = native_caller(hd, root, cwd, kind, result, "Probe-" + uuid4().hex)
+        check(child["result"] == "first-ok", "wrong nested turn")
     finally:
         herdr("pane", "close", pane)
-    print(f"PASS: {kind} automatic close, second turn in {session}, original receipt replay")
+        check(all(p["pane_id"] != pane for p in herdr("pane", "list")["panes"]), "kept pane left open")
+    print(f"PASS: {kind} automatic close, second turn, receipt replay and native caller")

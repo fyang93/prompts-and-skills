@@ -60,6 +60,8 @@ export async function replay(receipt: string, direct = false) {
     if (end !== expectedEnd) throw Error('session_changed');
   }, model);
   if (digest(result) !== answerHash) throw Error('session_changed');
+  if (cleanup === 'unconfirmed') return { status: 'unconfirmed', reason: 'close_unconfirmed',
+    pane: saved.target.pane, receipt, cleanup, result };
   return { status: 'result_candidate', pane: saved.target.pane, receipt, cleanup, result };
 }
 
@@ -67,7 +69,7 @@ export function forget(receipt: string) {
   try { state.remove(digest(receipt)); } catch { /* An undelivered pointer is safe to replay. */ }
 }
 
-export type Startup = { pane: string; tab: string; name: string; shell: number };
+export type Startup = { pane: string; tab: string; name: string; shell: number; terminal?: string };
 
 export async function observe(startup?: Startup) {
   const child = spawn(join(import.meta.dirname, 'herdr-delegate'), ['internal-watch'], {
