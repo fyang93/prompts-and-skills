@@ -441,12 +441,40 @@ test("logging out hides the line and reports it", async (t) => {
 	assert.equal(app.refreshes(), 1);
 });
 
-test("only real 401/403 responses show login expired", async (t) => {
+test("only real 401 responses show login expired", async (t) => {
 	const app = await setup(t);
 	app.respond(() => new Response("upstream rejected (401)", { status: 500 }));
 	const s = app.session();
 	await s.start();
 	assert.match(s.widget()![0], /Codex │ unavailable$/);
+	assert.doesNotMatch(s.widget()![0], /login expired/);
+});
+
+test("a 403 response shows unavailable instead of login expired", async (t) => {
+	const app = await setup(t);
+	app.respond(() => new Response("forbidden", { status: 403 }));
+	const s = app.session();
+	await s.start();
+	assert.equal(s.widget()![0], "Codex │ unavailable");
+});
+
+test("a 401 response retries once when a newer token is available", async (t) => {
+	const app = await setup(t);
+	let calls = 0;
+	app.setProviderAuth(async () => ({ auth: { apiKey: calls++ === 0 ? "stale-token" : "fresh-token" } }));
+	app.respond((url, init) => {
+		if (url.startsWith("https://aihot.news/")) return new Response(JSON.stringify({ schemaVersion: 1, events: [] }));
+		if (url.endsWith("/wham/usage")) {
+			const auth = (init?.headers as Record<string, string>)?.Authorization;
+			return auth === "Bearer fresh-token"
+				? new Response(JSON.stringify({ plan_type: "pro", rate_limit: { primary_window: { used_percent: 12, limit_window_seconds: 18_000, reset_after_seconds: 3600 } } }))
+				: new Response("expired", { status: 401 });
+		}
+		return new Response(JSON.stringify({ credits: [] }));
+	});
+	const s = app.session();
+	await s.start();
+	assert.match(s.widget()![0], /12%/);
 	assert.doesNotMatch(s.widget()![0], /login expired/);
 });
 
