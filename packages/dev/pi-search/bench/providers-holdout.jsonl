@@ -1,0 +1,72 @@
+{"round":1,"name":"tax","id":"keenable","ms":620,"primary":true,"rank":1,"rawRank":1,"chars":1122,"count":3,"host":"shanghai.chinatax.gov.cn","http":"ok"}
+{"round":1,"name":"tax","id":"exa-mcp","ms":422,"primary":true,"rank":1,"rawRank":1,"chars":1313,"count":3,"host":"www.chinatax.gov.cn","http":"ok"}
+{"round":1,"name":"tax","id":"parallel-mcp","ms":875,"primary":true,"rank":1,"rawRank":1,"chars":1320,"count":3,"host":"fgk.chinatax.gov.cn","http":"ok"}
+{"round":1,"name":"rail","id":"keenable","ms":438,"primary":true,"rank":1,"rawRank":1,"chars":900,"count":3,"host":"mobile.12306.cn","http":"Read failed: http"}
+{"round":1,"name":"rail","id":"exa-mcp","ms":263,"primary":true,"rank":1,"rawRank":1,"chars":1036,"count":3,"host":"help.12306.cn","http":"ok"}
+{"round":1,"name":"rail","id":"parallel-mcp","ms":531,"primary":true,"rank":1,"rawRank":1,"chars":1153,"count":3,"host":"mobile.12306.cn","http":"Read failed: http"}
+{"round":1,"name":"palace","id":"keenable","ms":420,"primary":true,"rank":0,"rawRank":3,"chars":980,"count":3}
+{"round":1,"name":"palace","id":"exa-mcp","ms":279,"primary":true,"rank":3,"rawRank":3,"chars":1205,"count":3,"host":"yllhj.beijing.gov.cn","http":"ok"}
+{"round":1,"name":"palace","id":"parallel-mcp","ms":601,"primary":false,"rank":0,"rawRank":0,"chars":1043,"count":3}
+{"round":1,"name":"park","id":"keenable","ms":967,"primary":true,"rank":1,"rawRank":1,"chars":834,"count":3,"host":"jtys.sz.gov.cn","http":"Read failed: http"}
+{"round":1,"name":"park","id":"exa-mcp","ms":853,"primary":true,"rank":1,"rawRank":1,"chars":956,"count":3,"host":"www.szmc.net","http":"timeout"}
+{"round":1,"name":"park","id":"parallel-mcp","ms":1127,"primary":true,"rank":3,"rawRank":3,"chars":1235,"count":3,"host":"jtys.sz.gov.cn","http":"Read failed: http"}
+{"round":1,"name":"china","id":"keenable","ms":420,"primary":true,"rank":1,"rawRank":1,"chars":1215,"count":3,"host":"tjj.sm.gov.cn","http":"timeout"}
+{"round":1,"name":"china","id":"exa-mcp","ms":308,"primary":true,"rank":1,"rawRank":1,"chars":1323,"count":3,"host":"www.stats.gov.cn","http":"timeout"}
+{"round":1,"name":"china","id":"parallel-mcp","ms":588,"primary":true,"rank":1,"rawRank":1,"chars":1333,"count":3,"host":"www.stats.gov.cn","http":"timeout"}
+{"round":1,"name":"tm","id":"keenable","ms":391,"primary":true,"rank":1,"rawRank":1,"chars":1106,"count":3,"host":"my.weather.gov.hk","http":"ok"}
+{"round":1,"name":"tm","id":"exa-mcp","ms":260,"primary":true,"rank":1,"rawRank":1,"chars":1283,"count":3,"host":"www.hko.gov.hk","http":"ok"}
+{"round":1,"name":"tm","id":"parallel-mcp","ms":595,"primary":true,"rank":1,"rawRank":1,"chars":1377,"count":3,"host":"www.hko.gov.hk","http":"ok"}
+{"round":1,"name":"mdn","id":"keenable","ms":432,"primary":true,"rank":1,"rawRank":1,"chars":1465,"count":3,"host":"developer.mozilla.org","http":"ok"}
+{"round":1,"name":"mdn","id":"exa-mcp","ms":275,"primary":true,"rank":0,"rawRank":1,"chars":970,"count":3,"review":{"rank":1,"reason":"MDN: count back from the last item is equivalent to count from the end."}}
+{"round":1,"name":"mdn","id":"parallel-mcp","ms":527,"primary":true,"rank":1,"rawRank":1,"chars":1367,"count":3,"host":"developer.mozilla.org","http":"ok"}
+{"round":1,"name":"sqlite","id":"keenable","ms":355,"primary":true,"rank":1,"rawRank":1,"chars":1199,"count":3,"host":"sqlite.org","http":"ok"}
+{"round":1,"name":"sqlite","id":"exa-mcp","ms":273,"primary":true,"rank":1,"rawRank":1,"chars":951,"count":3,"host":"www.sqlite.org","http":"ok"}
+{"round":1,"name":"sqlite","id":"parallel-mcp","ms":496,"primary":true,"rank":1,"rawRank":1,"chars":1190,"count":3,"host":"www.sqlite.org","http":"ok"}
+{"round":1,"name":"nodebuf","id":"keenable","ms":473,"primary":true,"rank":0,"rawRank":0,"chars":875,"count":3}
+{"round":1,"name":"nodebuf","id":"exa-mcp","ms":262,"primary":true,"rank":0,"rawRank":1,"chars":535,"count":3}
+{"round":1,"name":"nodebuf","id":"parallel-mcp","ms":674,"primary":true,"rank":1,"rawRank":1,"chars":1170,"count":3,"host":"nodejs.org","http":"ok"}
+{"round":1,"name":"k8s","id":"keenable","ms":404,"primary":true,"rank":1,"rawRank":1,"chars":870,"count":3,"host":"kubernetes.io","http":"ok"}
+{"round":1,"name":"k8s","id":"exa-mcp","ms":290,"primary":true,"rank":0,"rawRank":2,"chars":1224,"count":3}
+{"round":1,"name":"k8s","id":"parallel-mcp","ms":573,"primary":true,"rank":1,"rawRank":1,"chars":1328,"count":3,"host":"kubernetes.io","http":"ok"}
+{"round":1,"name":"stripe","id":"keenable","ms":511,"primary":true,"rank":1,"rawRank":1,"chars":952,"count":3,"host":"stripe.com","http":"ok"}
+{"round":1,"name":"stripe","id":"exa-mcp","ms":273,"primary":true,"rank":1,"rawRank":1,"chars":1310,"count":3,"host":"stripe.com","http":"ok"}
+{"round":1,"name":"stripe","id":"parallel-mcp","ms":498,"primary":true,"rank":2,"rawRank":2,"chars":1210,"count":3,"host":"stripe.com","http":"ok"}
+{"round":1,"name":"space","id":"keenable","ms":451,"primary":true,"rank":0,"rawRank":2,"chars":1270,"count":3}
+{"round":1,"name":"space","id":"exa-mcp","ms":251,"primary":true,"rank":1,"rawRank":1,"chars":1149,"count":3,"host":"nssdc.gsfc.nasa.gov","http":"ok"}
+{"round":1,"name":"space","id":"parallel-mcp","ms":655,"primary":true,"rank":0,"rawRank":0,"chars":1362,"count":3}
+{"round":2,"name":"space","id":"keenable","ms":438,"primary":true,"rank":0,"rawRank":2,"chars":1270,"count":3}
+{"round":2,"name":"space","id":"exa-mcp","ms":279,"primary":true,"rank":1,"rawRank":1,"chars":1149,"count":3,"host":"nssdc.gsfc.nasa.gov","http":"ok"}
+{"round":2,"name":"space","id":"parallel-mcp","ms":586,"primary":true,"rank":0,"rawRank":0,"chars":1362,"count":3}
+{"round":2,"name":"stripe","id":"keenable","ms":985,"primary":true,"rank":1,"rawRank":1,"chars":952,"count":3,"host":"stripe.com","http":"ok"}
+{"round":2,"name":"stripe","id":"exa-mcp","ms":984,"primary":true,"rank":1,"rawRank":1,"chars":1310,"count":3,"host":"stripe.com","http":"ok"}
+{"round":2,"name":"stripe","id":"parallel-mcp","ms":986,"primary":true,"rank":2,"rawRank":2,"chars":1210,"count":3,"host":"stripe.com","http":"ok"}
+{"round":2,"name":"k8s","id":"keenable","ms":394,"primary":true,"rank":1,"rawRank":1,"chars":870,"count":3,"host":"kubernetes.io","http":"ok"}
+{"round":2,"name":"k8s","id":"exa-mcp","ms":243,"primary":true,"rank":0,"rawRank":2,"chars":1224,"count":3}
+{"round":2,"name":"k8s","id":"parallel-mcp","ms":573,"primary":true,"rank":1,"rawRank":1,"chars":1267,"count":3,"host":"kubernetes.io","http":"ok"}
+{"round":2,"name":"nodebuf","id":"keenable","ms":461,"primary":true,"rank":0,"rawRank":0,"chars":875,"count":3}
+{"round":2,"name":"nodebuf","id":"exa-mcp","ms":267,"primary":true,"rank":0,"rawRank":1,"chars":535,"count":3}
+{"round":2,"name":"nodebuf","id":"parallel-mcp","ms":721,"primary":true,"rank":1,"rawRank":1,"chars":1170,"count":3,"host":"nodejs.org","http":"ok"}
+{"round":2,"name":"sqlite","id":"keenable","ms":492,"primary":true,"rank":1,"rawRank":1,"chars":1199,"count":3,"host":"sqlite.org","http":"ok"}
+{"round":2,"name":"sqlite","id":"exa-mcp","ms":279,"primary":true,"rank":1,"rawRank":1,"chars":951,"count":3,"host":"www.sqlite.org","http":"ok"}
+{"round":2,"name":"sqlite","id":"parallel-mcp","ms":465,"primary":true,"rank":1,"rawRank":1,"chars":1190,"count":3,"host":"www.sqlite.org","http":"ok"}
+{"round":2,"name":"mdn","id":"keenable","ms":448,"primary":true,"rank":1,"rawRank":1,"chars":1465,"count":3,"host":"developer.mozilla.org","http":"ok"}
+{"round":2,"name":"mdn","id":"exa-mcp","ms":283,"primary":true,"rank":0,"rawRank":1,"chars":970,"count":3,"review":{"rank":1,"reason":"MDN: count back from the last item is equivalent to count from the end."}}
+{"round":2,"name":"mdn","id":"parallel-mcp","ms":583,"primary":true,"rank":1,"rawRank":1,"chars":1361,"count":3,"host":"developer.mozilla.org","http":"ok"}
+{"round":2,"name":"tm","id":"keenable","ms":459,"primary":true,"rank":1,"rawRank":1,"chars":1106,"count":3,"host":"my.weather.gov.hk","http":"ok"}
+{"round":2,"name":"tm","id":"exa-mcp","ms":266,"primary":true,"rank":1,"rawRank":1,"chars":1283,"count":3,"host":"www.hko.gov.hk","http":"ok"}
+{"round":2,"name":"tm","id":"parallel-mcp","ms":579,"primary":true,"rank":1,"rawRank":1,"chars":1377,"count":3,"host":"www.hko.gov.hk","http":"ok"}
+{"round":2,"name":"china","id":"keenable","ms":416,"primary":true,"rank":1,"rawRank":1,"chars":1215,"count":3,"host":"tjj.sm.gov.cn","http":"timeout"}
+{"round":2,"name":"china","id":"exa-mcp","ms":305,"primary":true,"rank":1,"rawRank":1,"chars":1323,"count":3,"host":"www.stats.gov.cn","http":"timeout"}
+{"round":2,"name":"china","id":"parallel-mcp","ms":508,"primary":true,"rank":1,"rawRank":1,"chars":1333,"count":3,"host":"www.stats.gov.cn","http":"timeout"}
+{"round":2,"name":"park","id":"keenable","ms":460,"primary":true,"rank":1,"rawRank":1,"chars":834,"count":3,"host":"jtys.sz.gov.cn","http":"Read failed: http"}
+{"round":2,"name":"park","id":"exa-mcp","ms":300,"primary":true,"rank":1,"rawRank":1,"chars":956,"count":3,"host":"www.szmc.net","http":"timeout"}
+{"round":2,"name":"park","id":"parallel-mcp","ms":525,"primary":true,"rank":3,"rawRank":3,"chars":1291,"count":3,"host":"jtys.sz.gov.cn","http":"Read failed: http"}
+{"round":2,"name":"palace","id":"keenable","ms":422,"primary":true,"rank":0,"rawRank":3,"chars":980,"count":3}
+{"round":2,"name":"palace","id":"exa-mcp","ms":262,"primary":true,"rank":3,"rawRank":3,"chars":1205,"count":3,"host":"yllhj.beijing.gov.cn","http":"ok"}
+{"round":2,"name":"palace","id":"parallel-mcp","ms":609,"primary":false,"rank":0,"rawRank":0,"chars":1037,"count":3}
+{"round":2,"name":"rail","id":"keenable","ms":377,"primary":true,"rank":1,"rawRank":1,"chars":900,"count":3,"host":"mobile.12306.cn","http":"Read failed: http"}
+{"round":2,"name":"rail","id":"exa-mcp","ms":264,"primary":true,"rank":1,"rawRank":1,"chars":1258,"count":3,"host":"kyfw.12306.cn","http":"ok"}
+{"round":2,"name":"rail","id":"parallel-mcp","ms":516,"primary":true,"rank":1,"rawRank":1,"chars":1134,"count":3,"host":"kyfw.12306.cn","http":"ok"}
+{"round":2,"name":"tax","id":"keenable","ms":485,"primary":true,"rank":1,"rawRank":1,"chars":1122,"count":3,"host":"shanghai.chinatax.gov.cn","http":"ok"}
+{"round":2,"name":"tax","id":"exa-mcp","ms":277,"primary":true,"rank":1,"rawRank":1,"chars":1313,"count":3,"host":"www.chinatax.gov.cn","http":"ok"}
+{"round":2,"name":"tax","id":"parallel-mcp","ms":613,"primary":true,"rank":1,"rawRank":1,"chars":1327,"count":3,"host":"fgk.chinatax.gov.cn","http":"ok"}

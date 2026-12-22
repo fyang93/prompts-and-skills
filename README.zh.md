@@ -49,16 +49,18 @@ pi-kit/
 │       ├── reframe.md              # 用领域术语重写需求
 │       └── sharpen.md              # 细化任务，不扩大范围
 └── packages/                       # Pi 扩展包
+    ├── dev/                        # 扩展测试、评测和实验数据（主仓库）
     ├── pi-browse/                  # 直接操作已登录的 Chrome 标签页（需一次性安装 Chrome 扩展）
     ├── pi-codex-plan/              # 显示 Codex 额度、重置卡和重置预告
     ├── pi-flex-footer/             # 底栏随终端宽度显示模型和用量（Pi TUI）
     ├── pi-lark-bot/                # 飞书 / Lark 机器人（独立安装，herdr + Node.js 22+）
+    ├── pi-search/                  # 公开网页搜索、正文和 PDF 阅读
     └── pi-wake/                    # 向 Pi 会话发送提醒和后台事件（Python 3）
 ```
 
 ## 本地开发
 
-`packages/` 下的扩展是 Git 子模块，主仓库固定每个扩展的提交。
+`packages/pi-*/` 是扩展子模块。测试、评测脚本和实验数据保存在主仓库的 [packages/dev/](packages/dev/)，不随扩展交付。
 
 ```sh
 git clone --recurse-submodules https://github.com/norepfy/pi-kit.git
@@ -71,7 +73,6 @@ cd pi-kit
 
 ```sh
 python3 -m unittest discover -s tests  # 技能、pi-flex-footer 和 pi-wake
-(cd packages/pi-browse && npm ci && npm run typecheck && npm test)
-npm --prefix packages/pi-codex-plan test
-(cd packages/pi-lark-bot && npm ci && npm run typecheck && npm test)
+(cd packages && npm ci && npm run typecheck && npm test)
+npm run test:chrome --prefix packages  # 可选，隔离 Chrome 集成测试
 ```

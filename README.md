@@ -49,16 +49,18 @@ pi-kit/
 │       ├── reframe.md              # Rewrite requests using domain terms
 │       └── sharpen.md              # Clarify tasks without expanding scope
 └── packages/                       # Pi extensions
+    ├── dev/                        # Tests, benchmarks and results (parent repository)
     ├── pi-browse/                  # Use signed-in Chrome tabs (one-time Chrome companion setup)
     ├── pi-codex-plan/              # Show Codex limits, reset credits and announcements
     ├── pi-flex-footer/             # Fit model and usage stats to terminal width (Pi TUI)
     ├── pi-lark-bot/                # Standalone Feishu / Lark bot for Herdr (opt-in, Node.js 22+)
+    ├── pi-search/                  # Search the web and read documents, including PDFs
     └── pi-wake/                    # Send reminders and background events to Pi sessions (Python 3)
 ```
 
 ## Local development
 
-The extensions under `packages/` are Git submodules pinned to specific commits.
+Extensions under `packages/pi-*/` are Git submodules. Tests, benchmarks and results live in [packages/dev/](packages/dev/) in the parent repository, outside the extension checkouts.
 
 ```sh
 git clone --recurse-submodules https://github.com/norepfy/pi-kit.git
@@ -71,7 +73,6 @@ Run the relevant checks from the repository root:
 
 ```sh
 python3 -m unittest discover -s tests  # Skills, pi-flex-footer and pi-wake
-(cd packages/pi-browse && npm ci && npm run typecheck && npm test)
-npm --prefix packages/pi-codex-plan test
-(cd packages/pi-lark-bot && npm ci && npm run typecheck && npm test)
+(cd packages && npm ci && npm run typecheck && npm test)
+npm run test:chrome --prefix packages  # optional, isolated Chrome integration tests
 ```

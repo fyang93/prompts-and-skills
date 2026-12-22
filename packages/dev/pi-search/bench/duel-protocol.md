@@ -1,0 +1,5 @@
+# Final paired check: discovery vs direct reads
+
+A and B are complete. B lost on discovery (11/12 vs 12/12, 39 vs 34 turns) and elapsed time. One final test: change tool text only, not evidence or limits. Make clear that a page read is for a given URL or missing evidence, not a mandatory extra step after search. Never skip a required page. No benchmark-specific instructions.
+
+Run the full 14-task duel twice, fresh sessions for candidate, B (182caeb) and Lite. No retries, no dropping timeouts. Freeze before starting. No more variants on this suite. Compare against B first: retain only if strict success is not lower overall, on discovery, or on specified documents; fewer discovery turns; lower tokens, no more round trips and no more HTTP attempts per strict success overall. Otherwise revert. Report latency and calls regardless. This is a regression set, not fresh holdout data. Use the same review standard including checking cited original sources. Compare against Lite on this batch only, and report the earlier batches too.

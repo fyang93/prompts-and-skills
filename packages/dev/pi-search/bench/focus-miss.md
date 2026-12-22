@@ -1,0 +1,3 @@
+# Missing literal: bounded preview experiment
+
+The final nine-task check had exactly two delivered-version sessions with a “No match” followed by another network call: languages and timestamps. Try a short, explicitly labelled preview only for a miss on an unrestricted direct document (no PDF, selected section, remote reader or query string). No automatic retry. Test these two known problem cases three times each alongside the unmodified final candidate and Lite. Keep only if the preview actually fires in at least two sessions, strict passes do not decline versus the direct baseline, turns per success drop and requests per success do not rise. Do not select by time. This is an in-sample diagnostic.
