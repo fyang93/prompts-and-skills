@@ -1,4 +1,4 @@
-# pi-kit 项目目标
+# pi-buff 项目目标
 
 ## 通用验收约束
 
@@ -7,9 +7,17 @@
 - `packages/` 下的扩展各自使用独立 Git 仓库。先推送对应子仓库，再提交并推送主仓库的子模块指针。
 - 所有子模块只保留用户安装、运行和使用所需的文件。测试、评测脚本、实验数据、开发文档等非交付内容统一放在主仓库 `pi-buff`，不得提交到子模块。
 
-涉及以下扩展或技能时，先阅读并遵循对应的目标文档。
+涉及以下组件时，先阅读并遵循对应的目标文档。
+
+## CLI
+
+- `cli/`（pibuff）：.goals/cli/pibuff.md
 
 ## 扩展（packages）
+
+- 细微改动，以及不改变用户体验的内部重构，不单独提升版本号，也不写更新日志。
+- 发布功能更新或缺陷修复时，提升扩展 `package.json` 的 `version`。
+- 仅在重大改版（如核心功能或使用方式发生显著变化）时更新扩展根目录的 `CHANGELOG.md`，以对应版本号为二级标题（如 `## [0.3.0]`），简述用户可感知的变化。
 
 - `packages/pi-browse/`：.goals/packages/pi-browse.md
 - `packages/pi-codex-plan/`：.goals/packages/pi-codex-plan.md

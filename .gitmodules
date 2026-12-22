@@ -1,24 +1,30 @@
 [submodule "packages/pi-browse"]
 	path = packages/pi-browse
 	url = https://github.com/norepfy/pi-browse.git
+	description = Use signed-in Chrome tabs
 	branch = main
 [submodule "packages/pi-codex-plan"]
 	path = packages/pi-codex-plan
 	url = https://github.com/norepfy/pi-codex-plan.git
+	description = Track Codex limits and resets
 	branch = main
 [submodule "packages/pi-flex-footer"]
 	path = packages/pi-flex-footer
 	url = https://github.com/norepfy/pi-flex-footer.git
+	description = Show model and usage in a responsive footer
 	branch = main
 [submodule "packages/pi-lark-bot"]
 	path = packages/pi-lark-bot
 	url = https://github.com/norepfy/pi-lark-bot.git
+	description = Feishu / Lark bot for trusted projects only
 	branch = main
 [submodule "packages/pi-wake"]
 	path = packages/pi-wake
 	url = https://github.com/norepfy/pi-wake.git
+	description = Schedule reminders and background events
 	branch = main
 [submodule "packages/pi-search"]
 	path = packages/pi-search
 	url = https://github.com/norepfy/pi-search.git
+	description = Search the web and read pages and PDFs
 	branch = main
