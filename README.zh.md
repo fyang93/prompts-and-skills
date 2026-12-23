@@ -31,7 +31,7 @@ npx pibuff@latest update --global -y
 
 CLI 通过 Git 从上游仓库刷新资源列表，`--help` 也会刷新。失败时会提示并回退到经过检查的缓存或内置资源，此时不会用可能过期的副本更新技能和提示词。
 
-`check` 不改变安装状态。两个命令默认处理 Project 和 Global 两个范围内已安装的资源，也可用 `-p`/`--project`、`-g`/`--global` 或资源参数缩小范围。技能通过 `npx skills` 安装、更新与卸载（共用 `skills-lock.json` / `.skill-lock.json`）。提示词只更新与 `.pi-buff-lock.json` 记录（或旧版 `.pibuff-*.json` 收据）一致的副本。本地修改、来源不明和锁定版本的资源会跳过。
+`check` 不改变安装状态。两个命令默认处理 Project 和 Global 两个范围内已安装的资源，也可用 `-p`/`--project`、`-g`/`--global` 或资源参数缩小范围。技能通过 `npx skills` 安装、更新与卸载（共用 `skills-lock.json` / `.skill-lock.json`）。提示词不再使用 lockfile；交互式 `update` 默认勾选技能和扩展、不勾选提示词，由你自行选择要更新的项目。技能本地修改、来源不明和锁定版本的资源会跳过。
 
 扩展通过 `pi install` / `pi remove` 安装和卸载。更新时只对 Pi 管理的干净 Git 工作树执行快进，不改配置或另一范围。Git 和依赖安装可能执行代码，请只更新信任的项目和扩展。
 

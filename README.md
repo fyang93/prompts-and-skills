@@ -31,7 +31,7 @@ Without a subcommand, resource flags only install. Without a TTY, add `-y` for `
 
 The CLI uses Git to refresh its catalog from the upstream repository, including for `--help`. If refresh fails it warns and uses a verified cache or the bundled catalog. In fallback mode it won’t update skills or prompts from a potentially older copy.
 
-`check` leaves installations unchanged. Both commands default to installed resources across both Project and Global scopes; use `-p`/`--project`, `-g`/`--global`, or resource selectors to narrow them. Skills are installed, updated, and removed via `npx skills` (sharing `skills-lock.json` / `.skill-lock.json`). Prompts are updated only with a matching `.pi-buff-lock.json` entry (or legacy `.pibuff-*.json` receipt). Local edits, unknown sources, and pins are skipped.
+`check` leaves installations unchanged. Both commands default to installed resources across both Project and Global scopes; use `-p`/`--project`, `-g`/`--global`, or resource selectors to narrow them. Skills are installed, updated, and removed via `npx skills` (sharing `skills-lock.json` / `.skill-lock.json`). Prompts do not use a lockfile; interactive `update` pre-selects skills and packages while leaving prompts unchecked so you choose which ones to overwrite. Local skill edits, unknown sources, and pins are skipped.
 
 Extensions use `pi install` / `pi remove`. Updates only fast-forward clean Pi-managed Git checkouts, without changing settings or the other scope. Only update trusted projects and extensions: Git and dependency installation can run code.
 

@@ -57,7 +57,7 @@ export async function uninstall(item, scope) {
     if (item.kind === "skills" && skillsManaged) {
       await skillsRemove(item, scope);
     } else {
-      removeFile(item, state, scope);
+      removeFile(item, state);
     }
   } else {
     throw new Error(`Conflict (${status}): refusing to remove ${path}`);
@@ -94,7 +94,7 @@ export async function install(item, scope) {
       throw new Error(`npx skills did not install ${item.name} at ${path}`);
     }
   } else {
-    installFile(item, path, scope);
+    installFile(item, path);
   }
   return "installed";
 }

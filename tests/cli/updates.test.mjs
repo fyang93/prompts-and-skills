@@ -189,7 +189,7 @@ test("package updates never reset tracked edits, untracked files, local commits 
   assert.equal(readFileSync(join(checkout, "personal"), "utf8"), "keep");
 });
 
-test("recheck after confirmation protects edits; bad arguments fail without changes", t => {
+test("bad arguments fail without changes; selected prompts update directly without a lockfile", t => {
   const { cwd, home, kit, prompt, run } = fixture(t);
   const before = snapshot(cwd);
   for (const args of [["update"], ["update", "--project"], ["update", "--global"], ["check", "--project", "--skill", "missing"], ["check", "-p", "-g"]]) {
@@ -199,9 +199,9 @@ test("recheck after confirmation protects edits; bad arguments fail without chan
   const item = { kind: "prompts", name: "demo", source: join(kit, "prompts/demo.md") };
   const [scope] = installationScopes(cwd, home);
   const plan = checkUpdate(item, scope);
-  writeFileSync(prompt, "keep");
-  assert.match(update(item, scope, plan), /modified/);
-  assert.equal(readFileSync(prompt, "utf8"), "keep");
+  assert.equal(update(item, scope, plan), "updated");
+  assert.equal(readFileSync(prompt, "utf8"), "new");
+  assert.ok(!existsSync(join(cwd, ".pi/.pi-buff-lock.json")));
 });
 
 test("a failed dependency install resumes on the same clean checkout, even offline", t => {
@@ -415,12 +415,12 @@ test("check and update handle a symlinked parent directory for package checkouts
   assert.equal(git(join(cwd, ".pi/git", repo), "show", "-s", "--format=%s"), "new");
 });
 
-test("removed upstream skills and prompts are reported, skipped on update, and safely removable", async t => {
+test("removed upstream skills are reported, skipped on update, and safely removable", async t => {
   const { cwd, home, kit, ok, skill, prompt } = fixture(t);
   // Remove both from kit catalog so they are orphaned in the installation.
   rmSync(join(kit, "skills/demo"), { recursive: true });
   rmSync(join(kit, "prompts/demo.md"));
-  // Also add an unrelated prompt without a receipt; it must never appear or be touched.
+  // Also add an unrelated prompt; without a prompt lockfile it is never tracked.
   const unrelated = join(cwd, ".pi/prompts/personal.md");
   writeFileSync(unrelated, "mine");
   // Remove package setting so only orphaned items exist.
@@ -429,30 +429,25 @@ test("removed upstream skills and prompts are reported, skipped on update, and s
   const report = ok("check", "--project");
   assert.doesNotMatch(report, /No installed resources/);
   assert.match(report, /skills\/demo — removed upstream/);
-  assert.match(report, /prompts\/demo — removed upstream/);
+  assert.doesNotMatch(report, /prompts\/demo/);
   assert.doesNotMatch(report, /personal/);
 
   const upd = ok("update", "--project", "-y");
   assert.match(upd, /skills\/demo — skipped: removed upstream/);
-  assert.match(upd, /prompts\/demo — skipped: removed upstream/);
   assert.ok(existsSync(skill));
   assert.ok(existsSync(prompt));
   assert.equal(readFileSync(unrelated, "utf8"), "mine");
 
   const scopes = installationScopes(cwd, home);
   const removed = removedResources([], scopes[0]);
-  assert.deepEqual(removed.map(r => `${r.kind}/${r.name}`), ["skills/demo", "prompts/demo"]);
+  assert.deepEqual(removed.map(r => `${r.kind}/${r.name}`), ["skills/demo"]);
   const list = picker([], scopes, scopes[0]);
-  assert.equal(list.initialValues.length, 2);
+  assert.equal(list.initialValues.length, 1);
 
   // Modified removed skill refuses uninstall.
   writeFileSync(skill, "edited");
   await assert.rejects(() => uninstall(removed[0], scopes[0]), /modified/);
   assert.equal(readFileSync(skill, "utf8"), "edited");
-
-  // Unmodified removed prompt uninstalls cleanly.
-  assert.equal(await uninstall(removed[1], scopes[0]), "uninstalled");
-  assert.ok(!existsSync(prompt));
   assert.equal(readFileSync(unrelated, "utf8"), "mine");
 });
 

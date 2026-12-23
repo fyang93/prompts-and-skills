@@ -193,7 +193,7 @@ export function update(item, scope, plan) {
     return "updated";
   }
   if (item.kind !== "packages") {
-    return updateFile(item, state, scope) === false ? "skipped: changed since confirmation" : "updated";
+    return updateFile(item, state) === false ? "skipped: changed since confirmation" : "updated";
   }
 
   const { path, source, originUrl, head, tracking, remote, url, branch, marker } = state;

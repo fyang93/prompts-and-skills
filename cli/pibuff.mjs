@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { cancel, confirm, intro, log, outro, spinner } from "@clack/prompts";
+import { cancel, intro, isCancel, log, multiselect, outro, spinner } from "@clack/prompts";
 import { loadCatalog } from "./catalog.mjs";
 import { removedResources } from "./files.mjs";
 import { install, installationScopes, uninstall } from "./install.mjs";
@@ -48,11 +48,25 @@ async function manageUpdates(options, scopes, interactive, catalog) {
     if (!found) console.log("No installed resources.");
   }
   if (!pending.length) return;
-  const message = pending.some(({ item }) => item.kind === "packages")
-    ? "Trust these Git checkouts and dependency installs, and apply updates?"
-    : "Apply these updates?";
-  if (!options.yes && await confirm({ message }) !== true) return cancel("Cancelled.");
-  for (const { scope, item, state, label } of pending) {
+  let chosen = pending;
+  if (!options.yes) {
+    chosen = await multiselect({
+      message: "Select updates to apply (skills & packages selected by default)",
+      options: pending.map(entry => ({
+        value: entry,
+        label: targets.length > 1 ? `[${entry.scope.label}] ${entry.label}` : entry.label,
+        hint: entry.state.path,
+      })),
+      initialValues: pending.filter(entry => entry.item.kind !== "prompts"),
+      required: false,
+    });
+    if (isCancel(chosen)) return cancel("Cancelled.");
+    if (!chosen.length) {
+      if (interactive) outro("No updates selected.");
+      return;
+    }
+  }
+  for (const { scope, item, state, label } of chosen) {
     const outputLabel = targets.length > 1 ? `[${scope.label}] ${label}` : label;
     try {
       console.log(`${outputLabel} — ${update(item, scope, state)}`);
