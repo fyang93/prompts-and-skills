@@ -7,29 +7,38 @@ import { choose } from "./ui.mjs";
 import { checkUpdateAsync, update } from "./updates.mjs";
 import { formatHelp, parseOptions } from "./options.mjs";
 
-function createOutput(interactive) {
+function createOutput(interactive, stderrTTY = process.stderr.isTTY) {
   let grouped = false;
-  const breakGroup = fn => (...args) => { grouped = false; return fn(...args); };
+  const reset = () => { grouped = false; };
   return {
-    intro: breakGroup(message => interactive && intro(message)),
-    outro: breakGroup(message => interactive && outro(message)),
-    cancel: breakGroup(message => interactive && cancel(message)),
+    intro: message => interactive && intro(message),
+    outro: message => interactive && outro(message),
+    cancel: message => interactive && cancel(message),
+    section() { reset(); },
     write(message) {
       if (interactive) log.message(message, { spacing: grouped ? 0 : 1 });
       else console.log(message);
       grouped = true;
     },
-    warn: breakGroup(message => interactive ? log.warn(message) : console.warn(message)),
-    error: breakGroup(message => interactive ? log.error(message, { output: process.stderr }) : console.error(message)),
+    warn(message) {
+      reset();
+      if (interactive) log.warn(message);
+      else console.warn(message);
+    },
+    error(message) {
+      reset();
+      if (interactive && stderrTTY) log.error(message, { output: process.stderr });
+      else console.error(message);
+    },
     spinner(message) {
-      grouped = false;
+      reset();
       if (!interactive) return null;
       const s = spinner();
       s.start(message);
       return {
-        start: breakGroup(text => s.start(text)),
-        stop: breakGroup(text => s.stop(text)),
-        error: breakGroup(text => s.error(text)),
+        start: text => { reset(); s.start(text); },
+        stop: text => { reset(); s.stop(text); },
+        error: text => { reset(); s.error(text); },
       };
     },
   };
@@ -62,7 +71,10 @@ async function manageUpdates(options, scopes, interactive, catalog, out) {
     return { scope, results };
   }));
   for (const { scope, results } of scopeResults) {
-    if (!promptSelect) out.write(scope.label + ":");
+    if (!promptSelect) {
+      out.section();
+      out.write(scope.label + ":");
+    }
     let found = false;
     for (const { item, state, error } of results) {
       const label = `${item.kind}/${item.name}`;
@@ -102,10 +114,8 @@ async function manageUpdates(options, scopes, interactive, catalog, out) {
   }
   progress?.stop(pending.length ? `Found ${pending.length} update${pending.length === 1 ? "" : "s"}.` : "Up to date.");
   if (!pending.length) {
-    if (promptSelect) {
-      if (skipped.length) out.warn(`Skipped:\n${skipped.map(line => `  ${line}`).join("\n")}`);
-      out.outro("No updates available.");
-    }
+    if (promptSelect && skipped.length) out.warn(`Skipped:\n${skipped.map(line => `  ${line}`).join("\n")}`);
+    out.outro(updating ? "No updates available." : "Check complete.");
     return;
   }
   let chosen = pending;
@@ -126,6 +136,7 @@ async function manageUpdates(options, scopes, interactive, catalog, out) {
       return;
     }
   }
+  out.section();
   for (const { scope, item, state, label } of chosen) {
     const outputLabel = targets.length > 1 ? `[${scope.label}] ${label}` : label;
     try {
@@ -173,7 +184,7 @@ async function main() {
       failed++;
       if (progress) {
         progress.error(`${label} — failed`);
-        out.error(error.message);
+        out.error(process.stderr.isTTY ? error.message : `${label} — failed: ${error.message}`);
       } else out.error(`${label} — failed: ${error.message}`);
     }
   }
