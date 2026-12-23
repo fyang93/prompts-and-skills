@@ -19,9 +19,19 @@ async function manageUpdates(options, scopes, interactive, catalog) {
   progress?.start("Checking for updates...");
   const pending = [];
   const skipped = [];
+  let grouped = false;
+  function print(message) {
+    if (interactive) log.message(message, { spacing: grouped ? 0 : 1 });
+    else console.log(message);
+    grouped = true;
+  }
   function fail(label, error) {
     process.exitCode = 1;
-    console.error(`${label} — failed: ${error.message}`);
+    const message = `${label} — failed: ${error.message}`;
+    if (interactive) {
+      log.error(message, { output: process.stderr });
+      grouped = false;
+    } else console.error(message);
   }
   const scopeResults = await Promise.all(targets.map(async scope => {
     const items = options.selected ?? [...catalog.resources, ...removedResources(catalog.resources, scope)];
@@ -35,7 +45,7 @@ async function manageUpdates(options, scopes, interactive, catalog) {
     return { scope, results };
   }));
   for (const { scope, results } of scopeResults) {
-    if (!promptSelect) console.log(scope.label + ":");
+    if (!promptSelect) print(scope.label + ":");
     let found = false;
     for (const { item, state, error } of results) {
       const label = `${item.kind}/${item.name}`;
@@ -55,7 +65,7 @@ async function manageUpdates(options, scopes, interactive, catalog) {
       found = true;
       if (catalog.warning && item.kind !== "packages" && ["update available", "current"].includes(state.status)) {
         if (promptSelect) skipped.push(`${outputLabel} — upstream unavailable`);
-        else console.log(`${label} — ${updating ? "skipped: " : ""}upstream unavailable`);
+        else print(`${label} — ${updating ? "skipped: " : ""}upstream unavailable`);
         continue;
       }
       const status = state.status === "new" ? "not installed" : state.status;
@@ -63,15 +73,15 @@ async function manageUpdates(options, scopes, interactive, catalog) {
         pending.push({ scope, item, state, label });
         if (!promptSelect) {
           const action = status === "incomplete update" ? "resume update" : "update";
-          console.log(`${label} — ${action} → ${state.path}`);
+          print(`${label} — ${action} → ${state.path}`);
         }
       } else if (promptSelect) {
         if (status !== "current") skipped.push(`${outputLabel} — ${status}`);
       } else {
-        console.log(`${label} — ${updating ? "skipped: " : ""}${status}`);
+        print(`${label} — ${updating ? "skipped: " : ""}${status}`);
       }
     }
-    if (!found && !promptSelect) console.log("No installed resources.");
+    if (!found && !promptSelect) print("No installed resources.");
   }
   progress?.stop(pending.length ? `Found ${pending.length} update${pending.length === 1 ? "" : "s"}.` : "Up to date.");
   if (!pending.length) {
@@ -102,7 +112,7 @@ async function manageUpdates(options, scopes, interactive, catalog) {
   for (const { scope, item, state, label } of chosen) {
     const outputLabel = targets.length > 1 ? `[${scope.label}] ${label}` : label;
     try {
-      console.log(`${outputLabel} — ${update(item, scope, state)}`);
+      print(`${outputLabel} — ${update(item, scope, state)}`);
     } catch (error) {
       fail(outputLabel, error);
     }
