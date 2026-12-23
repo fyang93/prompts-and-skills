@@ -2,7 +2,7 @@
 description: "Reduce architectural entropy through safe, verifiable refactoring."
 argument-hint: "[focus or constraints]"
 ---
-Scope: ${1:-the whole codebase}
+Scope: ${@:-the whole codebase}
 
 Reduce architectural entropy across this scope: normalize, decouple, and simplify it into a regular, easy-to-understand, easy-to-maintain system suited to heavy parallel agent development.
 
