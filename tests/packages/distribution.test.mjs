@@ -15,7 +15,7 @@ for (const entry of git(packages, "ls-files", "--stage").split("\n")) {
     const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
     assert.deepEqual(Object.keys(pkg.devDependencies ?? {}), []);
     const allowed = new Set([...pkg.files, ".gitattributes", ".gitignore", "LICENSE", "README.md",
-      "CHANGELOG.md", "package.json", "package-lock.json"]);
+      "README.zh.md", "CHANGELOG.md", "package.json", "package-lock.json"]);
     const tracked = git(dir, "ls-files").split("\n").filter(path => existsSync(join(dir, path)));
     const extra = tracked.filter(path => !allowed.has(path.split("/")[0]) ||
       /\.(?:test|spec)\.[cm]?[jt]s$/.test(path));

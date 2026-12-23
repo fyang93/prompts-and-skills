@@ -298,7 +298,7 @@ test("spent grants stay hidden across sessions and quota resets without rechecki
 	app.advance(60_000);
 	await second.turn();
 	assert.equal(usage(), initialUsage + 3);
-	assert.match(second.widget()![0], new RegExp("5h ━+ " + usage() + "%"));
+	assert.match(second.widget()![0], new RegExp("5h [█▌┃ ]+ " + usage() + "%"));
 	assert.doesNotMatch(second.widget()![0], /Credit|\$0/);
 	assert.equal(chrome.calls, 1);
 	const saved = JSON.parse(await readFile(join(app.dir, "codex-plan-usage.json"), "utf8"));

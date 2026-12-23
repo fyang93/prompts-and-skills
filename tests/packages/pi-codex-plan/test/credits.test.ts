@@ -34,13 +34,13 @@ test("Credit shares the 5h and Week bars and shows used percent beside remaining
 	} };
 	const view = { usage, apiCredits };
 	const [line] = renderQuota(view, 150, paint, now);
-	assert.match(line, /^Codex │ 5h (━+) 12% │ Week \1 59% │ Credit 2d \1 3% \$96\.58\/\$100$/);
-	assert.match(renderQuota(view, 150, tagged, now)[0], /<muted>Credit <muted>2d <muted>━<dim>━+ <muted>3%/);
+	assert.match(line, /^Codex │ 5h ([█▌ ]+) 12% │ Week ([█▌ ]+) 59% │ Credit 2d ([█▌ ]+) 3% \$96\.58\/\$100$/);
+	assert.match(renderQuota(view, 150, tagged, now)[0], /<muted>Credit <muted>2d <muted>█+ *<muted>3%/);
 	for (let width = 1; width <= 160; width++) {
 		const [narrow] = renderQuota(view, width, paint, now);
 		assert.ok(narrow.length <= width);
 		if (width >= 26) assert.match(narrow, /\$96\.58/);
-		if (width >= 8) assert.match(narrow, /Week (━+ )?59%/);
+		if (width >= 8) assert.match(narrow, /Week ([█▌ ]+ )?59%/);
 	}
 });
 
@@ -53,7 +53,7 @@ test("Credit uses the same color as Week for the label, countdown, fill and usag
 		const [line] = renderQuota({ usage, apiCredits }, 120, tagged, now);
 		const [, week, credits] = line.split("<dim> │ ");
 		assert.ok(week.startsWith(`<${color}>Week`));
-		assert.equal(credits.split(" $")[0], week.replace("Week", "Credit"));
+		assert.equal(credits.split(" $")[0], week.replace("Week", "Credit").replace(`<dim>┃<${color}>`, " ").replace("<dim>┃", " "));
 	}
 });
 
@@ -66,14 +66,14 @@ test("80 columns keep three bars and the balance before sacrificing the window b
 		secondary_window: { used_percent: 59, limit_window_seconds: 604_800, reset_at: now / 1000 + 273600 },
 	} };
 	const view = { usage, apiCredits, resets: 2 };
-	assert.match(renderQuota(view, 80, paint, now)[0], /Credit 13d7h ━━━━ 3% \$96\.58 │ 2 resets$/);
-	assert.match(renderQuota(view, 70, paint, now)[0], /5h 2h30m ━+ 12% │ Week 3d4h ━+ 59% │ \$96\.58 \(13d7h\)/);
+	assert.match(renderQuota(view, 80, paint, now)[0], /Credit 13d7h [█▌ ]{4} 3% \$96\.58 │ 2 resets$/);
+	assert.match(renderQuota(view, 70, paint, now)[0], /5h 2h30m [█▌┃ ]+ 12% │ Week 3d4h [█▌┃ ]+ 59% │ \$96\.58 \(13d7h\)/);
 });
 
 test("a non-expiring grant has no countdown, and the bar uses its actual issued amount", () => {
 	const grants = [{ cents: 500, issuedCents: 2500, expiresAt: null }];
 	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
-	assert.match(renderQuota({ apiCredits }, 80, tagged, now)[0], /<error>Credit <error>━+<dim>━+ <error>80% \$5\/\$25$/);
+	assert.match(renderQuota({ apiCredits }, 80, tagged, now)[0], /<error>Credit <error>[█▌]+ *<error>80% \$5\/\$25$/);
 });
 
 test("a fully spent current grant is hidden from the bar, not an unknown balance or an expired grant", () => {
@@ -141,15 +141,15 @@ test("only the expiration is highlighted, and a partial amount is never mistaken
 test("groups the next expiry and omits expired grants without dropping later grants", () => {
 	const grants = parseGrants(table + "\nNov 24, 2026 Available $0.05 / $2.00 Dec 23, 2026\nNov 24, 2026 Available $1.00 / $1.00 Dec 23, 2026", benefit, now)!;
 	const apiCredits = { ...benefit, snapshot: { checkedAt: now, grants } };
-	assert.match(renderQuota({ apiCredits }, 90, paint, now)[0], /Credit \$1\.05 exp 12\/23 ━+ 40% \$62\.10\/\$103$/);
-	assert.match(renderQuota({ apiCredits }, 90, paint, now + 86_400_000)[0], /Credit 1d ━+ 39% \$61\.05\/\$100$/);
+	assert.match(renderQuota({ apiCredits }, 90, paint, now)[0], /Credit \$1\.05 exp 12\/23 [█▌ ]+ 40% \$62\.10\/\$103$/);
+	assert.match(renderQuota({ apiCredits }, 90, paint, now + 86_400_000)[0], /Credit 1d [█▌ ]+ 39% \$61\.05\/\$100$/);
 	assert.equal(apiSegment(apiCredits, now).plain, "API credits $62.10 as of 12-22 14:00 $1.05 exp 12-23");
 	assert.equal(apiSegment(apiCredits, now + 86_400_000).plain, "API credits $61.05 as of 12-22 14:00 exp 12-24 14:51");
 	const usage = { rate_limit: { primary_window: { used_percent: 66, limit_window_seconds: 604_800 } } };
 	for (let width = 1; width <= 145; width++) {
 		const [line] = renderQuota({ apiCredits, usage, resets: 1 }, width, paint, now);
 		assert.ok([...line].length <= width);
-		if (width >= 8) assert.match(line, /Week 66%|Week ━+ 66%/);
+		if (width >= 8) assert.match(line, /Week 66%|Week [█▌ ]+ 66%/);
 	}
 });
 
