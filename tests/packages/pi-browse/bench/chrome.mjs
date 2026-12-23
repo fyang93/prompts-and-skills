@@ -126,7 +126,7 @@ export async function launch(env, extension, { headed = false } = {}) {
   function call(method, params = {}, sessionId) {
     return new Promise((resolve, reject) => {
       const key = ++id;
-      const timer = setTimeout(() => finish({ error: { message: "timeout " + errors } }), 12000);
+      const timer = setTimeout(() => finish({ error: { message: "timeout " + errors } }), 30000);
       function finish({ result, error }) {
         pending.delete(key);
         clearTimeout(timer);
