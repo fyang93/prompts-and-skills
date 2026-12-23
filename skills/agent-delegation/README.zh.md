@@ -13,6 +13,19 @@
 
 策略文件位于 `.agents/agent-delegation.json`（见 [configure.md](references/configure.md)）。
 
+回复从代理自己的会话文件读取，关掉 Tab 也不会丢结果；启用 [`pi-wake`](../../packages/pi-wake/README.zh.md) 后，后台任务做完会自动通知 Pi。
+
+```mermaid
+flowchart LR
+  A["派发任务"] --> B["打开新 Tab"]
+  B --> C["从会话文件读回复"]
+  C --> D{"看过或有草稿?"}
+  D -- "没有" --> E["自动关闭"]
+  D -- "有 / --keep" --> F["保留 Tab"]
+  E --> G["返回结果"]
+  F --> G
+```
+
 ## 验证
 
 - `python3 tests/skills/agent-delegation/check_tern_delegation.py`（本地模型 fixture）

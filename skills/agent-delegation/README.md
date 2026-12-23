@@ -13,6 +13,19 @@ Run `scripts/delegate --help` in the target project. The launcher detects the ba
 
 Policy files live at `.agents/agent-delegation.json` (see [configure.md](references/configure.md)).
 
+Replies come from the agent's own session file, so closing the tab never loses the result. With [`pi-wake`](../../packages/pi-wake/README.md) enabled, background tasks notify Pi when done.
+
+```mermaid
+flowchart LR
+  A["Assign task"] --> B["Open new tab"]
+  B --> C["Read reply from session file"]
+  C --> D{"Visited or has draft?"}
+  D -- "No" --> E["Auto-close tab"]
+  D -- "Yes / --keep" --> F["Keep tab open"]
+  E --> G["Return reply"]
+  F --> G
+```
+
 ## Verification
 
 - `python3 tests/skills/agent-delegation/check_tern_delegation.py` (local model fixture)
