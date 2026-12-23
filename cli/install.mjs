@@ -7,15 +7,16 @@ import { packageInfo } from "./packages.mjs";
 
 export function installationScopes(project = process.cwd(), home = homedir()) {
   const agentDir = process.env.PI_CODING_AGENT_DIR || "~/.pi/agent";
+  const globalDir = resolve(agentDir.replace(/^~(?=\/|$)/, home));
   const state = process.env.XDG_STATE_HOME;
   return [
     {
-      label: "Project", home, dir: join(project, ".pi"),
+      label: "Project", home, dir: join(project, ".pi"), globalDir,
       agents: resolve(project) === resolve(home) ? null : join(project, ".agents"),
       lock: join(project, "skills-lock.json"),
     },
     {
-      label: "Global", home, dir: resolve(agentDir.replace(/^~(?=\/|$)/, home)), agents: join(home, ".agents"),
+      label: "Global", home, dir: globalDir, globalDir, agents: join(home, ".agents"),
       lock: join(state ? join(state, "skills") : join(home, ".agents"), ".skill-lock.json"),
     },
   ];
@@ -51,7 +52,7 @@ export async function uninstall(item, scope) {
   if (status === "registered") {
     if (!state.managed) throw new Error(`Externally managed: local package ${registeredSource} in ${path}`);
     await runPi("remove", scope, registeredSource);
-  } else if (status === "current" || status === "update available") {
+  } else if (status === "current" || status === "update available" || status === "removed upstream") {
     removeFile(item, state);
   } else {
     throw new Error(`Conflict (${status}): refusing to remove ${path}`);

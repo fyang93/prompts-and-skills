@@ -21,11 +21,18 @@ npx pibuff --skill transcribe agent-link --prompt sharpen
 npx pibuff --skill transcribe --package pi-wake --project -y
 npx pibuff --prompt '*' --global --yes
 npx pibuff --all --project -y
+npx pibuff@latest check --project
+npx pibuff@latest update --project --skill transcribe -y
+npx pibuff@latest update --global -y
 ```
 
-Resource flags only install (omitted items are never removed). Without a TTY, pass resources, scope (`--project` / `--global`), and `-y`. From source: `npm ci`, then `node /path/to/pi-buff/cli/pibuff.mjs`.
+Without a subcommand, resource flags only install. Without a TTY, specify `--project` or `--global`, add `-y` except for `check`, and select resources for installs. From source: `npm ci`, then `node /path/to/pi-buff/cli/pibuff.mjs`.
 
-Extensions delegate directly to `pi install` / `pi remove`. Skills and prompts track content hashes in a hidden `.pibuff-*.json` file so updates never overwrite local edits. Externally managed skills (`npx skills`) and legacy repo names (`pi-kit`, `agent-kit`, `my-skills`) are detected and skipped.
+The CLI uses Git to refresh its catalog from the upstream repository, including for `--help`. If refresh fails it warns and uses a verified cache or the bundled catalog. In fallback mode it won’t update skills or prompts from a potentially older copy.
+
+`check` leaves installations unchanged. Both commands default to installed resources in one scope; use the same selectors to narrow them. Skills and prompts are updated only with a matching `.pibuff-*.json` receipt. External installs such as `npx skills`, local edits, unknown sources and pins are skipped.
+
+Extensions use `pi install` / `pi remove`. Updates only fast-forward clean Pi-managed Git checkouts, without changing settings or the other scope. Only update trusted projects and extensions: Git and dependency installation can run code.
 
 ## Extensions
 
@@ -37,6 +44,7 @@ Extensions delegate directly to `pi install` / `pi remove`. Skills and prompts t
 | [pi-lark-bot](https://github.com/norepfy/pi-lark-bot) | Feishu / Lark bot (trusted projects only) | `pi install --local git:github.com/norepfy/pi-lark-bot` |
 | [pi-search](https://github.com/norepfy/pi-search) | Search the web and read pages and PDFs | `pi install git:github.com/norepfy/pi-search` |
 | [pi-browse](https://github.com/norepfy/pi-browse) | Signed-in Chrome access ([trust boundary](https://github.com/norepfy/pi-browse#readme)) | `pi install git:github.com/norepfy/pi-browse` |
+| [pi-compact](https://github.com/norepfy/pi-compact) | Local checkpoints and recall for long sessions (no model calls) | `pi install git:github.com/norepfy/pi-compact` |
 
 To install a single skill without `pibuff`: `bunx skills add norepfy/pi-buff --skill transcribe` (or `npx skills ...`).
 

@@ -1,6 +1,7 @@
 import { styleText } from "node:util";
 import { GroupMultiSelectPrompt } from "@clack/core";
 import { cancel, confirm, intro, isCancel, note, outro, select } from "@clack/prompts";
+import { removedResources } from "./files.mjs";
 import { installation } from "./install.mjs";
 
 const categories = { skills: "Skills", prompts: "Prompts", packages: "Packages" };
@@ -71,7 +72,7 @@ export function resourceLabel(item, scopes, snapshot = states(item, scopes)) {
 export function picker(resources, scopes, target) {
   const options = {};
   const initialValues = [];
-  for (const item of resources) {
+  for (const item of [...resources, ...removedResources(resources, target)]) {
     const snapshot = states(item, scopes);
     const inTarget = snapshot.find(s => s.scope === target && !absent.has(s.status));
     const external = inTarget?.managed === false;
@@ -142,7 +143,7 @@ export function changes(initial, checked) {
   };
 }
 
-export async function choose(resources, scopes, options) {
+export async function chooseScope(scopes, options) {
   intro("pibuff — Give your Pi a buff.");
   const scope = options.scope ?? await select({
     message: "Which scope do you want to manage?",
@@ -152,7 +153,12 @@ export async function choose(resources, scopes, options) {
     })),
   });
   if (isCancel(scope)) return cancel("Cancelled.");
+  return scope;
+}
 
+export async function choose(resources, scopes, options) {
+  const scope = await chooseScope(scopes, options);
+  if (!scope) return;
   let selected = options.selected, remove = [];
   if (!selected) {
     const list = picker(resources, scopes, scope);

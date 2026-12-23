@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
-import { discoverResources, resources } from "../../cli/catalog.mjs";
+import { discoverResources, loadCatalog, resources } from "../../cli/catalog.mjs";
 
 test("the catalog keeps category order and lists each category by display name", () => {
   const expected = ["skills", "prompts", "packages"].flatMap(kind =>
@@ -63,8 +63,7 @@ test("npm ships the CLI and complete skill and prompt files, not working files o
   assert.ok(paths.includes("cli/pibuff.mjs"));
   assert.ok(paths.includes(".gitmodules"));
   const tracked = execFileSync("git", ["ls-files", "skills", "prompts"], { encoding: "utf8" }).trim().split("\n");
-  const assets = tracked.filter(path => !path.startsWith("skills/herdr-delegation/"));
-  assert.deepEqual(paths.filter(path => /^(skills|prompts)\//.test(path)).sort(), assets.sort());
+  assert.deepEqual(paths.filter(path => /^(skills|prompts)\//.test(path)).sort(), tracked.sort());
   assert.ok(!paths.some(path => /^(\.pi|packages|tests)\//.test(path)));
 });
 
@@ -85,4 +84,197 @@ test("skills and prompts are discovered from the filesystem with frontmatter fal
     { kind: "prompts", name: "custom", description: "A custom prompt" },
     { kind: "prompts", name: "plain", description: "plain" },
   ]);
+});
+
+test("cli discovers and installs added, removed, or renamed resources from upstream without republishing", t => {
+  const root = mkdtempSync(join(tmpdir(), "pibuff-upstream-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const upstream = join(root, "upstream");
+  const kit = join(root, "kit");
+  const project = join(root, "project");
+  const home = join(root, "home");
+  const env = {
+    ...process.env,
+    HOME: home,
+    XDG_CACHE_HOME: join(root, "cache"),
+    XDG_STATE_HOME: "",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
+  };
+  const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { env, encoding: "utf8" });
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [join(kit, "cli/pibuff.mjs"), ...args], {
+      cwd: project, env, encoding: "utf8", timeout: 10000,
+    });
+    assert.ifError(result.error);
+    return result;
+  };
+
+  for (const dir of [upstream, kit, project, home]) mkdirSync(dir, { recursive: true });
+  cpSync("cli", join(kit, "cli"), { recursive: true });
+  symlinkSync(resolve("node_modules"), join(kit, "node_modules"), "dir");
+  writeFileSync(join(kit, ".gitmodules"), "");
+  writeFileSync(join(kit, "package.json"), JSON.stringify({
+    name: "pibuff",
+    version: "0.0.1",
+    repository: { type: "git", url: pathToFileURL(upstream).href },
+  }));
+
+  git(root, "config", "--global", "user.email", "test@example.com");
+  git(root, "config", "--global", "user.name", "Test");
+  git(upstream, "init", "-q", "-b", "main");
+  mkdirSync(join(upstream, "skills/alpha"), { recursive: true });
+  writeFileSync(join(upstream, "skills/alpha/SKILL.md"), "---\ndescription: Alpha skill\n---\n");
+  mkdirSync(join(upstream, "prompts"), { recursive: true });
+  writeFileSync(join(upstream, "prompts/hello.md"), "---\ndescription: Hello prompt\n---\nHi\n");
+  writeFileSync(join(upstream, ".gitmodules"), `[submodule "packages/ext-a"]
+  path = packages/ext-a
+  url = https://github.com/example/ext-a.git
+  description = Extension A
+`);
+  git(upstream, "add", ".");
+  git(upstream, "commit", "-qm", "initial");
+
+  let helpResult = run("--help");
+  assert.equal(helpResult.status, 0, helpResult.stderr);
+  assert.match(helpResult.stdout, /--skill alpha$/m);
+  assert.match(helpResult.stdout, /--prompt hello$/m);
+  assert.match(helpResult.stdout, /--package ext-a$/m);
+
+  // Add new resources and remove an existing package upstream without touching kit.
+  mkdirSync(join(upstream, "skills/beta"), { recursive: true });
+  writeFileSync(join(upstream, "skills/beta/SKILL.md"), "---\ndescription: Beta skill\n---\n");
+  writeFileSync(join(upstream, "prompts/world.md"), "---\ndescription: World prompt\n---\nWorld\n");
+  writeFileSync(join(upstream, ".gitmodules"), `[submodule "packages/ext-b"]
+  path = packages/ext-b
+  url = https://github.com/example/ext-b.git
+  description = Extension B
+`);
+  git(upstream, "add", ".");
+  git(upstream, "commit", "-qm", "update catalog");
+
+  helpResult = run("--help");
+  assert.equal(helpResult.status, 0, helpResult.stderr);
+  assert.match(helpResult.stdout, /--skill alpha, beta$/m);
+  assert.match(helpResult.stdout, /--prompt hello, world$/m);
+  assert.match(helpResult.stdout, /--package ext-b$/m);
+  assert.doesNotMatch(helpResult.stdout, /ext-a/);
+
+  const installResult = run("--skill", "beta", "--prompt", "world", "--project", "-y");
+  assert.equal(installResult.status, 0, installResult.stderr);
+  assert.ok(existsSync(join(project, ".agents/skills/beta/SKILL.md")));
+  const installed = join(project, ".pi/prompts/world.md");
+  assert.equal(readFileSync(installed, "utf8"), "---\ndescription: World prompt\n---\nWorld\n");
+
+  // A refresh failure must not downgrade a managed installation to the npm snapshot.
+  mkdirSync(join(kit, "prompts"));
+  writeFileSync(join(kit, "prompts/world.md"), "old bundle");
+  rmSync(upstream, { recursive: true });
+  rmSync(env.XDG_CACHE_HOME, { recursive: true });
+  for (const command of ["check", "update"]) {
+    const offline = run(command, "--project", "--prompt", "world", "-y");
+    assert.equal(offline.status, 0, offline.stderr);
+    assert.match(offline.stdout, /world — .*upstream unavailable/);
+    assert.doesNotMatch(offline.stdout, /update available/);
+    assert.match(readFileSync(installed, "utf8"), /World prompt/);
+  }
+});
+
+test("loadCatalog falls back to cache and then bundled catalog when upstream is unreachable", t => {
+  const root = mkdtempSync(join(tmpdir(), "pibuff-fallback-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const upstream = join(root, "upstream");
+  const bundled = join(root, "bundled");
+  const cacheDir = join(root, "cache/repo");
+  mkdirSync(upstream, { recursive: true });
+  mkdirSync(join(bundled, "prompts"), { recursive: true });
+  writeFileSync(join(bundled, "prompts/local-only.md"), "---\ndescription: Local\n---\n");
+  writeFileSync(join(bundled, ".gitmodules"), "");
+
+  execFileSync("git", ["-C", upstream, "init", "-q", "-b", "main"]);
+  execFileSync("git", ["-C", upstream, "config", "user.email", "test@example.com"]);
+  execFileSync("git", ["-C", upstream, "config", "user.name", "Test"]);
+  mkdirSync(join(upstream, "prompts"), { recursive: true });
+  writeFileSync(join(upstream, "prompts/cached-only.md"), "---\ndescription: Cached\n---\n");
+  writeFileSync(join(upstream, ".gitmodules"), "");
+  execFileSync("git", ["-C", upstream, "add", "."]);
+  execFileSync("git", ["-C", upstream, "commit", "-qm", "init"]);
+
+  // No cache + unreachable -> bundled fallback.
+  const localFallback = loadCatalog({
+    base: bundled,
+    url: pathToFileURL(join(root, "missing")).href,
+    cacheDir,
+  });
+  assert.equal(localFallback.source, "local");
+  assert.match(localFallback.warning, /bundled catalog/);
+  assert.deepEqual(localFallback.resources.map(r => r.name), ["local-only"]);
+
+  // Populate cache, then remove upstream -> cache fallback.
+  const fresh = loadCatalog({ base: bundled, url: pathToFileURL(upstream).href, cacheDir });
+  assert.equal(fresh.source, "upstream");
+  assert.deepEqual(fresh.resources.map(r => r.name), ["cached-only"]);
+
+  // Neither a cache nested under a repository nor a modified cache is safe to replace.
+  const nested = join(upstream, "unrelated");
+  mkdirSync(nested);
+  writeFileSync(join(nested, "keep"), "local");
+  const opts = { base: bundled, url: pathToFileURL(upstream).href };
+  assert.equal(loadCatalog({ ...opts, cacheDir: nested }).source, "local");
+  assert.equal(readFileSync(join(nested, "keep"), "utf8"), "local");
+  const extra = join(cacheDir, "untracked");
+  writeFileSync(extra, "local");
+  assert.equal(loadCatalog({ ...opts, cacheDir }).source, "local");
+  assert.equal(readFileSync(extra, "utf8"), "local");
+  rmSync(extra);
+
+  rmSync(upstream, { recursive: true, force: true });
+  const cacheFallback = loadCatalog({ base: bundled, url: pathToFileURL(upstream).href, cacheDir });
+  assert.equal(cacheFallback.source, "cache");
+  assert.match(cacheFallback.warning, /cached catalog/);
+  assert.deepEqual(cacheFallback.resources.map(r => r.name), ["cached-only"]);
+});
+
+test("loadCatalog handles a symlinked cache parent directory while still rejecting a leaf symlink", t => {
+  const root = mkdtempSync(join(tmpdir(), "pibuff-symlink-cache-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const upstream = join(root, "upstream");
+  const bundled = join(root, "bundled");
+  const realParent = join(root, "real-parent");
+  const linkParent = join(root, "link-parent");
+  mkdirSync(upstream, { recursive: true });
+  mkdirSync(realParent, { recursive: true });
+  mkdirSync(join(bundled, "prompts"), { recursive: true });
+  writeFileSync(join(bundled, "prompts/local-only.md"), "local\n");
+  writeFileSync(join(bundled, ".gitmodules"), "");
+  symlinkSync(realParent, linkParent, "dir");
+
+  execFileSync("git", ["-C", upstream, "init", "-q", "-b", "main"]);
+  execFileSync("git", ["-C", upstream, "config", "user.email", "test@example.com"]);
+  execFileSync("git", ["-C", upstream, "config", "user.name", "Test"]);
+  mkdirSync(join(upstream, "prompts"), { recursive: true });
+  writeFileSync(join(upstream, "prompts/v1.md"), "v1\n");
+  writeFileSync(join(upstream, ".gitmodules"), "");
+  execFileSync("git", ["-C", upstream, "add", "."]);
+  execFileSync("git", ["-C", upstream, "commit", "-qm", "v1"]);
+
+  const url = pathToFileURL(upstream).href;
+  const cacheDir = join(linkParent, "repo");
+  const first = loadCatalog({ base: bundled, url, cacheDir });
+  assert.equal(first.source, "upstream");
+  assert.deepEqual(first.resources.map(r => r.name), ["v1"]);
+
+  writeFileSync(join(upstream, "prompts/v2.md"), "v2\n");
+  execFileSync("git", ["-C", upstream, "add", "."]);
+  execFileSync("git", ["-C", upstream, "commit", "-qm", "v2"]);
+
+  const second = loadCatalog({ base: bundled, url, cacheDir });
+  assert.equal(second.source, "upstream");
+  assert.deepEqual(second.resources.map(r => r.name), ["v1", "v2"]);
+
+  // A leaf symlink cache target must still be rejected.
+  const leafLink = join(root, "leaf-link");
+  symlinkSync(join(realParent, "repo"), leafLink, "dir");
+  const rejected = loadCatalog({ base: bundled, url, cacheDir: leafLink });
+  assert.equal(rejected.source, "local");
 });

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  constants, copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
+  constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -29,7 +29,7 @@ function assets(dir) {
 
 // Compare complete trees, including executable bits. For an external skills lock
 // compute its content-only SHA-256 instead, with normalized paths and CRLF.
-function fingerprint(root, { skillsLock = false, includeCaches = false } = {}) {
+export function fingerprint(root, { skillsLock = false, includeCaches = false } = {}) {
   const files = [];
   function visit(path, key) {
     const stat = inspect(path);
@@ -79,7 +79,8 @@ function existingStatus(item, path, lock) {
   }
   const record = readJson(receipt(path));
   if (record.resource !== `${item.kind}/${item.name}` || !/^[a-f0-9]{64}$/.test(record.hash)) return "unknown";
-  return installed === record.hash ? "update available" : "modified";
+  return installed === record.hash && fingerprint(path, { includeCaches: true }) === record.hash
+    ? "update available" : "modified";
 }
 
 // A skill owns its entire subtree. Only configured prompt directories
@@ -130,6 +131,28 @@ export function fileStatus(item, scope, settings) {
     }
   }
   const lock = skill ? readJson(scope.lock).skills?.[name] : null;
+  if (item.removed) {
+    if (!inspect(dirname(target))?.isDirectory() || !inspect(target)) {
+      return lock ? { path: scope.lock, status: "unknown" } : { path: target, status: "new" };
+    }
+    const stat = inspect(target);
+    if (skill ? !stat.isDirectory() || !inspect(join(target, "SKILL.md"))?.isFile() : !stat.isFile()) {
+      return { path: target, status: "unknown" };
+    }
+    if (lock) {
+      if (!repositories.has(lock.source) ||
+          (lock.skillPath && lock.skillPath !== `skills/${name}/SKILL.md`)) {
+        return { path: target, status: "different source", managed: false };
+      }
+      return { path: target, status: "removed upstream", managed: false };
+    }
+    const record = readJson(receipt(target));
+    if (record.resource !== `${kind}/${name}` || !/^[a-f0-9]{64}$/.test(record.hash)) {
+      return { path: target, status: "unknown" };
+    }
+    const status = fingerprint(target, { includeCaches: true }) === record.hash ? "removed upstream" : "modified";
+    return { path: target, status, managed: true };
+  }
   for (const path of candidates()) {
     if (!inspect(dirname(path))?.isDirectory() || !inspect(path)) continue;
     const status = existingStatus(item, path, path === target && lock);
@@ -140,7 +163,7 @@ export function fileStatus(item, scope, settings) {
   return { status: "new", path: target };
 }
 
-export function removeFile(item, { path, managed }) {
+function verifyFile(item, { path, managed }) {
   // A byte-for-byte match alone doesn't authorize deleting an external copy.
   const record = managed && readJson(receipt(path));
   if (!record || record.resource !== `${item.kind}/${item.name}`) {
@@ -149,8 +172,100 @@ export function removeFile(item, { path, managed }) {
   if (record.hash !== fingerprint(path, { includeCaches: true })) {
     throw new Error(`Refusing to remove modified files or extra assets in ${path}`);
   }
+}
+
+export function removeFile(item, state) {
+  verifyFile(item, state);
+  const { path } = state;
   rmSync(path, { recursive: item.kind === "skills" });
   rmSync(receipt(path));
+}
+
+export function removedResources(catalog, scope) {
+  const known = new Set(catalog.map(item => `${item.kind}/${item.name}`));
+  const found = [];
+  const seen = new Set();
+  const add = (kind, name) => {
+    const key = `${kind}/${name}`;
+    if (known.has(key) || seen.has(key)) return;
+    seen.add(key);
+    found.push({ kind, name, source: "", description: "Removed upstream", removed: true });
+  };
+  const scanReceipts = (dir, kind, pattern) => {
+    try {
+      if (!inspect(dir)?.isDirectory()) return;
+      for (const name of readdirSync(dir)) {
+        const match = pattern.exec(name);
+        if (!match) continue;
+        let record;
+        try { record = readJson(join(dir, name)); }
+        catch { continue; } // A damaged receipt must not hide unrelated installations.
+        if (record.resource === `${kind}/${match[1]}` && /^[a-f0-9]{64}$/.test(record.hash)) {
+          add(kind, match[1]);
+        }
+      }
+    } catch {
+      // Unreadable or unsafe directory is surfaced when checking/installing individual items.
+    }
+  };
+  try {
+    if (inspect(scope.dir)?.isDirectory()) {
+      scanReceipts(join(scope.dir, "prompts"), "prompts", /^\.pibuff-([\w-][\w.-]*)\.md\.json$/);
+    }
+  } catch {
+    // Ignore here; individual checks report unsafe scope paths.
+  }
+  if (scope.agents) {
+    try {
+      if (inspect(scope.agents)?.isDirectory()) {
+        scanReceipts(join(scope.agents, "skills"), "skills", /^\.pibuff-([\w-][\w.-]*)\.json$/);
+      }
+      const lockSkills = readJson(scope.lock).skills;
+      if (lockSkills && typeof lockSkills === "object" && !Array.isArray(lockSkills)) {
+        for (const [name, entry] of Object.entries(lockSkills)) {
+          if (/^[\w-][\w.-]*$/.test(name) && entry && repositories.has(entry.source)) {
+            add("skills", name);
+          }
+        }
+      }
+    } catch {
+      // Ignore here; individual checks report unsafe scope paths.
+    }
+  }
+  const kindOrder = ["skills", "prompts", "packages"];
+  return found.sort((a, b) => kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind) || a.name.localeCompare(b.name, "en"));
+}
+
+// Stage the full replacement and its receipt before moving the original.
+export function updateFile(item, state) {
+  const { path } = state;
+  const dir = mkdtempSync(join(dirname(path), ".pibuff-update-"));
+  const staged = join(dir, "new");
+  const backup = join(dir, "old");
+  let restore = false;
+  try {
+    installFile(item, staged);
+    // The source may have changed between writing its receipt and copying the bytes.
+    if (state.targetHash && (readJson(receipt(staged)).hash !== state.targetHash ||
+        fingerprint(staged, { includeCaches: true }) !== state.targetHash)) {
+      return false;
+    }
+    verifyFile(item, state);
+    renameSync(path, backup);
+    restore = true;
+    renameSync(staged, path);
+    try {
+      renameSync(receipt(staged), receipt(path));
+    } catch (error) {
+      renameSync(path, staged);
+      throw error;
+    }
+    restore = false;
+    return true;
+  } finally {
+    if (restore) renameSync(backup, path);
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function copyNew(source, target) {

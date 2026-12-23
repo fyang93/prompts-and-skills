@@ -21,11 +21,18 @@ npx pibuff --skill transcribe agent-link --prompt sharpen
 npx pibuff --skill transcribe --package pi-wake --project -y
 npx pibuff --prompt '*' --global --yes
 npx pibuff --all --project -y
+npx pibuff@latest check --project
+npx pibuff@latest update --project --skill transcribe -y
+npx pibuff@latest update --global -y
 ```
 
-资源参数只安装，不会卸载未列出的项。无交互终端时必须同时指定资源、范围（`--project` / `--global`）和 `-y`。从源码运行：先 `npm ci`，再执行 `node /path/to/pi-buff/cli/pibuff.mjs`。
+不带子命令时，资源参数只用于安装。无交互终端时必须指定范围（`--project` / `--global`），除 `check` 外还需加 `-y`，安装时还要指定资源。从源码运行：先 `npm ci`，再执行 `node /path/to/pi-buff/cli/pibuff.mjs`。
 
-扩展直接调用 `pi install` / `pi remove`。技能和提示词通过隐藏文件 `.pibuff-*.json` 记录内容哈希，避免覆盖本地修改；外部安装的技能（`npx skills`）和旧仓库名（`pi-kit`、`agent-kit`、`my-skills`）会自动识别并跳过。
+CLI 通过 Git 从上游仓库刷新资源列表，`--help` 也会刷新。失败时会提示并回退到经过检查的缓存或内置资源，此时不会用可能过期的副本更新技能和提示词。
+
+`check` 不改变安装状态。两个命令默认处理所选范围内已安装的资源，也可用相同的资源参数缩小范围。技能和提示词只更新与 `.pibuff-*.json` 安装记录一致的副本。外部安装（如 `npx skills`）、本地修改、来源不明和锁定版本的资源会跳过。
+
+扩展通过 `pi install` / `pi remove` 安装和卸载。更新时只对 Pi 管理的干净 Git 工作树执行快进，不改配置或另一范围。Git 和依赖安装可能执行代码，请只更新信任的项目和扩展。
 
 ## 扩展
 
@@ -37,6 +44,7 @@ npx pibuff --all --project -y
 | [pi-lark-bot](https://github.com/norepfy/pi-lark-bot) | 飞书 / Lark 机器人（仅信任的项目） | `pi install --local git:github.com/norepfy/pi-lark-bot` |
 | [pi-search](https://github.com/norepfy/pi-search) | 搜索网页，读取页面及 PDF | `pi install git:github.com/norepfy/pi-search` |
 | [pi-browse](https://github.com/norepfy/pi-browse) | 操作已登录的 Chrome（先读[信任边界](https://github.com/norepfy/pi-browse#readme)） | `pi install git:github.com/norepfy/pi-browse` |
+| [pi-compact](https://github.com/norepfy/pi-compact) | 长会话本地检查点与按需回查（零模型调用） | `pi install git:github.com/norepfy/pi-compact` |
 
 单独安装技能：`bunx skills add norepfy/pi-buff --skill transcribe`（或 `npx skills ...`）。
 

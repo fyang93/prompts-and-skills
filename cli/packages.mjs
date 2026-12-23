@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { git as runGit } from "./git.mjs";
 import { join, resolve, win32 } from "node:path";
 import { inspect } from "./files.mjs";
 
@@ -26,8 +26,7 @@ function localRepository(entry, scope) {
   try {
     if (!inspect(dir)?.isDirectory() || !inspect(join(dir, ".git")) ||
         !inspect(join(dir, "package.json"))?.isFile()) return;
-    const origin = execFileSync("git", ["-C", dir, "config", "--local", "--get", "remote.origin.url"],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const origin = runGit(dir, "config", "--local", "--get", "remote.origin.url");
     return gitRepository(origin.trim());
   } catch {
     return; // Missing Git, untrusted checkout or unreadable origin.
@@ -59,7 +58,7 @@ export function packageInfo({ name, source }, sources, scope) {
       // win32.basename accepts both slash styles without resolving the path.
       candidate = win32.basename(entry);
     }
-    if (status === "new" && candidate === name) status = "different source";
+    if (status === "new" && candidate?.toLowerCase() === name.toLowerCase()) status = "different source";
   }
   return { status, registeredSource, managed };
 }
