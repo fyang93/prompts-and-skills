@@ -1,5 +1,6 @@
 import { styleText } from "node:util";
-import { cancel, confirm, groupMultiselect, intro, isCancel, note, outro, select } from "@clack/prompts";
+import { GroupMultiSelectPrompt } from "@clack/core";
+import { cancel, confirm, intro, isCancel, note, outro, select } from "@clack/prompts";
 import { installation } from "./install.mjs";
 
 const categories = { skills: "Skills", prompts: "Prompts", packages: "Packages" };
@@ -59,12 +60,9 @@ function formatBadge(s) {
 
 export function resourceLabel(item, scopes, snapshot = states(item, scopes)) {
   const badges = snapshot.filter(s => s.status !== "new").map(formatBadge);
-  const plainTitle = [item.name, ...badges].join(" ");
-  const title = [item.name, ...badges.map(badge => styleText("green", badge))].join(" ");
-  // @clack/core's wrapTextWithPrefix counts ANSI escape bytes in prefix.length:
-  // outer "│  " is 13 bytes (+ 4 visible cols for "  ◼ ") vs inner "  " + " " = 12 bytes.
-  const maxLabel = (process.stdout.columns || 80) - 18;
-  const available = maxLabel - displayWidth(plainTitle) - 3;
+  const title = [item.name, ...badges].join(" ");
+  // Prefix is "│    ◻ " (7 visible columns), separator is " — " (3), safety margin (1).
+  const available = (process.stdout.columns || 80) - displayWidth(title) - 11;
   if (available <= 2) return title;
   const text = item.description.replace(/\s+/g, " ").trim();
   return text ? `${title} — ${truncate(text, available)}` : title;
@@ -75,11 +73,66 @@ export function picker(resources, scopes, target) {
   const initialValues = [];
   for (const item of resources) {
     const snapshot = states(item, scopes);
+    const inTarget = snapshot.find(s => s.scope === target && !absent.has(s.status));
+    const external = inTarget?.managed === false;
+    const inOther = snapshot.some(s => s.scope !== target && !absent.has(s.status));
     const group = (options[categories[item.kind]] ??= []);
-    group.push({ value: item, label: resourceLabel(item, scopes, snapshot) });
-    if (snapshot.some(s => s.scope === target && !absent.has(s.status))) initialValues.push(item);
+    group.push({
+      value: item,
+      label: resourceLabel(item, scopes, snapshot),
+      tinted: Boolean(external || (!inTarget && inOther)),
+    });
+    if (inTarget && !external) initialValues.push(item);
   }
   return { options, initialValues };
+}
+
+function pickResources(message, list) {
+  const bar = (color) => styleText(color, "│");
+  const prompt = new GroupMultiSelectPrompt({
+    options: list.options,
+    initialValues: list.initialValues,
+    selectableGroups: false,
+    required: false,
+    render() {
+      const selected = this.value ?? [];
+      if (this.state === "submit") {
+        const names = this.options
+          .filter(opt => !opt.group && selected.includes(opt.value))
+          .map(opt => styleText("dim", opt.value.name))
+          .join(styleText("dim", ", "));
+        return `${styleText("green", "◇")}  ${message}\n${bar("gray")}  ${names}`;
+      }
+      if (this.state === "cancel") {
+        return `${styleText("red", "■")}  ${message}\n${bar("gray")}`;
+      }
+      const lines = [`${styleText("cyan", "◆")}  ${message}`];
+      const prefix = `${bar("cyan")}  `;
+      for (let i = 0; i < this.options.length; i++) {
+        const opt = this.options[i];
+        if (opt.group === true) {
+          lines.push(`${prefix} ${opt.label}`);
+          continue;
+        }
+        const checked = selected.includes(opt.value);
+        const active = i === this.cursor;
+        const tinted = opt.tinted;
+        const bullet = checked
+          ? styleText("green", "◼")
+          : tinted
+            ? styleText("green", "◻")
+            : active
+              ? styleText("cyan", "◻")
+              : styleText("dim", "◻");
+        const text = active || checked ? opt.label : styleText("dim", opt.label);
+        lines.push(`${prefix}  ${bullet} ${text}`);
+      }
+      lines.push(`${bar("cyan")}  ${styleText("dim", "↑/↓ to navigate • Space: select • Enter: confirm")}`);
+      lines.push(styleText("cyan", "└"));
+      return lines.join("\n");
+    },
+  });
+  return prompt.prompt();
 }
 
 export function changes(initial, checked) {
@@ -103,12 +156,7 @@ export async function choose(resources, scopes, options) {
   let selected = options.selected, remove = [];
   if (!selected) {
     const list = picker(resources, scopes, scope);
-    const checked = await groupMultiselect({
-      message: `${scope.label} · Check to install, uncheck to uninstall`,
-      ...list,
-      selectableGroups: false,
-      required: false,
-    });
+    const checked = await pickResources(`${scope.label} · Check to install, uncheck to uninstall`, list);
     if (isCancel(checked)) return cancel("Cancelled.");
     ({ selected, remove } = changes(list.initialValues, checked));
     if (!selected.length && !remove.length) return outro("No changes.");

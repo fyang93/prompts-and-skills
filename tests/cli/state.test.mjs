@@ -132,8 +132,10 @@ test("skill discovery descends into categories but stops at a parent SKILL.md", 
   cpSync(skill.source, path, { recursive: true });
   mkdirSync(local.dir);
   writeFileSync(join(local.dir, "settings.json"), '{"skills":["../library"]}');
-  assert.deepEqual(picker([skill], scopes, local).initialValues, [skill]);
+  assert.deepEqual(picker([skill], scopes, local).initialValues, []);
+  assert.equal(picker([skill], scopes, local).options.Skills[0].tinted, true);
   assert.deepEqual(picker([skill], scopes, global).initialValues, []);
+  assert.equal(picker([skill], scopes, global).options.Skills[0].tinted, true);
   assert.equal(installation(skill, local).path, path);
   assert.equal(await install(skill, local), "unchanged");
   await assert.rejects(uninstall(skill, local), /Externally managed/);
@@ -141,7 +143,8 @@ test("skill discovery descends into categories but stops at a parent SKILL.md", 
   writeFileSync(join(group, "SKILL.md"), "parent");
   assert.equal(installation(skill, local).status, "new");
   cpSync(skill.source, join(global.agents, "skills/category/demo"), { recursive: true });
-  assert.deepEqual(picker([skill], scopes, global).initialValues, [skill]);
+  assert.deepEqual(picker([skill], scopes, global).initialValues, []);
+  assert.equal(picker([skill], scopes, global).options.Skills[0].tinted, true);
 });
 
 test("local package references use the checkout origin, never its name alone", async t => {
@@ -161,8 +164,10 @@ test("local package references use the checkout origin, never its name alone", a
   assert.equal(installation(item, local).status, "different source");
   assert.deepEqual(picker([item], scopes, local).initialValues, []);
   git("remote", "set-url", "origin", "git@github.com:norepfy/pi-search.git");
-  assert.deepEqual(picker([item], scopes, local).initialValues, [item]);
+  assert.deepEqual(picker([item], scopes, local).initialValues, []);
+  assert.equal(picker([item], scopes, local).options.Packages[0].tinted, true);
   assert.deepEqual(picker([item], scopes, global).initialValues, []);
+  assert.equal(picker([item], scopes, global).options.Packages[0].tinted, true);
   assert.equal(installation(item, local).managed, false);
   assert.match(await install(item, local), /already registered/);
   await assert.rejects(uninstall(item, local), /Externally managed/);
@@ -178,8 +183,12 @@ test("configured prompt directories preselect nested templates without installin
   mkdirSync(local.dir, { recursive: true });
   cpSync("prompts", join(project, "prompts"), { recursive: true });
   writeFileSync(join(local.dir, "settings.json"), '{"prompts":["../prompts"]}');
-  assert.deepEqual(picker(prompts, scopes, local).initialValues.map(item => item.name), prompts.map(item => item.name));
-  assert.deepEqual(picker(prompts, scopes, global).initialValues, []);
+  const localList = picker(prompts, scopes, local);
+  assert.deepEqual(localList.initialValues, []);
+  assert.ok(localList.options.Prompts.every(opt => opt.tinted));
+  const globalList = picker(prompts, scopes, global);
+  assert.deepEqual(globalList.initialValues, []);
+  assert.ok(globalList.options.Prompts.every(opt => opt.tinted));
   const item = prompts.find(item => item.name === "sharpen");
   const path = join(project, "prompts/poteto/sharpen.md");
   assert.equal(installation(item, local).path, path);
