@@ -8,69 +8,18 @@ export function requireData(ok: unknown): asserts ok {
   if (!ok) throw new Error('session_unconfirmed');
 }
 
-export function bounded(path: string, scope: 'full' | 'recent-lines' | 'header-and-tail' = 'full') {
+export function bounded(path: string) {
   requireData(realpathSync(path) === path);
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const a = fstatSync(fd);
     const limit = 8 * 1024 * 1024;
-    requireData(a.isFile() && a.size > 0 && (a.size <= limit || scope !== 'full'));
-    // Include the preceding byte to distinguish a record boundary from a partial line.
-    const offset = Math.max(0, a.size - limit - 1);
-    const bytes = Buffer.alloc(a.size - offset);
-    requireData(readSync(fd, bytes, 0, bytes.length, offset) === bytes.length);
-    // A long Codex thread still needs its immutable session header. Read
-    // both ranges on the same descriptor under the same change check.
-    let header: Buffer | undefined;
-    if (a.size > limit && scope === 'header-and-tail') {
-      const head = Buffer.alloc(limit);
-      requireData(readSync(fd, head, 0, limit, 0) === limit);
-      const newline = head.indexOf(10);
-      requireData(newline > 0);
-      header = head.subarray(0, newline + 1);
-    }
+    requireData(a.isFile() && a.size > 0 && a.size <= limit);
+    const bytes = Buffer.alloc(a.size);
+    requireData(readSync(fd, bytes, 0, bytes.length, 0) === bytes.length);
     const b = lstatSync(path);
     requireData(a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.ctimeMs === b.ctimeMs && a.mtimeMs === b.mtimeMs);
-    // Only parent request evidence can use a suffix. Discard a partial first
-    // record before UTF-8 decoding; native answers always require a full file.
-    const start = a.size > limit ? bytes.indexOf(10) + 1 : 0;
-    requireData(a.size <= limit || start > 0);
-    const tail = bytes.subarray(start);
-    return new TextDecoder('utf8', { fatal: true }).decode(header ? Buffer.concat([header, tail]) : tail);
-  } finally { closeSync(fd); }
-}
-
-export function scanLines(path: string, onLine: (line: string) => void) {
-  requireData(realpathSync(path) === path);
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const a = fstatSync(fd);
-    requireData(a.isFile() && a.size > 0);
-    const chunk = Buffer.allocUnsafe(64 * 1024);
-    const decoder = new TextDecoder('utf8', { fatal: true });
-    let position = 0;
-    // Accumulate slices and join once per line. Rebuilding the complete
-    // prefix for each 64 KiB chunk makes large tool results quadratic.
-    const parts: Buffer[] = [];
-    while (position < a.size) {
-      const want = Math.min(chunk.length, a.size - position);
-      const n = readSync(fd, chunk, 0, want, position);
-      requireData(n > 0);
-      position += n;
-      const data = chunk.subarray(0, n);
-      let start = 0;
-      let nl: number;
-      while ((nl = data.indexOf(10, start)) !== -1) {
-        const end = data.subarray(start, nl);
-        onLine(decoder.decode(parts.length ? Buffer.concat([...parts, end]) : end));
-        parts.length = 0;
-        start = nl + 1;
-      }
-      if (start < n) parts.push(Buffer.from(data.subarray(start)));
-    }
-    requireData(!parts.length);
-    const b = lstatSync(path);
-    requireData(a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.ctimeMs === b.ctimeMs && a.mtimeMs === b.mtimeMs);
+    return new TextDecoder('utf8', { fatal: true }).decode(bytes);
   } finally { closeSync(fd); }
 }
 

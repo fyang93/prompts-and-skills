@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { parseArgs, promisify } from 'node:util';
 import { nativeTargets, parentKind } from './parent.mts';
-import { authorize, configuration, confirmGrant, piNeedsTrustFallback, resourceHelp, type Grant } from './config.mts';
+import { authorize, configuration, confirmGrant, piNeedsTrustFallback, resourceHelp, revokeGrant, type Grant } from './config.mts';
 import { bindParent, forget, recovered } from './pi-recovery.mts';
 import { collect, dispatch, submit } from './pi-task.mts';
 import { herdr, herdrParent, herdrTerminal, type Pane } from './herdr.mts';
@@ -17,6 +17,7 @@ const help = `run [--label TITLE] --task TEXT
 batch [--label TITLE] TASK ...  (parallel; label all or none)
 ask RECEIPT --task TEXT | close RECEIPT  (kept Pi)
 pending | collect RECEIPT... [--keep]  (same parent + directory)
+revoke --kind NAME  (clear session cross-harness grant)
 --async: collect later. --keep: only on explicit request. Public titles; no secrets.
 Verify replies. Never resend uncertain work or approve prompts.`;
 const consumed: string[] = [];
@@ -57,9 +58,8 @@ async function main() {
     check(expected && Array.isArray(argv) && argv.every(s => typeof s === 'string'), 'invalid_command');
   }
   if (argv[0] === 'config' && argv.length === 1) return configuration();
-  if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'close'].includes(argv[0]))) {
-    const { harnesses, pending } = configuration();
-    if (pending) return 'Project configuration requires approval. See references/configure.md.';
+  if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'close', 'revoke'].includes(argv[0]))) {
+    const { harnesses } = configuration();
     const parent = process.env.HERDR_PANE_ID ? await herdrParent().catch(() => undefined) : undefined;
     const options = argv[1] ? '\nPi run: --name NAME; run/batch: -- PI_ARGS (e.g. --tools read --no-mcp --thinking low).' : '';
     return help + options + resourceHelp(harnesses, parent, inTern);
@@ -75,7 +75,7 @@ async function main() {
       'user-requested': { type: 'boolean' }, kind: { type: 'string' }, model: { type: 'string' }, label: { type: 'string', multiple: true },
     },
   });
-  check(supervising || ['batch', 'run', 'collect', 'ask', 'close', 'pending'].includes(command), 'invalid_command');
+  check(supervising || ['batch', 'run', 'collect', 'ask', 'close', 'pending', 'revoke'].includes(command), 'invalid_command');
   check(!worker || ['batch', 'run', 'ask'].includes(command), 'invalid_command');
   const parent: Pane = await (inTern ? ternParent() : herdrParent());
   const session = parent.agent_session?.value;
@@ -84,6 +84,10 @@ async function main() {
     check(!inTern, 'not_wrapped');
     const { supervise } = await import('./native.mts');
     return supervise(parent);
+  }
+  if (command === 'revoke') {
+    check(token === undefined && !native.length && Object.keys(values).length === 1 && typeof values.kind === 'string', 'invalid_revoke');
+    return revokeGrant(values.kind, parent);
   }
   if (command === 'pending') {
     check(token === undefined && !native.length && !Object.keys(values).length, 'invalid_pending');
@@ -104,13 +108,13 @@ async function main() {
     title?: string, args: string[] = []) {
     try {
       check(expected && expected.pane === grant.pane && expected.owner === grant.owner &&
-        expected.turn === grant.turn, 'authorization_changed');
+        !!expected.cross === !!grant.cross, 'authorization_changed');
       return await submit(terminal, { task, name, model, receipt, title, native: args, keep: values.keep },
         parent.workspace_id!, grant, async () => {
           if (!inTern) return confirmGrant({ task, model, kind: 'pi', grant }, herdr, true);
           const current = await ternParent();
           const policy = authorize('pi', model, current);
-          check(!grant.turn && policy.model === model && grant.pane === current.pane_id &&
+          check(!grant.cross && policy.model === model && grant.pane === current.pane_id &&
             policy.grant.owner === grant.owner, 'authorization_changed');
         });
     } catch (error) { return failure(error, { receipt }); }
