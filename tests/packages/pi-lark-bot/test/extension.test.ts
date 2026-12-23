@@ -55,13 +55,7 @@ test("loading extension is inert; unconfigured projects never poll or write cred
     assert.equal(timers.mock.callCount(), 0);
     assert.deepEqual([...h.commands.keys()], ["lark-bot"]);
     assert.deepEqual([...h.tools.keys()], ["lark_push"], "every local Pi has the outbound tool");
-    assert.deepEqual([...h.handlers.keys()], ["session_before_switch", "session_before_fork", "session_shutdown", "session_start", "input"]);
-    // No listener means no interruption: /new must stay silent when the bot is off.
-    let asked = 0;
-    const probe = { ui: { confirm: async () => { asked++; return true; } } };
-    assert.equal(await h.handlers.get("session_before_switch")({ reason: "new" }, probe), undefined);
-    assert.equal(await h.handlers.get("session_before_fork")({ position: "at" }, probe), undefined);
-    assert.equal(asked, 0);
+    assert.deepEqual([...h.handlers.keys()], ["session_shutdown", "session_start", "input"]);
     assert.deepEqual(await readdir(cwd), []);
     await assert.rejects(h.tools.get("lark_push").execute("call", { text: "hello" }, undefined, undefined, h.ctx), /未在监听/);
     await h.commands.get("lark-bot").handler("", h.ctx);
