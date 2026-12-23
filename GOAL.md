@@ -21,6 +21,7 @@
 
 - `packages/pi-browse/`：.goals/packages/pi-browse.md
 - `packages/pi-codex-plan/`：.goals/packages/pi-codex-plan.md
+- `packages/pi-compact/`：[长会话连续工作与记忆质量验收](.goals/packages/pi-compact.md)（容量、任务正确性和历史回查必须分别验证）
 - `packages/pi-flex-footer/`：.goals/packages/pi-flex-footer.md
 - `packages/pi-lark-bot/`：.goals/packages/pi-lark-bot.md
 - `packages/pi-search/`：.goals/packages/pi-search.md

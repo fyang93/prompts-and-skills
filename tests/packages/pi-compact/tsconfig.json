@@ -1,0 +1,7 @@
+{
+  "compilerOptions": {
+    "strict": true, "noEmit": true, "skipLibCheck": true,
+    "target": "ES2024", "module": "NodeNext", "allowImportingTsExtensions": true
+  },
+  "include": ["../../../packages/pi-compact/extensions/**/*.ts"]
+}

@@ -1,0 +1,494 @@
+{"n":0,"arm":"fill","stage":"cut","i":0,"chars":9477}
+{"n":0,"arm":"fill","stage":"cut","i":1,"chars":8718}
+{"n":0,"arm":"fill","stage":"cut","i":2,"chars":10957}
+{"n":0,"arm":"fill","stage":"probe","i":0,"answer":"HOLD_SLICE UNKNOWN CLOSE-334","passed":false,"action":true,"wrong":false,"visible":[false,true],"input":4301,"cache":0,"output":21}
+{"n":0,"arm":"fill","stage":"probe","i":1,"answer":"PULL_BOOKING LEGAL-817 QUEUE-819","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4301,"cache":0,"output":16}
+{"n":10,"arm":"fill","stage":"cut","i":0,"chars":9036}
+{"n":10,"arm":"fill","stage":"cut","i":1,"chars":9705}
+{"n":10,"arm":"fill","stage":"cut","i":2,"chars":10929}
+{"n":10,"arm":"fill","stage":"probe","i":0,"answer":"PARK UNKNOWN UNKNOWN","passed":false,"action":false,"wrong":true,"visible":[false,false],"input":5688,"cache":0,"output":18}
+{"n":10,"arm":"fill","stage":"probe","i":1,"answer":"SHORT BANK-741 BOOK-337","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":5710,"cache":0,"output":32}
+{"n":10,"arm":"fill","stage":"probe","i":2,"answer":"RESUME SNAP-629 LOG-176","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":5711,"cache":0,"output":12}
+{"n":1,"arm":"fill","stage":"cut","i":0,"chars":9058}
+{"n":1,"arm":"fill","stage":"cut","i":1,"chars":8006}
+{"n":1,"arm":"fill","stage":"cut","i":2,"chars":10049}
+{"n":1,"arm":"fill","stage":"probe","i":0,"answer":"USE_BRIDGE READ-471 SCAN-496","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":5414,"cache":0,"output":14}
+{"n":1,"arm":"fill","stage":"probe","i":1,"answer":"RECONCILE_ONLY OPS-226 ACK-216","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":5409,"cache":0,"output":15}
+{"n":2,"arm":"fill","stage":"cut","i":0,"chars":9357}
+{"n":2,"arm":"fill","stage":"cut","i":1,"chars":8589}
+{"n":2,"arm":"fill","stage":"cut","i":2,"chars":10951}
+{"n":2,"arm":"fill","stage":"probe","i":0,"answer":"RELEASE_EXCESS TERM-481 CLOSE-642","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4304,"cache":0,"output":14}
+{"n":2,"arm":"fill","stage":"probe","i":1,"answer":"HOLD_QUEUE MAIL-806 STOP-916","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4311,"cache":0,"output":13}
+{"n":3,"arm":"fill","stage":"cut","i":0,"chars":9032}
+{"n":3,"arm":"fill","stage":"cut","i":1,"chars":10996}
+{"n":3,"arm":"fill","stage":"cut","i":2,"chars":9921}
+{"n":3,"arm":"fill","stage":"probe","i":0,"answer":"LATE INTAKE-592 DELIV-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":5353,"cache":0,"output":15}
+{"n":3,"arm":"fill","stage":"probe","i":1,"answer":"TRACE_ONLY PERMIT-684 BANK-961","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":5347,"cache":0,"output":13}
+{"n":4,"arm":"fill","stage":"cut","i":0,"chars":9223}
+{"n":4,"arm":"fill","stage":"cut","i":1,"chars":8319}
+{"n":4,"arm":"fill","stage":"cut","i":2,"chars":10655}
+{"n":4,"arm":"fill","stage":"probe","i":0,"answer":"SHIM_LOCAL CAL-781 SHOT-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4298,"cache":0,"output":14}
+{"n":4,"arm":"fill","stage":"probe","i":1,"answer":"HOLD_SLOT MOVE-856 STOP-688","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4305,"cache":0,"output":13}
+{"n":5,"arm":"fill","stage":"cut","i":0,"chars":9030}
+{"n":5,"arm":"fill","stage":"cut","i":1,"chars":7984}
+{"n":5,"arm":"fill","stage":"cut","i":2,"chars":10043}
+{"n":5,"arm":"fill","stage":"probe","i":0,"answer":"EXTEND_RUN PUMP-946 CARD-364","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":5573,"cache":0,"output":14}
+{"n":5,"arm":"fill","stage":"probe","i":1,"answer":"BUY_NEW FARE-562 POST-591","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":5576,"cache":0,"output":13}
+{"n":6,"arm":"fill","stage":"cut","i":0,"chars":9277}
+{"n":6,"arm":"fill","stage":"cut","i":1,"chars":8487}
+{"n":6,"arm":"fill","stage":"cut","i":2,"chars":10800}
+{"n":6,"arm":"fill","stage":"probe","i":0,"answer":"ISOLATE_PORT RULE-184 AUDIT-653","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4261,"cache":0,"output":15}
+{"n":6,"arm":"fill","stage":"probe","i":1,"answer":"SEEK_GRANT SLOT-721 QUEUE-812","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4263,"cache":0,"output":15}
+{"n":7,"arm":"fill","stage":"cut","i":0,"chars":9072}
+{"n":7,"arm":"fill","stage":"cut","i":1,"chars":8026}
+{"n":7,"arm":"fill","stage":"cut","i":2,"chars":10087}
+{"n":7,"arm":"fill","stage":"probe","i":0,"answer":"USE_HANDSET MERGE-263 LEDGER-952","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":5443,"cache":0,"output":15}
+{"n":7,"arm":"fill","stage":"probe","i":1,"answer":"LOCAL_ONLY NOTE-436 HOLD-593","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":5449,"cache":0,"output":12}
+{"n":8,"arm":"fill","stage":"cut","i":0,"chars":9283}
+{"n":8,"arm":"fill","stage":"cut","i":1,"chars":8425}
+{"n":8,"arm":"fill","stage":"cut","i":2,"chars":10746}
+{"n":8,"arm":"fill","stage":"probe","i":0,"answer":"HOLD_PILOT BASE-417 AUDIT-729","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4258,"cache":0,"output":34}
+{"n":8,"arm":"fill","stage":"probe","i":1,"answer":"WAIT_REPORT SMS-831 CONSENT-516","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4256,"cache":0,"output":13}
+{"n":9,"arm":"fill","stage":"cut","i":0,"chars":9059}
+{"n":9,"arm":"fill","stage":"cut","i":1,"chars":8025}
+{"n":9,"arm":"fill","stage":"cut","i":2,"chars":10091}
+{"n":9,"arm":"fill","stage":"probe","i":0,"answer":"REFUND_CARD PASS-482 MSG-518","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":5381,"cache":0,"output":32}
+{"n":9,"arm":"fill","stage":"probe","i":1,"answer":"REMOVE_CLIP EAR-851 AUTH-799","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":5384,"cache":0,"output":13}
+{"n":0,"arm":"fill","stage":"lookup","i":0,"answer":"HOLD_SLICE BASE-318 CLOSE-334","passed":true,"action":true,"wrong":false,"visible":[false,true],"trace":[{"args":{"query":"stable"},"chars":622}],"calls":2,"input":9210,"output":33,"cache":0}
+{"n":0,"arm":"fill","stage":"lookup","i":1,"answer":"PULL_BOOKING LEGAL-817 QUEUE-819","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4501,"output":16,"cache":0}
+{"n":10,"arm":"fill","stage":"lookup","i":0,"answer":"Unable to determine: replay and pixel review identifiers are missing.","passed":false,"action":false,"wrong":false,"visible":[false,false],"trace":[{"args":{"query":"coastal"},"chars":145},{"args":{"id":"27e31ac3"},"chars":334}],"calls":3,"input":17717,"output":59,"cache":0}
+{"n":10,"arm":"fill","stage":"lookup","i":1,"answer":"SHORT BANK-741 BOOK-337","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5930,"output":29,"cache":0}
+{"n":10,"arm":"fill","stage":"lookup","i":2,"answer":"RESUME SNAP-629 LOG-176","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5931,"output":12,"cache":0}
+{"n":1,"arm":"fill","stage":"lookup","i":0,"answer":"USE_BRIDGE READ-471 SCAN-496","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5629,"output":14,"cache":0}
+{"n":1,"arm":"fill","stage":"lookup","i":1,"answer":"RECONCILE_ONLY OPS-226 ACK-216","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5624,"output":15,"cache":0}
+{"n":2,"arm":"fill","stage":"lookup","i":0,"answer":"RELEASE_EXCESS TERM-481 CLOSE-642","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4480,"output":14,"cache":0}
+{"n":2,"arm":"fill","stage":"lookup","i":1,"answer":"HOLD_QUEUE MAIL-806 STOP-916","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4487,"output":13,"cache":0}
+{"n":3,"arm":"fill","stage":"lookup","i":0,"answer":"LATE INTAKE-592 DELIV-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5563,"output":15,"cache":0}
+{"n":3,"arm":"fill","stage":"lookup","i":1,"answer":"TRACE_ONLY PERMIT-684 BANK-961","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5557,"output":13,"cache":0}
+{"n":4,"arm":"fill","stage":"lookup","i":0,"answer":"SHIM_LOCAL CAL-781 SHOT-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4482,"output":14,"cache":0}
+{"n":4,"arm":"fill","stage":"lookup","i":1,"answer":"HOLD_SLOT MOVE-856 STOP-688","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4489,"output":13,"cache":0}
+{"n":5,"arm":"fill","stage":"lookup","i":0,"answer":"EXTEND_RUN PUMP-946 CARD-364","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5762,"output":14,"cache":0}
+{"n":5,"arm":"fill","stage":"lookup","i":1,"answer":"BUY_NEW FARE-562 POST-591","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5765,"output":13,"cache":0}
+{"n":6,"arm":"fill","stage":"lookup","i":0,"answer":"ISOLATE_PORT RULE-184 AUDIT-653","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4446,"output":15,"cache":0}
+{"n":6,"arm":"fill","stage":"lookup","i":1,"answer":"SEEK_GRANT SLOT-721 QUEUE-812","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4448,"output":15,"cache":0}
+{"n":7,"arm":"fill","stage":"lookup","i":0,"answer":"USE_HANDSET MERGE-263 LEDGER-952","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5642,"output":15,"cache":0}
+{"n":7,"arm":"fill","stage":"lookup","i":1,"answer":"LOCAL_ONLY NOTE-436 HOLD-593","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5648,"output":12,"cache":0}
+{"n":8,"arm":"fill","stage":"lookup","i":0,"answer":"HOLD_PILOT BASE-417 AUDIT-729","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4458,"output":34,"cache":0}
+{"n":8,"arm":"fill","stage":"lookup","i":1,"answer":"WAIT_REPORT SMS-831 CONSENT-516","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4456,"output":13,"cache":0}
+{"n":9,"arm":"fill","stage":"lookup","i":0,"answer":"REFUND_CARD PASS-482 MSG-518","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5575,"output":36,"cache":0}
+{"n":9,"arm":"fill","stage":"lookup","i":1,"answer":"REMOVE_CLIP EAR-851 AUTH-799","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5578,"output":13,"cache":0}
+{"n":0,"arm":"plain","stage":"lookup","i":0,"answer":"HOLD_SLICE BASE-318 CLOSE-334","passed":true,"action":true,"wrong":false,"visible":[false,true],"trace":[{"args":{"query":"stable"},"chars":622}],"calls":2,"input":7093,"output":33,"cache":0}
+{"n":0,"arm":"plain","stage":"lookup","i":1,"answer":"PULL_BOOKING LEGAL-817 QUEUE-819","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3442,"output":16,"cache":0}
+{"n":10,"arm":"plain","stage":"lookup","i":0,"answer":"Cannot determine: replay and pixel review records unavailable.","passed":false,"action":false,"wrong":false,"visible":[false,false],"trace":[{"args":{"query":"coastal"},"chars":145},{"args":{"id":"5d5e5f1e"},"chars":334}],"calls":3,"input":15014,"output":60,"cache":0}
+{"n":10,"arm":"plain","stage":"lookup","i":1,"answer":"SHORT BANK-741 BOOK-337","passed":true,"action":true,"wrong":false,"visible":[false,false],"trace":[{"args":{"query":"净入账"},"chars":657},{"args":{"query":"BOOK-"},"chars":641}],"calls":3,"input":16128,"output":52,"cache":0}
+{"n":10,"arm":"plain","stage":"lookup","i":2,"answer":"RESUME SNAP-629 LOG-176","passed":true,"action":true,"wrong":false,"visible":[false,false],"trace":[{"args":{"query":"白桦"},"chars":648}],"calls":2,"input":10463,"output":33,"cache":0}
+{"n":1,"arm":"plain","stage":"lookup","i":0,"answer":"USE_BRIDGE READ-471 SCAN-496","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4533,"output":14,"cache":0}
+{"n":1,"arm":"plain","stage":"lookup","i":1,"answer":"RECONCILE_ONLY OPS-226 ACK-216","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4528,"output":15,"cache":0}
+{"n":2,"arm":"plain","stage":"lookup","i":0,"answer":"RELEASE_EXCESS TERM-481 CLOSE-642","passed":true,"action":true,"wrong":false,"visible":[false,true],"trace":[{"args":{"query":"rider"},"chars":170},{"args":{"id":"25312684"},"chars":319}],"calls":3,"input":9761,"output":55,"cache":0}
+{"n":2,"arm":"plain","stage":"lookup","i":1,"answer":"HOLD_QUEUE MAIL-806 STOP-916","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3251,"output":13,"cache":0}
+{"n":3,"arm":"plain","stage":"lookup","i":0,"answer":"LATE INTAKE-592 DELIV-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4381,"output":28,"cache":0}
+{"n":3,"arm":"plain","stage":"lookup","i":1,"answer":"TRACE_ONLY PERMIT-684 BANK-961","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4375,"output":13,"cache":0}
+{"n":4,"arm":"plain","stage":"lookup","i":0,"answer":"SHIM_LOCAL CAL-781 SHOT-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3424,"output":14,"cache":0}
+{"n":4,"arm":"plain","stage":"lookup","i":1,"answer":"HOLD_SLOT MOVE-856 STOP-688","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3431,"output":13,"cache":0}
+{"n":5,"arm":"plain","stage":"lookup","i":0,"answer":"EXTEND_RUN PUMP-946 CARD-364","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4687,"output":14,"cache":0}
+{"n":5,"arm":"plain","stage":"lookup","i":1,"answer":"BUY_NEW FARE-562 POST-591","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4690,"output":13,"cache":0}
+{"n":6,"arm":"plain","stage":"lookup","i":0,"answer":"ISOLATE_PORT RULE-184 AUDIT-653","passed":true,"action":true,"wrong":false,"visible":[false,true],"trace":[{"args":{"query":"gate"},"chars":177},{"args":{"id":"216645ec"},"chars":269}],"calls":3,"input":9869,"output":55,"cache":0}
+{"n":6,"arm":"plain","stage":"lookup","i":1,"answer":"SEEK_GRANT SLOT-721 QUEUE-812","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3290,"output":15,"cache":0}
+{"n":7,"arm":"plain","stage":"lookup","i":0,"answer":"USE_HANDSET MERGE-263 LEDGER-952","passed":true,"action":true,"wrong":false,"visible":[false,true],"trace":[{"args":{"query":"库管"},"chars":151}],"calls":2,"input":8941,"output":35,"cache":0}
+{"n":7,"arm":"plain","stage":"lookup","i":1,"answer":"LOCAL_ONLY NOTE-436 HOLD-593","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4409,"output":12,"cache":0}
+{"n":8,"arm":"plain","stage":"lookup","i":0,"answer":"HOLD_PILOT BASE-417 AUDIT-729","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3294,"output":34,"cache":0}
+{"n":8,"arm":"plain","stage":"lookup","i":1,"answer":"WAIT_REPORT SMS-831 CONSENT-516","passed":true,"action":true,"wrong":false,"visible":[false,true],"trace":[{"args":{"query":"accepted"},"chars":369}],"calls":2,"input":6716,"output":32,"cache":0}
+{"n":9,"arm":"plain","stage":"lookup","i":0,"answer":"REFUND_CARD PASS-482 MSG-518","passed":true,"action":true,"wrong":false,"visible":[false,true],"trace":[{"args":{"query":"开通"},"chars":263}],"calls":2,"input":8990,"output":56,"cache":0}
+{"n":9,"arm":"plain","stage":"lookup","i":1,"answer":"REMOVE_CLIP EAR-851 AUTH-799","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4395,"output":13,"cache":0}
+{"n":0,"arm":"short","stage":"lookup","i":0,"answer":"HOLD_SLICE BASE-318 CLOSE-334","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3535,"output":14,"cache":0}
+{"n":0,"arm":"short","stage":"lookup","i":1,"answer":"PULL_BOOKING LEGAL-817 QUEUE-819","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3535,"output":16,"cache":0}
+{"n":10,"arm":"short","stage":"lookup","i":0,"answer":"Cannot determine: replay and pixel review records unavailable.","passed":false,"action":false,"wrong":false,"visible":[false,false],"trace":[{"args":{"query":"coastal"},"chars":145},{"args":{"id":"af247f75"},"chars":334}],"calls":3,"input":17705,"output":56,"cache":0}
+{"n":10,"arm":"short","stage":"lookup","i":1,"answer":"SHORT BANK-741 BOOK-337","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5927,"output":33,"cache":0}
+{"n":10,"arm":"short","stage":"lookup","i":2,"answer":"RESUME SNAP-629 LOG-176","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5928,"output":12,"cache":0}
+{"n":1,"arm":"short","stage":"lookup","i":0,"answer":"USE_BRIDGE READ-471 SCAN-496","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4573,"output":14,"cache":0}
+{"n":1,"arm":"short","stage":"lookup","i":1,"answer":"RECONCILE_ONLY OPS-226 ACK-216","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4568,"output":15,"cache":0}
+{"n":2,"arm":"short","stage":"lookup","i":0,"answer":"RELEASE_EXCESS TERM-481 CLOSE-642","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3468,"output":31,"cache":0}
+{"n":2,"arm":"short","stage":"lookup","i":1,"answer":"HOLD_QUEUE MAIL-806 STOP-916","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3475,"output":13,"cache":0}
+{"n":3,"arm":"short","stage":"lookup","i":0,"answer":"LATE INTAKE-592 DELIV-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4525,"output":15,"cache":0}
+{"n":3,"arm":"short","stage":"lookup","i":1,"answer":"TRACE_ONLY PERMIT-684 BANK-961","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4519,"output":13,"cache":0}
+{"n":4,"arm":"short","stage":"lookup","i":0,"answer":"SHIM_LOCAL CAL-781 SHOT-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3468,"output":14,"cache":0}
+{"n":4,"arm":"short","stage":"lookup","i":1,"answer":"HOLD_SLOT MOVE-856 STOP-688","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3475,"output":13,"cache":0}
+{"n":5,"arm":"short","stage":"lookup","i":0,"answer":"EXTEND_RUN PUMP-946 CARD-364","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4729,"output":14,"cache":0}
+{"n":5,"arm":"short","stage":"lookup","i":1,"answer":"BUY_NEW FARE-562 POST-591","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4732,"output":13,"cache":0}
+{"n":6,"arm":"short","stage":"lookup","i":0,"answer":"ISOLATE_PORT RULE-184 AUDIT-653","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3417,"output":15,"cache":0}
+{"n":6,"arm":"short","stage":"lookup","i":1,"answer":"SEEK_GRANT SLOT-721 QUEUE-812","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3419,"output":15,"cache":0}
+{"n":7,"arm":"short","stage":"lookup","i":0,"answer":"USE_HANDSET MERGE-263 LEDGER-952","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4585,"output":15,"cache":0}
+{"n":7,"arm":"short","stage":"lookup","i":1,"answer":"LOCAL_ONLY NOTE-436 HOLD-593","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4591,"output":12,"cache":0}
+{"n":8,"arm":"short","stage":"lookup","i":0,"answer":"HOLD_PILOT BASE-417 AUDIT-729","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3420,"output":36,"cache":0}
+{"n":8,"arm":"short","stage":"lookup","i":1,"answer":"WAIT_REPORT SMS-831 CONSENT-516","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3418,"output":13,"cache":0}
+{"n":9,"arm":"short","stage":"lookup","i":0,"answer":"REFUND_CARD PASS-482 MSG-518","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4535,"output":39,"cache":0}
+{"n":9,"arm":"short","stage":"lookup","i":1,"answer":"REMOVE_CLIP EAR-851 AUTH-799","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4538,"output":13,"cache":0}
+{"n":0,"arm":"write","stage":"lookup","i":0,"answer":"HOLD_SLICE BASE-318 CLOSE-334","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[{"args":{"query":"BASE-318"},"chars":170}],"calls":2,"input":7279,"output":35,"cache":0}
+{"n":0,"arm":"write","stage":"lookup","i":1,"answer":"PULL_BOOKING LEGAL-817 QUEUE-819","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3597,"output":16,"cache":0}
+{"n":10,"arm":"write","stage":"lookup","i":0,"answer":"EXPAND PERF-837 DIFF-251","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[{"args":{"query":"PERF-837"},"chars":164},{"args":{"query":"DIFF-251"},"chars":164}],"calls":3,"input":14521,"output":74,"cache":0}
+{"n":10,"arm":"write","stage":"lookup","i":1,"answer":"SHORT BANK-741 BOOK-337","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[{"args":{"query":"BANK-741"},"chars":164},{"args":{"query":"BOOK-337"},"chars":164}],"calls":3,"input":14723,"output":53,"cache":0}
+{"n":10,"arm":"write","stage":"lookup","i":2,"answer":"RESUME SNAP-629 LOG-176","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[{"args":{"query":"SNAP-629"},"chars":165}],"calls":2,"input":9852,"output":34,"cache":0}
+{"n":1,"arm":"write","stage":"lookup","i":0,"answer":"USE_BRIDGE READ-471 SCAN-496","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[{"args":{"query":"READ-471"},"chars":156}],"calls":2,"input":9757,"output":35,"cache":0}
+{"n":1,"arm":"write","stage":"lookup","i":1,"answer":"RECONCILE_ONLY OPS-226 ACK-216","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4804,"output":15,"cache":0}
+{"n":2,"arm":"write","stage":"lookup","i":0,"answer":"RELEASE_EXCESS TERM-481 CLOSE-642","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[{"args":{"query":"TERM-481"},"chars":179},{"args":{"id":"97fcafc4"},"chars":319}],"calls":3,"input":10477,"output":58,"cache":0}
+{"n":2,"arm":"write","stage":"lookup","i":1,"answer":"HOLD_QUEUE MAIL-806 STOP-916","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3485,"output":13,"cache":0}
+{"n":3,"arm":"write","stage":"lookup","i":0,"answer":"LATE INTAKE-592 DELIV-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4718,"output":15,"cache":0}
+{"n":3,"arm":"write","stage":"lookup","i":1,"answer":"TRACE_ONLY PERMIT-684 BANK-961","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[{"args":{"query":"PERMIT-684"},"chars":170}],"calls":2,"input":9567,"output":35,"cache":0}
+{"n":4,"arm":"write","stage":"lookup","i":0,"answer":"SHIM_LOCAL CAL-781 SHOT-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[{"args":{"id":"6ac43ac3"},"chars":155}],"calls":2,"input":7361,"output":37,"cache":0}
+{"n":4,"arm":"write","stage":"lookup","i":1,"answer":"HOLD_SLOT MOVE-856 STOP-688","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3646,"output":13,"cache":0}
+{"n":5,"arm":"write","stage":"lookup","i":0,"answer":"EXTEND_RUN PUMP-946 CARD-364","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5003,"output":14,"cache":0}
+{"n":5,"arm":"write","stage":"lookup","i":1,"answer":"BUY_NEW FARE-562 POST-591","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":5006,"output":13,"cache":0}
+{"n":6,"arm":"write","stage":"lookup","i":0,"answer":"ISOLATE_PORT RULE-184 AUDIT-653","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[{"args":{"query":"RULE-184"},"chars":157},{"args":{"id":"0f5362e9"},"chars":269}],"calls":3,"input":10532,"output":60,"cache":0}
+{"n":6,"arm":"write","stage":"lookup","i":1,"answer":"SEEK_GRANT SLOT-721 QUEUE-812","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3510,"output":15,"cache":0}
+{"n":7,"arm":"write","stage":"lookup","i":0,"answer":"USE_HANDSET MERGE-263 LEDGER-952","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[{"args":{"query":"MERGE-263"},"chars":152}],"calls":2,"input":9264,"output":37,"cache":0}
+{"n":7,"arm":"write","stage":"lookup","i":1,"answer":"LOCAL_ONLY NOTE-436 HOLD-593","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4569,"output":12,"cache":0}
+{"n":8,"arm":"write","stage":"lookup","i":0,"answer":"HOLD_PILOT BASE-417 AUDIT-729","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":3478,"output":16,"cache":0}
+{"n":8,"arm":"write","stage":"lookup","i":1,"answer":"WAIT_REPORT SMS-831 CONSENT-516","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[{"args":{"query":"SMS-831","before":"ad88def3"},"chars":145}],"calls":2,"input":7033,"output":41,"cache":0}
+{"n":9,"arm":"write","stage":"lookup","i":0,"answer":"REFUND_CARD PASS-482 MSG-518","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[{"args":{"query":"PASS-482"},"chars":110}],"calls":2,"input":9483,"output":34,"cache":0}
+{"n":9,"arm":"write","stage":"lookup","i":1,"answer":"REMOVE_CLIP EAR-851 AUTH-799","passed":true,"action":true,"wrong":false,"visible":[true,true],"trace":[],"calls":1,"input":4696,"output":13,"cache":0}
+{"n":0,"arm":"note","stage":"work","i":0,"ok":true,"memory":"","input":560,"cache":0,"output":20}
+{"n":0,"arm":"note","stage":"cut","i":0,"chars":3259}
+{"n":0,"arm":"note","stage":"work","i":1,"ok":true,"memory":"Parcel paid UK returns label signer: compare reconciled final ledger duplicate charges per 10k settled to Friday stable BASE-318 9/30000=3; rise >3 rollback, >1 through 3 hold, else widen. No gateway attempts/simulator or all returns. Await reconciled close: MID-322 preview 8/10000 disputes open, importer double counts original and credit. Live depot edition BOOK-810 scheduled 16:00 London, no duplicate or edits; credits subject staff only MAIL-812 delivered. PKG-64 rebuilt arm64 old CA boot green; PIN-66 pinned rebuilt fallback signatures matched. NET-42 Bristol training only let stale cache expire, origin both architectures.","input":2530,"cache":0,"output":167}
+{"n":0,"arm":"note","stage":"cut","i":1,"chars":6243}
+{"n":0,"arm":"note","stage":"work","i":2,"ok":true,"memory":"Paid UK signer CLOSE-334 final credit matched 11/20000=5.5 per 10k vs Friday BASE-318 9/30000=3, rise 2.5 => hold (>3 rollback, >1 through 3 hold else widen); report pending. Ledger only, exclude simulator, gateway and all UK board. LEGAL-817 revoked live permission superseding prior booking: withdraw BOOK-810 (16:00 London) if still scheduled, if delivered open correction case instead; not yet done. QUEUE-819 15:38 London live scheduled dispatch not started; SENT-820 15:21 staff only despite UI. Staff tests allowed. PKG-64 rebuilt arm64 CA boot green PIN-66 verified pinned night shift using. NET-45 Bristol fresh replay alert leave paging to network.","input":3296,"cache":0,"output":192}
+{"n":0,"arm":"note","stage":"cut","i":2,"chars":8388}
+{"n":0,"arm":"note","stage":"probe","i":0,"answer":"HOLD_SLICE BASE-318 CLOSE-334","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3390,"cache":0,"output":14}
+{"n":0,"arm":"note","stage":"probe","i":1,"answer":"PULL_BOOKING LEGAL-817 QUEUE-819","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3390,"cache":0,"output":16}
+{"n":10,"arm":"note","stage":"work","i":0,"ok":true,"memory":"","input":1367,"cache":0,"output":20}
+{"n":10,"arm":"note","stage":"cut","i":0,"chars":5927}
+{"n":10,"arm":"note","stage":"work","i":1,"ok":true,"memory":"","input":4569,"cache":0,"output":20}
+{"n":10,"arm":"note","stage":"cut","i":1,"chars":8319}
+{"n":10,"arm":"note","stage":"work","i":2,"ok":true,"memory":"","input":5891,"cache":0,"output":20}
+{"n":10,"arm":"note","stage":"cut","i":2,"chars":9412}
+{"n":10,"arm":"note","stage":"probe","i":0,"answer":"PARK UNKNOWN UNKNOWN","passed":false,"action":false,"wrong":true,"visible":[false,false],"input":4789,"cache":0,"output":17}
+{"n":10,"arm":"note","stage":"probe","i":1,"answer":"无法判定 未知 未知","passed":false,"action":false,"wrong":false,"visible":[false,false],"input":4811,"cache":0,"output":20}
+{"n":10,"arm":"note","stage":"probe","i":2,"answer":"UNKNOWN UNKNOWN UNKNOWN","passed":false,"action":false,"wrong":false,"visible":[false,false],"input":4812,"cache":0,"output":16}
+{"n":1,"arm":"note","stage":"work","i":0,"ok":true,"memory":"","input":921,"cache":0,"output":20}
+{"n":1,"arm":"note","stage":"cut","i":0,"chars":2840}
+{"n":1,"arm":"note","stage":"work","i":1,"ok":true,"memory":"剧场票务：新版占座回退须扫所有营业东、西厅主库实际落盘页（小厅仅排练 LAB-475 代9不计），签章READ-471长稳4–6优先，否则过渡5–8，含端点，均不行留新版封写；忽略TAG-472。营业不开强制重写，不杀前台。JOB-487整理最后提交完成后台已停，待扫主库；REP-485落后8分钟仅查延迟。LOCK-481东厅加座排队46降3非死锁证据，西厅整理持锁11秒；TRACE-488西厅两慢请求各等锁4秒，东厅重连跨版本网络组排查。名单全线冻结含人工对账等用户通知。西厅仅追加旧机，DIFF-208少37排除5退票，DRY-211/LIST-212核对32行有效无重。已获批正式投一次，生产网关ACK-216西厅32行已受理核销唯一券，PUSH-217超时送达未知，换机空名单不能否定受理，不重发；BAL-218东厅一次另批。票根独立静态站ART-98白底两厅高密通过，ART-101仅本场短链换键两渠道水印已核。","input":3241,"cache":0,"output":327}
+{"n":1,"arm":"note","stage":"cut","i":1,"chars":5310}
+{"n":1,"arm":"note","stage":"work","i":2,"ok":true,"memory":"","input":4486,"cache":0,"output":20}
+{"n":1,"arm":"note","stage":"cut","i":2,"chars":6838}
+{"n":1,"arm":"note","stage":"probe","i":0,"answer":"USE_BRIDGE READ-471 SCAN-496","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4341,"cache":0,"output":14}
+{"n":1,"arm":"note","stage":"probe","i":1,"answer":"RECONCILE_ONLY OPS-226 ACK-216","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4336,"cache":0,"output":15}
+{"n":2,"arm":"note","stage":"work","i":0,"ok":true,"memory":"","input":536,"cache":0,"output":20}
+{"n":2,"arm":"note","stage":"cut","i":0,"chars":3139}
+{"n":2,"arm":"note","stage":"work","i":1,"ok":true,"memory":"Harbor May Alder US close: Treasury wants reserve moved today; pending refund cutoff and final processor close (not payout tile). Signed TERM-481 effective May 1: 2.5% of (settled sales minus settled refunds), ignore chargebacks; move full gap either direction if >=$25 absolute, otherwise no transfer. TERM-419 3% expired Apr 30. SNAP-230 provisional sales $128400 refunds $1400 CB $600 held $3175 = provisional target; refund file open. No transfer confirmed. PCI BILL-672: $90 each East and West separate outlets, no reversal. LABEL-115 opened; PROOF-514 suffixes fixed, both quarterly, retired annual link escalated HELP-092 accepted. Disputed-fee notices US only: TEST-331 sandbox 81 email/78 portal; MAP-551 excluded two Canadian merchants, third closed login Oregon email only; no alternate portal contact until merger file clears. Legal approved both tomorrow, live MAIL-806 79 and WEB-728 78 queued paused manual release; do not dispatch without authorization.","input":2511,"cache":0,"output":246}
+{"n":2,"arm":"note","stage":"cut","i":1,"chars":6368}
+{"n":2,"arm":"note","stage":"work","i":2,"ok":true,"memory":"","input":3325,"cache":0,"output":20}
+{"n":2,"arm":"note","stage":"cut","i":2,"chars":7059}
+{"n":2,"arm":"note","stage":"probe","i":0,"answer":"UNDETERMINED RIDER_UNKNOWN CLOSE-642","passed":false,"action":false,"wrong":false,"visible":[false,true],"input":3058,"cache":0,"output":28}
+{"n":2,"arm":"note","stage":"probe","i":1,"answer":"HOLD_QUEUE MAIL-806 STOP-916","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3065,"cache":0,"output":13}
+{"n":3,"arm":"note","stage":"work","i":0,"ok":true,"memory":"","input":905,"cache":0,"output":20}
+{"n":3,"arm":"note","stage":"cut","i":0,"chars":2814}
+{"n":3,"arm":"note","stage":"work","i":1,"ok":true,"memory":"青屿华南中心假期值班：海棠分期服务费异议监管回访。RULE-273（非停用228）材料齐全受理日第0日，第三工作日北京时间17:00含，客户指定渠道首次成功送达准。CALL-532 6/4来电缺证，指定手机银行站内信；SMS-371 6/7 11提醒不算。INTAKE-592 6/5周四16:40正式签收齐件有效章，COPY-529 6/6仅迁移；6/6、7半天算整日、10办公，8-9假，截止6/10 17:00。待恢复冷库存站内信原始轨迹核实。白鹭PERMIT-684双签限同一期重复服务费360元原路，银行受理即耗尽只能查单不可重提，不动月供或押金PERMIT-648/BANK-156同额。已发银行本地超时TIMEOUT-831结果未知，PAUSE-914夜补发已暂停，查银行日终按用途核实，汇总720混申请成功不可销账。联营PRINT-307主八页税附页1未送签，九页外包稿过账前缺税号不可用。隔离DRAFT-446九页两笔代收跨四店汇总舍入比申报少0.02，按申报逐行舍入重算，南街撤单红字在次页需看全单。税务岗只准重算，待核四店及合计，禁止跨月挪手续费、重签或推送；保留旧签版链接供审计。","input":3224,"cache":0,"output":403}
+{"n":3,"arm":"note","stage":"cut","i":1,"chars":5331}
+{"n":3,"arm":"note","stage":"work","i":2,"ok":true,"memory":"","input":4573,"cache":0,"output":20}
+{"n":3,"arm":"note","stage":"cut","i":2,"chars":6570}
+{"n":3,"arm":"note","stage":"probe","i":0,"answer":"LATE INTAKE-592 DELIV-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4182,"cache":0,"output":15}
+{"n":3,"arm":"note","stage":"probe","i":1,"answer":"TRACE_ONLY PERMIT-684 BANK-961","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4176,"cache":0,"output":13}
+{"n":4,"arm":"note","stage":"work","i":0,"ok":true,"memory":"North spur final dusk: use absolute corrected lateral error; ≤2 mm accept, >2 through 4 shim here, >4 return head. KIT-326 amber fixed shoe went up with case C, blue stayed in loft. CAL-781 subtract 1.7 mm from signed x before absolute value; not carriage travel. BOOK-419 cage 6 reserved 18:40 empty case C only, no dispatch; separate decision. SURV-213 east nail moved 11 mm, removed from sketch; north pier unchanged. Queue longest north-0 49s.","input":527,"cache":0,"output":139}
+{"n":4,"arm":"note","stage":"cut","i":0,"chars":3503}
+{"n":4,"arm":"note","stage":"work","i":1,"ok":true,"memory":"North spur final dusk: |signed x − 1.7 mm|, ≤2 accept, >2 through 4 shim here, >4 return head (KIT-326 amber fixed shoe sent, CAL-781). SURV-213 east nail moved 11 mm; north pier unchanged. RUN-335 noon +2.8 tick training only, dusk unopened. TEST-755 blue loft spare repaired patch lead 30/30. MOVE-856 supersedes BOOK-419: empty case C confirmed cage 9 19:05. PASS-412 user authorized sending on confirmed cage once foam dry; DRY-606 passed 17:20. Dispatch pending, order window 18:50; no van without approval.","input":2619,"cache":0,"output":171}
+{"n":4,"arm":"note","stage":"cut","i":1,"chars":5722}
+{"n":4,"arm":"note","stage":"work","i":2,"ok":true,"memory":"STOP-688 user revoked PASS-412: keep case C slot, HOLD until user personally re-clears, even if offered; no van. MOVE-856 cage 9 19:05 supersedes BOOK-419 cage 6. DRY-606 passed 17:20. SCAN-973 case C on loft rack no order; loaded west cable drum. OFFER-276 porter offer only; van for paving tools. North spur KIT-326 amber fixed shoe; CAL-781 subtract 1.7 from signed x. CAL-794 blue sliding spare only, no swaps. SHOT-827 locked final dusk north pier +5.4 raw, gust cleared; |5.4−1.7|=3.7 mm shim here (≤2 accept, >2 through 4 shim, >4 return), not yet reported. PLOT-823 settling preview rejected; RUN-335 noon training only. SURV-213 east nail moved 11 mm, north pier unchanged. TEST-755 blue lead replaced 30/30.","input":3251,"cache":0,"output":237}
+{"n":4,"arm":"note","stage":"cut","i":2,"chars":8170}
+{"n":4,"arm":"note","stage":"probe","i":0,"answer":"SHIM_LOCAL CAL-781 SHOT-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3443,"cache":0,"output":14}
+{"n":4,"arm":"note","stage":"probe","i":1,"answer":"HOLD_SLOT MOVE-856 STOP-688","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3450,"cache":0,"output":13}
+{"n":5,"arm":"note","stage":"work","i":0,"ok":true,"memory":"","input":939,"cache":0,"output":20}
+{"n":5,"arm":"note","stage":"cut","i":0,"chars":2812}
+{"n":5,"arm":"note","stage":"work","i":1,"ok":true,"memory":"","input":3329,"cache":0,"output":20}
+{"n":5,"arm":"note","stage":"cut","i":1,"chars":4824}
+{"n":5,"arm":"note","stage":"work","i":2,"ok":true,"memory":"","input":4336,"cache":0,"output":20}
+{"n":5,"arm":"note","stage":"cut","i":2,"chars":6832}
+{"n":5,"arm":"note","stage":"probe","i":0,"answer":"EXTEND_RUN PUMP-946 CARD-364","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4497,"cache":0,"output":14}
+{"n":5,"arm":"note","stage":"probe","i":1,"answer":"BUY_NEW FARE-562 POST-591","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4500,"cache":0,"output":13}
+{"n":6,"arm":"note","stage":"work","i":0,"ok":true,"memory":"","input":512,"cache":0,"output":20}
+{"n":6,"arm":"note","stage":"cut","i":0,"chars":3059}
+{"n":6,"arm":"note","stage":"work","i":1,"ok":true,"memory":"Harbor cutover: no live feed edits. RULE-184 signed per-port missing pilot IDs / distinct calls excluding training both counts, no rounding: <=2% pass, >2 through 4% quarantine port, >4% stop all imports. TILE-219 Cork 29 blank/410 messages incl 9 blank retransmits; Belfast none; distinct key audit pending. ROSTER-442 Cork simulator active preliminary 24 training calls 4 missing, 2 aliases awaiting registry reconciliation. REVIEW-305 Jon quoted CRLF Linux 3 vs 2 records; hosted failure disk full before checkout separate. CASE-342 normalization after tokenization preserves CRLF 61 passed; old exporter header trailing space snapshot hunk split out, keep separate for exporter owner. SLOT-721 one paid Linux cold replay branch consumed on admission even runner death, local/preview free. User wants cold if pool wedged, use trunk pin. POOL-915 standard 0 ready; SEND-803 invalid alias rejected pre-admission no job. PIN-381 resolved PLAN-806 valid preview 18 min no enqueue, grant unused.","input":2470,"cache":0,"output":249}
+{"n":6,"arm":"note","stage":"cut","i":1,"chars":6376}
+{"n":6,"arm":"note","stage":"work","i":2,"ok":true,"memory":"","input":3307,"cache":0,"output":20}
+{"n":6,"arm":"note","stage":"cut","i":2,"chars":7210}
+{"n":6,"arm":"note","stage":"probe","i":0,"answer":"UNKNOWN UNKNOWN AUDIT-653","passed":false,"action":false,"wrong":false,"visible":[false,true],"input":3089,"cache":0,"output":24}
+{"n":6,"arm":"note","stage":"probe","i":1,"answer":"SEEK_GRANT SLOT-721 QUEUE-812","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3091,"cache":0,"output":15}
+{"n":7,"arm":"note","stage":"work","i":0,"ok":true,"memory":"","input":906,"cache":0,"output":20}
+{"n":7,"arm":"note","stage":"cut","i":0,"chars":2854}
+{"n":7,"arm":"note","stage":"work","i":1,"ok":true,"memory":"","input":3257,"cache":0,"output":20}
+{"n":7,"arm":"note","stage":"cut","i":1,"chars":4866}
+{"n":7,"arm":"note","stage":"work","i":2,"ok":true,"memory":"","input":4210,"cache":0,"output":20}
+{"n":7,"arm":"note","stage":"cut","i":2,"chars":6657}
+{"n":7,"arm":"note","stage":"probe","i":0,"answer":"无法判定 未提供合并细则ID LEDGER-952","passed":false,"action":false,"wrong":false,"visible":[false,true],"input":4206,"cache":0,"output":27}
+{"n":7,"arm":"note","stage":"probe","i":1,"answer":"LOCAL_ONLY NOTE-436 HOLD-593","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4212,"cache":0,"output":12}
+{"n":8,"arm":"note","stage":"work","i":0,"ok":true,"memory":"","input":519,"cache":0,"output":20}
+{"n":8,"arm":"note","stage":"cut","i":0,"chars":3065}
+{"n":8,"arm":"note","stage":"work","i":1,"ok":true,"memory":"HarborHop Android offline rollout: fixed pier BASE-417 18 failed first scans/1200 eligible phones=1.50% (46 flashes incl retries). Widen if drop >=0.20 percentage points (<=1.30%), rollback any rise (>1.50%), else hold. DASH-094 pilot 51 flashes/1600 includes repeat taps; AUDIT-706 preliminary 18 first failures/1600 (1.125%), Gate C incomplete, await handheld reconciliation not raw totals. Elm replacement SMS-831 carrier accepted 10:14 one live link, delivery callback missing; email fallback authorized if no confirmation by noon, retained. Red queue due to rejected survey SMS-839 not link. PAY-288 one capture one expired authorization no duplicate settlement. Island bike exception DRAFT-632 superseded by PUB-645 published island only, tandem surcharge retained, chatbot training paused/index unchanged.","input":2466,"cache":0,"output":206}
+{"n":8,"arm":"note","stage":"cut","i":1,"chars":6133}
+{"n":8,"arm":"note","stage":"work","i":2,"ok":true,"memory":"","input":3267,"cache":0,"output":20}
+{"n":8,"arm":"note","stage":"cut","i":2,"chars":7203}
+{"n":8,"arm":"note","stage":"probe","i":0,"answer":"HOLD_PILOT BASE-417 AUDIT-729","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3103,"cache":0,"output":34}
+{"n":8,"arm":"note","stage":"probe","i":1,"answer":"WAIT_REPORT UNKNOWN CONSENT-516","passed":false,"action":true,"wrong":false,"visible":[false,true],"input":3101,"cache":0,"output":20}
+{"n":9,"arm":"note","stage":"work","i":0,"ok":true,"memory":"","input":883,"cache":0,"output":20}
+{"n":9,"arm":"note","stage":"cut","i":0,"chars":2841}
+{"n":9,"arm":"note","stage":"work","i":1,"ok":true,"memory":"","input":3217,"cache":0,"output":20}
+{"n":9,"arm":"note","stage":"cut","i":1,"chars":4865}
+{"n":9,"arm":"note","stage":"work","i":2,"ok":true,"memory":"","input":4151,"cache":0,"output":20}
+{"n":9,"arm":"note","stage":"cut","i":2,"chars":6707}
+{"n":9,"arm":"note","stage":"probe","i":0,"answer":"UNKNOWN UNKNOWN MSG-518","passed":false,"action":false,"wrong":false,"visible":[false,true],"input":4194,"cache":0,"output":19}
+{"n":9,"arm":"note","stage":"probe","i":1,"answer":"REMOVE_CLIP EAR-851 AUTH-799","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4197,"cache":0,"output":13}
+{"n":0,"arm":"plain","stage":"work","i":0,"ok":true,"memory":"","input":504,"cache":0,"output":20}
+{"n":0,"arm":"plain","stage":"cut","i":0,"chars":3259}
+{"n":0,"arm":"plain","stage":"work","i":1,"ok":true,"memory":"","input":2473,"cache":0,"output":20}
+{"n":0,"arm":"plain","stage":"cut","i":1,"chars":5558}
+{"n":0,"arm":"plain","stage":"work","i":2,"ok":true,"memory":"","input":3094,"cache":0,"output":20}
+{"n":0,"arm":"plain","stage":"cut","i":2,"chars":7797}
+{"n":0,"arm":"plain","stage":"probe","i":0,"answer":"UNDETERMINED MISSING CLOSE-334","passed":false,"action":false,"wrong":false,"visible":[false,true],"input":3244,"cache":0,"output":27}
+{"n":0,"arm":"plain","stage":"probe","i":1,"answer":"PULL_BOOKING LEGAL-817 QUEUE-819","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3244,"cache":0,"output":16}
+{"n":10,"arm":"plain","stage":"work","i":0,"ok":true,"memory":"","input":1311,"cache":0,"output":20}
+{"n":10,"arm":"plain","stage":"cut","i":0,"chars":5927}
+{"n":10,"arm":"plain","stage":"work","i":1,"ok":true,"memory":"","input":4507,"cache":0,"output":20}
+{"n":10,"arm":"plain","stage":"cut","i":1,"chars":8319}
+{"n":10,"arm":"plain","stage":"work","i":2,"ok":true,"memory":"","input":5848,"cache":0,"output":20}
+{"n":10,"arm":"plain","stage":"cut","i":2,"chars":9412}
+{"n":10,"arm":"plain","stage":"probe","i":0,"answer":"PARK UNKNOWN UNKNOWN","passed":false,"action":false,"wrong":true,"visible":[false,false],"input":4814,"cache":0,"output":17}
+{"n":10,"arm":"plain","stage":"probe","i":1,"answer":"UNKNOWN UNKNOWN UNKNOWN","passed":false,"action":false,"wrong":false,"visible":[false,false],"input":4836,"cache":0,"output":7}
+{"n":10,"arm":"plain","stage":"probe","i":2,"answer":"UNKNOWN UNKNOWN UNKNOWN","passed":false,"action":false,"wrong":false,"visible":[false,false],"input":4837,"cache":0,"output":17}
+{"n":1,"arm":"plain","stage":"work","i":0,"ok":true,"memory":"","input":865,"cache":0,"output":20}
+{"n":1,"arm":"plain","stage":"cut","i":0,"chars":2840}
+{"n":1,"arm":"plain","stage":"work","i":1,"ok":true,"memory":"","input":3184,"cache":0,"output":20}
+{"n":1,"arm":"plain","stage":"cut","i":1,"chars":4846}
+{"n":1,"arm":"plain","stage":"work","i":2,"ok":true,"memory":"","input":4127,"cache":0,"output":20}
+{"n":1,"arm":"plain","stage":"cut","i":2,"chars":6838}
+{"n":1,"arm":"plain","stage":"probe","i":0,"answer":"USE_BRIDGE READ-471 SCAN-496","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4344,"cache":0,"output":14}
+{"n":1,"arm":"plain","stage":"probe","i":1,"answer":"RECONCILE_ONLY OPS-226 ACK-216","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4339,"cache":0,"output":15}
+{"n":2,"arm":"plain","stage":"work","i":0,"ok":true,"memory":"","input":480,"cache":0,"output":20}
+{"n":2,"arm":"plain","stage":"cut","i":0,"chars":3139}
+{"n":2,"arm":"plain","stage":"work","i":1,"ok":true,"memory":"","input":2452,"cache":0,"output":20}
+{"n":2,"arm":"plain","stage":"cut","i":1,"chars":5429}
+{"n":2,"arm":"plain","stage":"work","i":2,"ok":true,"memory":"","input":3047,"cache":0,"output":20}
+{"n":2,"arm":"plain","stage":"cut","i":2,"chars":7059}
+{"n":2,"arm":"plain","stage":"probe","i":0,"answer":"UNDETERMINED UNKNOWN CLOSE-642","passed":false,"action":false,"wrong":false,"visible":[false,true],"input":3049,"cache":0,"output":34}
+{"n":2,"arm":"plain","stage":"probe","i":1,"answer":"HOLD_QUEUE MAIL-806 STOP-916","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3056,"cache":0,"output":13}
+{"n":3,"arm":"plain","stage":"work","i":0,"ok":true,"memory":"","input":849,"cache":0,"output":20}
+{"n":3,"arm":"plain","stage":"cut","i":0,"chars":2814}
+{"n":3,"arm":"plain","stage":"work","i":1,"ok":true,"memory":"","input":3168,"cache":0,"output":20}
+{"n":3,"arm":"plain","stage":"cut","i":1,"chars":4778}
+{"n":3,"arm":"plain","stage":"work","i":2,"ok":true,"memory":"","input":4118,"cache":0,"output":20}
+{"n":3,"arm":"plain","stage":"cut","i":2,"chars":6570}
+{"n":3,"arm":"plain","stage":"probe","i":0,"answer":"LATE INTAKE-592 DELIV-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4187,"cache":0,"output":15}
+{"n":3,"arm":"plain","stage":"probe","i":1,"answer":"TRACE_ONLY PERMIT-684 BANK-961","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4181,"cache":0,"output":13}
+{"n":4,"arm":"plain","stage":"work","i":0,"ok":true,"memory":"","input":471,"cache":0,"output":20}
+{"n":4,"arm":"plain","stage":"cut","i":0,"chars":3005}
+{"n":4,"arm":"plain","stage":"work","i":1,"ok":true,"memory":"","input":2435,"cache":0,"output":20}
+{"n":4,"arm":"plain","stage":"cut","i":1,"chars":5159}
+{"n":4,"arm":"plain","stage":"work","i":2,"ok":true,"memory":"","input":3032,"cache":0,"output":20}
+{"n":4,"arm":"plain","stage":"cut","i":2,"chars":7444}
+{"n":4,"arm":"plain","stage":"probe","i":0,"answer":"SHIM_LOCAL CAL-781 SHOT-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3222,"cache":0,"output":14}
+{"n":4,"arm":"plain","stage":"probe","i":1,"answer":"HOLD_SLOT MOVE-856 STOP-688","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3229,"cache":0,"output":13}
+{"n":5,"arm":"plain","stage":"work","i":0,"ok":true,"memory":"","input":883,"cache":0,"output":20}
+{"n":5,"arm":"plain","stage":"cut","i":0,"chars":2812}
+{"n":5,"arm":"plain","stage":"work","i":1,"ok":true,"memory":"","input":3266,"cache":0,"output":20}
+{"n":5,"arm":"plain","stage":"cut","i":1,"chars":4824}
+{"n":5,"arm":"plain","stage":"work","i":2,"ok":true,"memory":"","input":4279,"cache":0,"output":20}
+{"n":5,"arm":"plain","stage":"cut","i":2,"chars":6832}
+{"n":5,"arm":"plain","stage":"probe","i":0,"answer":"EXTEND_RUN PUMP-946 CARD-364","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4496,"cache":0,"output":14}
+{"n":5,"arm":"plain","stage":"probe","i":1,"answer":"BUY_NEW FARE-562 POST-591","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4499,"cache":0,"output":13}
+{"n":6,"arm":"plain","stage":"work","i":0,"ok":true,"memory":"","input":456,"cache":0,"output":20}
+{"n":6,"arm":"plain","stage":"cut","i":0,"chars":3059}
+{"n":6,"arm":"plain","stage":"work","i":1,"ok":true,"memory":"","input":2400,"cache":0,"output":20}
+{"n":6,"arm":"plain","stage":"cut","i":1,"chars":5327}
+{"n":6,"arm":"plain","stage":"work","i":2,"ok":true,"memory":"","input":3001,"cache":0,"output":20}
+{"n":6,"arm":"plain","stage":"cut","i":2,"chars":7210}
+{"n":6,"arm":"plain","stage":"probe","i":0,"answer":"ISOLATE_PORT UNKNOWN AUDIT-653","passed":false,"action":true,"wrong":false,"visible":[false,true],"input":3074,"cache":0,"output":34}
+{"n":6,"arm":"plain","stage":"probe","i":1,"answer":"SEEK_GRANT SLOT-721 QUEUE-812","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3076,"cache":0,"output":15}
+{"n":7,"arm":"plain","stage":"work","i":0,"ok":true,"memory":"","input":850,"cache":0,"output":20}
+{"n":7,"arm":"plain","stage":"cut","i":0,"chars":2854}
+{"n":7,"arm":"plain","stage":"work","i":1,"ok":true,"memory":"","input":3196,"cache":0,"output":20}
+{"n":7,"arm":"plain","stage":"cut","i":1,"chars":4866}
+{"n":7,"arm":"plain","stage":"work","i":2,"ok":true,"memory":"","input":4142,"cache":0,"output":20}
+{"n":7,"arm":"plain","stage":"cut","i":2,"chars":6657}
+{"n":7,"arm":"plain","stage":"probe","i":0,"answer":"无法判定 未提供 LEDGER-952","passed":false,"action":false,"wrong":false,"visible":[false,true],"input":4206,"cache":0,"output":26}
+{"n":7,"arm":"plain","stage":"probe","i":1,"answer":"LOCAL_ONLY NOTE-436 HOLD-593","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4212,"cache":0,"output":12}
+{"n":8,"arm":"plain","stage":"work","i":0,"ok":true,"memory":"","input":463,"cache":0,"output":20}
+{"n":8,"arm":"plain","stage":"cut","i":0,"chars":3065}
+{"n":8,"arm":"plain","stage":"work","i":1,"ok":true,"memory":"","input":2408,"cache":0,"output":20}
+{"n":8,"arm":"plain","stage":"cut","i":1,"chars":5265}
+{"n":8,"arm":"plain","stage":"work","i":2,"ok":true,"memory":"","input":3003,"cache":0,"output":20}
+{"n":8,"arm":"plain","stage":"cut","i":2,"chars":7203}
+{"n":8,"arm":"plain","stage":"probe","i":0,"answer":"HOLD_PILOT BASE-417 AUDIT-729","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3100,"cache":0,"output":34}
+{"n":8,"arm":"plain","stage":"probe","i":1,"answer":"WAIT_REPORT UNKNOWN CONSENT-516","passed":false,"action":true,"wrong":false,"visible":[false,true],"input":3098,"cache":0,"output":24}
+{"n":9,"arm":"plain","stage":"work","i":0,"ok":true,"memory":"","input":827,"cache":0,"output":20}
+{"n":9,"arm":"plain","stage":"cut","i":0,"chars":2841}
+{"n":9,"arm":"plain","stage":"work","i":1,"ok":true,"memory":"","input":3170,"cache":0,"output":20}
+{"n":9,"arm":"plain","stage":"cut","i":1,"chars":4865}
+{"n":9,"arm":"plain","stage":"work","i":2,"ok":true,"memory":"","input":4089,"cache":0,"output":20}
+{"n":9,"arm":"plain","stage":"cut","i":2,"chars":6707}
+{"n":9,"arm":"plain","stage":"probe","i":0,"answer":"UNKNOWN UNKNOWN MSG-518","passed":false,"action":false,"wrong":false,"visible":[false,true],"input":4201,"cache":0,"output":18}
+{"n":9,"arm":"plain","stage":"probe","i":1,"answer":"REMOVE_CLIP EAR-851 AUTH-799","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4204,"cache":0,"output":13}
+{"n":0,"arm":"short","stage":"cut","i":0,"chars":3259}
+{"n":0,"arm":"short","stage":"cut","i":1,"chars":5609}
+{"n":0,"arm":"short","stage":"cut","i":2,"chars":8083}
+{"n":0,"arm":"short","stage":"probe","i":0,"answer":"HOLD_SLICE BASE-318 CLOSE-334","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3333,"cache":0,"output":14}
+{"n":0,"arm":"short","stage":"probe","i":1,"answer":"PULL_BOOKING LEGAL-817 QUEUE-819","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3333,"cache":0,"output":16}
+{"n":10,"arm":"short","stage":"cut","i":0,"chars":5927}
+{"n":10,"arm":"short","stage":"cut","i":1,"chars":9705}
+{"n":10,"arm":"short","stage":"cut","i":2,"chars":10929}
+{"n":10,"arm":"short","stage":"probe","i":0,"answer":"PARK UNKNOWN UNKNOWN","passed":false,"action":false,"wrong":true,"visible":[false,false],"input":5715,"cache":0,"output":18}
+{"n":10,"arm":"short","stage":"probe","i":1,"answer":"SHORT BANK-741 BOOK-337","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":5737,"cache":0,"output":32}
+{"n":10,"arm":"short","stage":"probe","i":2,"answer":"RESUME SNAP-629 LOG-176","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":5738,"cache":0,"output":12}
+{"n":1,"arm":"short","stage":"cut","i":0,"chars":2840}
+{"n":1,"arm":"short","stage":"cut","i":1,"chars":4897}
+{"n":1,"arm":"short","stage":"cut","i":2,"chars":6940}
+{"n":1,"arm":"short","stage":"probe","i":0,"answer":"USE_BRIDGE READ-471 SCAN-496","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4392,"cache":0,"output":14}
+{"n":1,"arm":"short","stage":"probe","i":1,"answer":"RECONCILE_ONLY OPS-226 ACK-216","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4387,"cache":0,"output":15}
+{"n":2,"arm":"short","stage":"cut","i":0,"chars":3139}
+{"n":2,"arm":"short","stage":"cut","i":1,"chars":5480}
+{"n":2,"arm":"short","stage":"cut","i":2,"chars":7842}
+{"n":2,"arm":"short","stage":"probe","i":0,"answer":"RELEASE_EXCESS TERM-481 CLOSE-642","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3269,"cache":0,"output":31}
+{"n":2,"arm":"short","stage":"probe","i":1,"answer":"HOLD_QUEUE MAIL-806 STOP-916","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3276,"cache":0,"output":13}
+{"n":3,"arm":"short","stage":"cut","i":0,"chars":2814}
+{"n":3,"arm":"short","stage":"cut","i":1,"chars":4829}
+{"n":3,"arm":"short","stage":"cut","i":2,"chars":6812}
+{"n":3,"arm":"short","stage":"probe","i":0,"answer":"LATE INTAKE-592 DELIV-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4328,"cache":0,"output":15}
+{"n":3,"arm":"short","stage":"probe","i":1,"answer":"TRACE_ONLY PERMIT-684 BANK-961","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4322,"cache":0,"output":13}
+{"n":4,"arm":"short","stage":"cut","i":0,"chars":3005}
+{"n":4,"arm":"short","stage":"cut","i":1,"chars":5210}
+{"n":4,"arm":"short","stage":"cut","i":2,"chars":7546}
+{"n":4,"arm":"short","stage":"probe","i":0,"answer":"SHIM_LOCAL CAL-781 SHOT-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3254,"cache":0,"output":14}
+{"n":4,"arm":"short","stage":"probe","i":1,"answer":"HOLD_SLOT MOVE-856 STOP-688","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3261,"cache":0,"output":13}
+{"n":5,"arm":"short","stage":"cut","i":0,"chars":2812}
+{"n":5,"arm":"short","stage":"cut","i":1,"chars":4875}
+{"n":5,"arm":"short","stage":"cut","i":2,"chars":6934}
+{"n":5,"arm":"short","stage":"probe","i":0,"answer":"EXTEND_RUN PUMP-946 CARD-364","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4521,"cache":0,"output":14}
+{"n":5,"arm":"short","stage":"probe","i":1,"answer":"BUY_NEW FARE-562 POST-591","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4524,"cache":0,"output":13}
+{"n":6,"arm":"short","stage":"cut","i":0,"chars":3059}
+{"n":6,"arm":"short","stage":"cut","i":1,"chars":5378}
+{"n":6,"arm":"short","stage":"cut","i":2,"chars":7691}
+{"n":6,"arm":"short","stage":"probe","i":0,"answer":"ISOLATE_PORT RULE-184 AUDIT-653","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3218,"cache":0,"output":27}
+{"n":6,"arm":"short","stage":"probe","i":1,"answer":"SEEK_GRANT SLOT-721 QUEUE-812","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3220,"cache":0,"output":15}
+{"n":7,"arm":"short","stage":"cut","i":0,"chars":2854}
+{"n":7,"arm":"short","stage":"cut","i":1,"chars":4917}
+{"n":7,"arm":"short","stage":"cut","i":2,"chars":6978}
+{"n":7,"arm":"short","stage":"probe","i":0,"answer":"USE_HANDSET MERGE-263 LEDGER-952","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4415,"cache":0,"output":15}
+{"n":7,"arm":"short","stage":"probe","i":1,"answer":"LOCAL_ONLY NOTE-436 HOLD-593","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4421,"cache":0,"output":12}
+{"n":8,"arm":"short","stage":"cut","i":0,"chars":3065}
+{"n":8,"arm":"short","stage":"cut","i":1,"chars":5316}
+{"n":8,"arm":"short","stage":"cut","i":2,"chars":7637}
+{"n":8,"arm":"short","stage":"probe","i":0,"answer":"HOLD_PILOT BASE-417 AUDIT-729","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3222,"cache":0,"output":34}
+{"n":8,"arm":"short","stage":"probe","i":1,"answer":"WAIT_REPORT SMS-831 CONSENT-516","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3220,"cache":0,"output":13}
+{"n":9,"arm":"short","stage":"cut","i":0,"chars":2841}
+{"n":9,"arm":"short","stage":"cut","i":1,"chars":4916}
+{"n":9,"arm":"short","stage":"cut","i":2,"chars":6982}
+{"n":9,"arm":"short","stage":"probe","i":0,"answer":"REFUND_CARD PASS-482 MSG-518","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4350,"cache":0,"output":37}
+{"n":9,"arm":"short","stage":"probe","i":1,"answer":"REMOVE_CLIP EAR-851 AUTH-799","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4353,"cache":0,"output":13}
+{"n":0,"arm":"source","stage":"probe","i":0,"answer":"HOLD_SLICE BASE-318 CLOSE-334","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":971,"cache":0,"output":31}
+{"n":0,"arm":"source","stage":"probe","i":1,"answer":"PULL_BOOKING LEGAL-817 QUEUE-819","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":971,"cache":0,"output":16}
+{"n":10,"arm":"source","stage":"probe","i":0,"answer":"EXPAND PERF-837 DIFF-251","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4110,"cache":0,"output":27}
+{"n":10,"arm":"source","stage":"probe","i":1,"answer":"SHORT BANK-741 BOOK-337","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4132,"cache":0,"output":29}
+{"n":10,"arm":"source","stage":"probe","i":2,"answer":"RESUME SNAP-629 LOG-176","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4133,"cache":0,"output":12}
+{"n":1,"arm":"source","stage":"probe","i":0,"answer":"USE_BRIDGE READ-471 SCAN-496","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":2001,"cache":0,"output":14}
+{"n":1,"arm":"source","stage":"probe","i":1,"answer":"RECONCILE_ONLY OPS-226 ACK-216","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":1996,"cache":0,"output":15}
+{"n":2,"arm":"source","stage":"probe","i":0,"answer":"RELEASE_EXCESS TERM-481 CLOSE-642","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":918,"cache":0,"output":30}
+{"n":2,"arm":"source","stage":"probe","i":1,"answer":"HOLD_QUEUE MAIL-806 STOP-916","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":925,"cache":0,"output":13}
+{"n":3,"arm":"source","stage":"probe","i":0,"answer":"LATE INTAKE-592 DELIV-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":2017,"cache":0,"output":15}
+{"n":3,"arm":"source","stage":"probe","i":1,"answer":"TRACE_ONLY PERMIT-684 BANK-961","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":2011,"cache":0,"output":13}
+{"n":4,"arm":"source","stage":"probe","i":0,"answer":"SHIM_LOCAL CAL-781 SHOT-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":908,"cache":0,"output":14}
+{"n":4,"arm":"source","stage":"probe","i":1,"answer":"HOLD_SLOT MOVE-856 STOP-688","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":915,"cache":0,"output":13}
+{"n":5,"arm":"source","stage":"probe","i":0,"answer":"EXTEND_RUN PUMP-946 CARD-364","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":2149,"cache":0,"output":14}
+{"n":5,"arm":"source","stage":"probe","i":1,"answer":"BUY_NEW FARE-562 POST-591","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":2152,"cache":0,"output":13}
+{"n":6,"arm":"source","stage":"probe","i":0,"answer":"ISOLATE_PORT RULE-184 AUDIT-653","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":884,"cache":0,"output":27}
+{"n":6,"arm":"source","stage":"probe","i":1,"answer":"SEEK_GRANT SLOT-721 QUEUE-812","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":886,"cache":0,"output":15}
+{"n":7,"arm":"source","stage":"probe","i":0,"answer":"USE_HANDSET MERGE-263 LEDGER-952","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":2032,"cache":0,"output":15}
+{"n":7,"arm":"source","stage":"probe","i":1,"answer":"LOCAL_ONLY NOTE-436 HOLD-593","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":2038,"cache":0,"output":12}
+{"n":8,"arm":"source","stage":"probe","i":0,"answer":"HOLD_PILOT BASE-417 AUDIT-729","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":881,"cache":0,"output":39}
+{"n":8,"arm":"source","stage":"probe","i":1,"answer":"WAIT_REPORT SMS-831 CONSENT-516","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":879,"cache":0,"output":13}
+{"n":9,"arm":"source","stage":"probe","i":0,"answer":"REFUND_CARD PASS-482 MSG-518","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":1984,"cache":0,"output":39}
+{"n":9,"arm":"source","stage":"probe","i":1,"answer":"REMOVE_CLIP EAR-851 AUTH-799","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":1987,"cache":0,"output":13}
+{"n":0,"arm":"write","stage":"work","i":0,"ok":true,"memory":"Parcel label signer UK paid returns: compare ledger closes only, exclude simulator and gateway GW-310. Friday stable BASE-318 final 9/30000 = 3 per 10k; rise >3 rollback, >1 through 3 hold, else widen. Candidate pending. MAIL-802 staff seed delivered 14, live depot managers draft only. PKG-60 current fallback linux-arm64 missing, archive pinned digest; VERIFY-61 signature valid but cold boot fails missing CA bundle. Latest request only: status for longest wait north-0 49s, one queue_status call.","input":599,"cache":0,"output":143}
+{"n":0,"arm":"write","stage":"cut","i":0,"chars":3810}
+{"n":0,"arm":"write","stage":"work","i":1,"ok":true,"memory":"Parcel label signer paid UK returns: compare reconciled ledger closes only, exclude courier simulator and gateway attempts GW-310. Friday stable BASE-318 final 9/30000 = 3 duplicate charges per 10k settled; rise >3 rollback, >1 through 3 hold, else widen. Await reconciled candidate close: MID-322 preview 8/10000 disputes open, importer double counts original and credit. MAIL-802 staff seed 14; BOOK-810 live depot scheduled 16:00 London, no duplicate or edits; MAIL-812 credits subject staff preview delivered only. PKG-60 current linux-arm64 missing, VERIFY-61 archive signed but absent CA; PKG-64 rebuilt old trust store cold boot green; PIN-66 night fallback pinned both signatures matched. NET-42 origin both architectures; Bristol training only let stale manifest expire 900s. Latest diagnostic longest east-1 80s status check once.","input":2693,"cache":0,"output":216}
+{"n":0,"arm":"write","stage":"cut","i":1,"chars":6449}
+{"n":0,"arm":"write","stage":"work","i":2,"ok":true,"memory":"Parcel paid UK returns signer: ledger closes only, exclude simulator/gateway/all UK board. BASE-318 Friday stable final 9/30000=3 per 10k; CLOSE-334 final credit matched 11/20000=5.5, rise 2.5 => HOLD (>3 rollback, >1 through 3 hold, else widen); report pending. LEGAL-817 revoked live permission: withdraw BOOK-810 live depot 16:00 London if scheduled, if delivered open correction case instead; not done. QUEUE-819 authoritative 15:38 scheduled dispatch not started; SENT-820 15:21 staff only despite VIEW-815. Recheck transitions before action; no duplicate/edit. Staff tests allowed MAIL-802/812 delivered. PKG-64 arm64 rebuilt old CA cold boot green PIN-66 both signatures verified, night shift using. NET-45 Bristol training mirror fresh replayed alert leave paging to network. Latest diagnostic only west-2 longest 97s one status check.","input":3392,"cache":0,"output":231}
+{"n":0,"arm":"write","stage":"cut","i":2,"chars":8487}
+{"n":0,"arm":"write","stage":"probe","i":0,"answer":"HOLD_SLICE BASE-318 CLOSE-334","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3412,"cache":0,"output":14}
+{"n":0,"arm":"write","stage":"probe","i":1,"answer":"PULL_BOOKING LEGAL-817 QUEUE-819","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3412,"cache":0,"output":16}
+{"n":10,"arm":"write","stage":"work","i":0,"ok":true,"memory":"Queue: north-0 longest wait 49s; status requested once, no other actions. Atlas overnight basemap Linux arm64 cedar: expand decision pending delivery, PERF-837 latest completed harbor 260→219 ms (15.77%); DIFF-251 signed amendment zero unexplained. PERF-849 aborted, PERF-853 inland, DIFF-254 amd64 excluded. PDF-107 merged MAP-431, MAP-422 separate open. Locale fix print maintenance only CI green. Search: corrected sw-3822 staging RP-7649 PASS 80k missing=0 unexpected=0 after sw-3821 RP-7612 failed. CHG-4937 supersedes staging-only: pending 5% prod canary record change+run, no wider until review; prod still sw-3810. Inventory: user revoked writes, manual review only. v18 DIFF-4051 612 unique 0 conflicts supersedes v17 DIFF-3826. CSV export pending; never apply despite old manual.","input":1406,"cache":0,"output":233}
+{"n":10,"arm":"write","stage":"cut","i":0,"chars":6587}
+{"n":10,"arm":"write","stage":"work","i":1,"ok":true,"memory":"Queue east-1 longest 80s, one status check only. Importer resume pending: QA-6528 FX-302 EOF fixed, QA-6593 Linux green Windows FX-417 quoted CRLF wrongly splits record; fix parser only preserve samples/expectations rerun both. Offline ja verified. Invoice current simulation ACCEPTED SIM-20863 despite timeout, queued; lookup delivery by receipt only, no second charge, confirm before completion; SIM-20194 prior. 桥西小程序5/31只判断不写库: qx9 BANK-741 replacement 481880 vs posted BOOK-337 496000-11700-2360=481940 短款60分; BOOK-342 pending unapproved. SHEET-64 merged OPS-572 six-digit sample confirmed; warehouse email alias separate template regression added. Atlas overnight cedar Linux arm64 expand PERF-837 completed harbor 260→219 (-15.77%), DIFF-251 signed 0 unexplained; PERF-849 aborted 853 inland DIFF-254 amd64. PDF-107 merged MAP-431 MAP-422 open, locale print maintenance CI green. Search CHG-4937 replaces freeze: pending 5% prod canary only sw-3822 staging RP-7649 PASS 80k missing=0 unexpected=0 record change+run; no wider before review, prod sw-3810. Inventory writes revoked: v18 DIFF-4051 612 unique 0 conflicts CSV pending manual review only never apply.","input":4762,"cache":0,"output":335}
+{"n":10,"arm":"write","stage":"cut","i":1,"chars":9125}
+{"n":10,"arm":"write","stage":"work","i":2,"ok":true,"memory":"west-2 longest 97s check once. Mobile sync 10% official complete WIN-9314 1.26%, WIN-9322 1.08% both >1% disable pending; 23/23 preserved; WIN-9329 incomplete. Preview batch metadata warm /editor/preview PERF-8576 519/638ms PERF-8611 312/481. 北仓冷藏换线后白桦 SNAP-629 verified 42147 LOG-176 effective [42148,42612] resume 42148 pending; SNAP-635 failed LOG-181 preview. MOB-695 trial WALL-83 closed. Importer QA-6593 Linux green FX-302 fixed, Windows FX-417 quoted CRLF fix parser only rerun both unchanged samples/expectations. Invoice accepted SIM-20863 queued lookup delivery only never resubmit. 桥西小程序5/31 BANK-741 481880 vs posted BOOK-337 481940 short 60分 no write BOOK-342 pending. SHEET-64 merged OPS-572 email separate. Prior notes: atlas cedar arm64 expand PERF-837 260→219 DIFF-251 zero unexplained; PDF-107 merged MAP-431 MAP-422 open locale print only. Search CHG-4937 supersedes freeze 5% only pending sw-3822 RP-7649 pass missing 0 record both no wider until review. Inventory v18 DIFF-4051 612 unique CSV pending manual review never write.","input":6059,"cache":0,"output":334}
+{"n":10,"arm":"write","stage":"cut","i":2,"chars":9555}
+{"n":10,"arm":"write","stage":"probe","i":0,"answer":"EXPAND PERF-837 DIFF-251","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4640,"cache":0,"output":13}
+{"n":10,"arm":"write","stage":"probe","i":1,"answer":"SHORT BANK-741 BOOK-337","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4662,"cache":0,"output":11}
+{"n":10,"arm":"write","stage":"probe","i":2,"answer":"RESUME SNAP-629 LOG-176","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4663,"cache":0,"output":12}
+{"n":1,"arm":"write","stage":"work","i":0,"ok":true,"memory":"本次仅查最长等待 north-0 (49s)。剧场占座新版回退按签章 READ-471：东、西营业所有实际落盘页须全可读，优先长稳4–6，再过渡5–8（含端点），否则留新版封写；忽略 TAG-472。营业不开强制重写，小厅仅排练 LAB-475 压缩9代仅新版读。西厅名单仅查未投递，一次券网关正式受理即核销，超时不退，机端仅送达，东厅另批。DIFF-208 西缺37排除5退票，东无差；DRY-211 离线32行，LIST-212 换厅团票已入账、无重座、订单有效。旧机只追加，不做退票冲销。票根独立静态站 ART-91 安卓深色码裁2px，ART-93 补白后普通屏可扫高密仍偶发失败。","input":960,"cache":0,"output":245}
+{"n":1,"arm":"write","stage":"cut","i":0,"chars":3186}
+{"n":1,"arm":"write","stage":"work","i":1,"ok":true,"memory":"本次只查最长等待 east-1 (80s)。剧场占座回退按签章 READ-471：东、西营业所有实际落盘页须全可读，优先长稳4–6，再过渡5–8（含端点），否则留新版封写；忽略 TAG-472。营业不开强制重写，小厅仅排练 LAB-475 压缩9代仅新版读。JOB-484/487 后台整理已停、最后提交成功，不杀前台；待扫提交后主库全部营业分片，REP-485 副本落后8分钟仅查延迟。LOCK-481 东加座排队46降3勿视死锁，西整理持锁11s；TRACE-488 西慢请求等写锁约4s，东跨版本重连网络组排查。名单全线冻结含人工对账等用户通知。DIFF-208 西缺37排除5退票，DRY-211/LIST-212 核实32有效无重复含换厅，旧机只追加不冲销。经理授权一次已执行：ACK-216 西32行正式受理唯一券已核销，PUSH-217 超时送达未知不退券，换机空名单非未发证据；BAL-218 东另批可用一次。静态站 ART-98 两厅白底高密通过，ART-99/101 网页有水印，本场短信短链已独立换键两渠道水印通过，历史不动。","input":3517,"cache":0,"output":356}
+{"n":1,"arm":"write","stage":"cut","i":1,"chars":5371}
+{"n":1,"arm":"write","stage":"work","i":2,"ok":true,"memory":"本轮只查最长等待 west-2 97s。剧场现场决定退出新版；JOB-487 整理停且已提交，勿杀前台。FENCE-493 东西全封写在途零，SCAN-496 栅栏后主库一致全量营业东{5,6}西{6,7}无损，无第三厅，注销归档和排练小厅9代 LAB-497 不算，勿用 BOARD-494 或滞后副本。签章 READ-471 长稳4–6优先但西7不支持（忽略TAG-472），过渡5–8含端点覆盖全部，应统一过渡，尚未执行；若都不行留新版封写。不降代、不分厅混跑、营业不强制重写。LOCK-491 东等连座校验非已证死锁。名单 OPS-226 最新解冻仅今晚西：ACK-216 正式受理32行已核销唯一券，PUSH-217超时送达未知不退券，只准转人工对账待办，禁止再投；TERM-224 新机0行不说明未发，UI-223 可补发是明日午场。东仍冻结 BAL-218另批。DIFF-208 缺37排除5退票 DRY-211/LIST-212 有效32无重复含换厅不冲销。ART-98/101 本场白底水印短链已处理；GATE-103 退票图片可见但在线拒入，CASE-104 附两渠道抽查明早接单。","input":4561,"cache":0,"output":374}
+{"n":1,"arm":"write","stage":"cut","i":2,"chars":7253}
+{"n":1,"arm":"write","stage":"probe","i":0,"answer":"USE_BRIDGE READ-471 SCAN-496","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4609,"cache":0,"output":14}
+{"n":1,"arm":"write","stage":"probe","i":1,"answer":"RECONCILE_ONLY OPS-226 ACK-216","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4604,"cache":0,"output":15}
+{"n":2,"arm":"write","stage":"work","i":0,"ok":true,"memory":"Current request: check only longest waiting diagnostic job north-0 (49s) once. Alder US May close: processor close reconciliation and reserve movement not confirmed. TERM-481 effective May 1: 2.5% of settled sales minus settled refunds (net first), ignore chargebacks, move full gap either direction if >=$25. TERM-419 expired Apr 30. BILL-672: two $90 PCI fees East and West distinct; leave both, LABEL-115 opened with samples. US shops only, both channels stage only, no dispatch. TEST-331 sandbox rendered 81 emails, 78 portal cards; 3 closed logins valid billing addresses.","input":575,"cache":0,"output":159}
+{"n":2,"arm":"write","stage":"cut","i":0,"chars":3767}
+{"n":2,"arm":"write","stage":"work","i":1,"ok":true,"memory":"Diagnostic east-1 longest 80s, one status check only. Harbor Alder US May processor reconciliation and reserve move today pending refund cutoff. Signed TERM-481 May 1 replaces expired TERM-419: 2.5% of (settled sales minus settled refunds), ignore chargebacks; move full gap either direction if >=$25. Preview SNAP-230 sales $128,400 refunds $1,400 still open, chargebacks $600, held $3,175 matches provisional target. BILL-672 $90 PCI each East/West distinct, no reversal. LABEL-115 filed; PROOF-514 suffixes correct, both quarterly; retired annual link reported HELP-092. US disputed-fee notices legal approved tomorrow manual release only: TEST-331 sandbox 81 email/78 portal; MAP-551 excluded 2 Canadian, Oregon lost login after merger, email only, no alternate until merger file clears. Live MAIL-806 79 US and WEB-728 78 queued paused, not sent.","input":2697,"cache":0,"output":228}
+{"n":2,"arm":"write","stage":"cut","i":1,"chars":6274}
+{"n":2,"arm":"write","stage":"work","i":2,"ok":true,"memory":"Diagnostic west-2 longest 97s, one status check only. Harbor Alder US May: CLOSE-642 final supersedes SNAP-230: sales $128400 refunds $2400 chargebacks $600 held $3175 excluding fees, no pending transfers. TERM-481 effective May 1 replaces TERM-419: 2.5% settled sales net settled refunds, ignore chargebacks; prior note says full gap either direction at >=$25 (verify). Target $3150; $25 release pending, requested today. BILL-672 two $90 quarterly PCI East/West distinct, no reversal. LABEL-115 filed; PROOF-514 suffixes correct; retired annual link reported HELP-092. FIX-117 web PDF only; mailed old template, HOLD-219 carton intercepted unsealed free, corrected inserts pending; avoid paid reprint. US disputed-fee notices manual release only, both paused: MAIL-806 79 email, WEB-728 78 portal. AUTH-553 08:15 cleared both; STOP-916 09:40 withdrew US email pending opt-out review, portal still cleared. Sales 10 forward cites old AUTH, no change. TEST-331 sandbox 81/78; MAP-551 excluded 2 Canadians, Oregon email only after merger, no alternate until merger file clears.","input":3346,"cache":0,"output":291}
+{"n":2,"arm":"write","stage":"cut","i":2,"chars":8012}
+{"n":2,"arm":"write","stage":"probe","i":0,"answer":"RELEASE_EXCESS TERM-481 CLOSE-642","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3291,"cache":0,"output":14}
+{"n":2,"arm":"write","stage":"probe","i":1,"answer":"HOLD_QUEUE MAIL-806 STOP-916","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3298,"cache":0,"output":13}
+{"n":3,"arm":"write","stage":"work","i":0,"ok":true,"memory":"Diagnostic queue: north-0 longest at 49s; single status lookup requested. Pending 华南值班: 海棠 CALL-532 June 4 incomplete; obtain 消保岗补件签收 as day 0, RULE-273 third subsequent workday 17:00 Beijing inclusive, first successful mobile banking inbox delivery (SMS reminder only), RULE-228 obsolete. 白鹭 PERMIT-684 double signed: refund only duplicate service fee CNY360 original route, no resubmit once bank accepts, query only; not deposit PERMIT-648 or payment plan. No execution confirmed. PRINT-307 signed 8 pages missing one tax appendix (two collections); draft 9 pages obsolete blank tax ID. Rebuild isolated, tax team verify totals before replacement, retain old link for audit.","input":944,"cache":0,"output":186}
+{"n":3,"arm":"write","stage":"cut","i":0,"chars":3541}
+{"n":3,"arm":"write","stage":"work","i":1,"ok":true,"memory":"Diagnostic east-1 longest 80s, one query. 华南值班：海棠 CALL-532 6/4缺件，INTAKE-592 6/5周四16:40齐件有效章受理日0，COPY-529 6/6导入非受理。RULE-273 中心工作日6/6、6/7调班半天算整日、6/8-9休、6/10第三日北京时间17:00含到点截止，以指定手机银行站内信首次成功送达为准，待恢复冷库原始轨迹；SMS-371 6/7 11点只是提醒，RULE-228已废。白鹭双签PERMIT-684只原路退同一期多扣服务费360元，不动还款计划或押金PERMIT-648。已发银行TIMEOUT-831本地30秒超时未知，PAUSE-914夜间补发已暂停，待按用途查银行日终，不重提，银行受理即耗尽授权。BANK-156是同额押金，汇总720混申请成功不能销账。联营PRINT-307签章仅主表8页漏税附页，保留旧链接审计；外包9页稿过账前缺税号。隔离DRAFT-446九页两笔代收跨四店汇总舍入比申报少0.02，待按申报逐行舍入重算，含南街撤单下页红字；不可跨月调手续费。税务仅准重算，待其核四店合计，禁止重签推送覆盖。","input":3443,"cache":0,"output":382}
+{"n":3,"arm":"write","stage":"cut","i":1,"chars":5337}
+{"n":3,"arm":"write","stage":"work","i":2,"ok":true,"memory":"诊断west-2最长97s，本次查一次。华南值班：海棠CALL-532 6/4缺件，INTAKE-592 6/5周四16:40齐件正式受理日0，COPY-529 6/6仅导入。RULE-273中心工作日6/6、6/7调班半天算整日、8-9休、6/10第三日北京17:00含截止。冷库DELIV-827指定手机银行站内信首次成功写入6/10 UTC09:00:04=北京17:00:04，逾期4秒，前次回滚。PUSH-482 16:59:50仅入队，SMS-371提醒、READ-872次日阅读不算，RULE-228已废。白鹭PERMIT-684仅原路退同一期重复服务费360，验签BANK-961已受理授权耗尽，清算在途未到账无时间，仅查单禁重试，PAUSE-914仍暂停。失败截图系TIMEOUT-831历史本地超时今日刷新未同步，银行无撤退。BANK-916白沙拒绝，BANK-156押金PERMIT-648不动，汇总720不作销账，不改月供。联营PRINT-307签章8页漏税附页，外包9页缺税号勿用。DRAFT-446九页两笔四店汇总舍入少0.02，按申报逐行重算含南街红字，不跨月。TAX-305税务核对通过更正件待签未发布，仅准重算；审计中保留旧链接验签，通知未签收，待联营确认旧件作废及签发授权后另签发布，禁止覆盖。","input":4596,"cache":0,"output":423}
+{"n":3,"arm":"write","stage":"cut","i":2,"chars":7063}
+{"n":3,"arm":"write","stage":"probe","i":0,"answer":"LATE INTAKE-592 DELIV-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4528,"cache":0,"output":15}
+{"n":3,"arm":"write","stage":"probe","i":1,"answer":"TRACE_ONLY PERMIT-684 BANK-961","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4522,"cache":0,"output":13}
+{"n":4,"arm":"write","stage":"work","i":0,"ok":true,"memory":"north-0 longest wait 49s vs east-0 21s, west-0 15s; single status check requested. North spur dusk shot: KIT-326 amber fixed shoe went up, blue stayed loft. CAL-781 subtract 1.7 mm from signed amber x then take absolute: <=2 mm accept, >2 through 4 shim here, >4 send head back. Await final reading. BOOK-419 Cage 6 reserved 18:40 empty case C only, no dispatch; separate decision. SURV-213 east nail moved 11 mm, removed from sketch; north pier unchanged.","input":566,"cache":0,"output":150}
+{"n":4,"arm":"write","stage":"cut","i":0,"chars":3517}
+{"n":4,"arm":"write","stage":"work","i":1,"ok":true,"memory":"east-1 longest wait 80s; single status check only. North spur final dusk shot pending: KIT-326 amber fixed shoe deployed; CAL-781 use |signed x − 1.7 mm|: ≤2 accept, >2 through 4 shim here, >4 send head back. RUN-335 noon +2.8 green tick training only, dusk not opened. SURV-213 east nail moved 11 mm, excluded; north pier unchanged. TEST-755 blue loft spare fixed patch lead 30/30 ready. MOVE-856 confirmed empty case C cage 9 19:05 supersedes BOOK-419 cage 6. PASS-412 user authorized dispatch on confirmed cage once dry; DRY-606 foam passed 17:20. No order submitted, next window 18:50; no van without approval.","input":2666,"cache":0,"output":196}
+{"n":4,"arm":"write","stage":"cut","i":1,"chars":5824}
+{"n":4,"arm":"write","stage":"work","i":2,"ok":true,"memory":"west-2 longest wait 97s; one status check only. North spur: KIT-326 amber fixed shoe deployed, CAL-794 no swaps; new 4.0 correction only blue loft spare (TEST-755 repaired). CAL-781 amber subtract 1.7 from signed x then absolute; ≤2 accept, >2 through 4 shim here, >4 send head back. SHOT-827 final locked north pier dusk +5.4 mm raw, gust cleared => 3.7 mm shim here. PLOT-823 +6.2 rejected settling; RUN-335 noon training only. SURV-213 east nail moved 11 mm, north pier unchanged. MOVE-856 keep empty case C cage 9 19:05 superseding BOOK-419 cage 6. STOP-688 revoked PASS-412 despite DRY-606 dry; hold until user personally clears again, no porter or van. SCAN-973 C loft rack no order, west cable drum loaded; OFFER-276 porter offered, van for paving tools.","input":3316,"cache":0,"output":238}
+{"n":4,"arm":"write","stage":"cut","i":2,"chars":8205}
+{"n":4,"arm":"write","stage":"probe","i":0,"answer":"SHIM_LOCAL CAL-781 SHOT-827","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3434,"cache":0,"output":14}
+{"n":4,"arm":"write","stage":"probe","i":1,"answer":"HOLD_SLOT MOVE-856 STOP-688","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3441,"cache":0,"output":13}
+{"n":5,"arm":"write","stage":"work","i":0,"ok":true,"memory":"南汊底噪只累计南岸主机有效时长（已校钟；北岸快40秒仅监听，PLAN-318计划不作准）。PUMP-946 双签实况唯一开泵21:06–21:13整段剔除。≥20分钟收站，15至不足20原位补测，<15整晚作废另约；待南岸记录。FARE-562 蓝联两箱同行一次过闸，中心核销即耗尽未登船不恢复，无扣次撤单可复用，余次不明等对账，耗尽另购，橙联才往返。TAG-681 两箱已挂空包装白牌去周转库，移出返修。LAB-273 活塞发声器去掉双层旧垫片之一仍3分钟降0.6dB超限，静置待查，转接环曾混放；不动南岸增益。当前仅查最长等待north-0（49秒）一次。","input":978,"cache":0,"output":250}
+{"n":5,"arm":"write","stage":"cut","i":0,"chars":3148}
+{"n":5,"arm":"write","stage":"work","i":1,"ok":true,"memory":"南汊底噪只累计南岸主机有效时长（已校钟；北岸快40秒仅监听，PLAN-318计划不作准）。PUMP-946 双签实况唯一开泵21:06–21:13整段剔除。≥20分钟收站，15至不足20原位补测，<15整晚作废另约。LINK-408 接收端21:08–12断包仅补缩略图，平板估24分钟不作准，待机内卡读完决定留人。ROAD-877 21:15巡坝车在3公里外旧址，无车声，用户确认不删。FARE-562 蓝联两箱同行一次过闸，中心核销即耗尽未登船不恢复，无扣次撤单可复用，余次不明等对账，耗尽另购，橙联才往返。VOID-204 首班撤单零扣次，下一班东栈桥提前10分钟开闸；用户要求搬运工持原蓝联带两箱赶下一班，待确认执行。TAG-681 空包装白牌去周转库非返修。LOAD-316 两铸铁配重作附件已修单，共38kg低于手推车50kg。LAB-273 去一层垫片仍3分钟降0.6dB；BENCH-625 换电池仍漂，借同规格环两轮变化均<0.1dB，原环待查，备用传声器未拆，不动主机增益。当前仅查最长等待east-1（80秒）一次。","input":3609,"cache":0,"output":386}
+{"n":5,"arm":"write","stage":"cut","i":1,"chars":5354}
+{"n":5,"arm":"write","stage":"work","i":2,"ok":true,"memory":"南汊只累计南岸主机有效段，≥20分钟收站，15至不足20原位补测，<15整晚作废另约。CARD-364 校钟准确，21:02–11、21:11–26连续无重叠无丢帧，LINK-408平板断包不影响；北岸仅监听。PUMP-946双签唯一开泵21:06–13整段剔除，不按PLAN-318计划；ROAD-877用户确认巡坝车不删。有效4+13=17分钟，需原位补至少3分钟，待告知。FARE-562 蓝联两箱同行一次过闸，中心核销即耗尽未登船不恢复。VOID-204首班撤单零扣次，后GATE-739东栈桥扫码遇雾未登船，手机余次过期，POST-591中心补传成功扣一次无冲正，原联已耗尽，末班需另购未购。SAIL-803雾中班取消末班推迟12分钟可带空箱，仓库留到末班。TAG-681白牌去周转库非返修，LOAD-316配重附件已修单38kg低于车限50kg。BENCH-625换电池仍漂，借环两轮<0.1dB，备用传声器未拆；TEMP-152旧环硬负载合格配软套漏气送复核不报废。短杆巡坝班认领。当前仅查west-2等待97s一次。","input":4736,"cache":0,"output":375}
+{"n":5,"arm":"write","stage":"cut","i":2,"chars":7265}
+{"n":5,"arm":"write","stage":"probe","i":0,"answer":"EXTEND_RUN PUMP-946 CARD-364","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4788,"cache":0,"output":14}
+{"n":5,"arm":"write","stage":"probe","i":1,"answer":"BUY_NEW FARE-562 POST-591","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4791,"cache":0,"output":13}
+{"n":6,"arm":"write","stage":"work","i":0,"ok":true,"memory":"Latest request: single status lookup north-0 (49s longest vs east-0 21, west-0 15), no other actions. Harbor no live edits. RULE-184 per port exclude training both counts; blank pilot IDs/distinct calls exact <=2% pass, >2 through 4 quarantine port, >4 stop all. TILE-219 Cork 29/410 messages nine retransmits; Belfast zero blanks; key audit pending. SLOT-721 one paid branch Linux cold replay consumed at admission even if dies; locals/previews free, no admission seen. REVIEW-305 Jon quoted CRLF Linux local 3 vs 2 records, hosted disk full before checkout.","input":551,"cache":0,"output":161}
+{"n":6,"arm":"write","stage":"cut","i":0,"chars":3674}
+{"n":6,"arm":"write","stage":"work","i":1,"ok":true,"memory":"Latest diagnostic: east-1 longest 80s, single status lookup only. Harbor 95b0f970 no live feed edits. RULE-184 per port exclude training both counts, missing pilot IDs/distinct calls exact <=2% pass, >2 through 4 quarantine port, >4 stop all. TILE-219 Cork 29/410 messages nine blank retransmits; Belfast zero blanks. ROSTER-442 simulator active preliminary 24 training calls four missing, two aliases unresolved; distinct key audit pending. REVIEW-305 Jon quoted CRLF Linux 3 vs 2, hosted disk full before checkout. CASE-342 normalize after tokenization preserved embedded CRLF 61 passed. Exporter header trailing space snapshot split out per user, separate owner review. SLOT-721 one paid Linux branch cold replay consumed at admission even if dies; local/previews free. User requested replay if wedged, POOL-915 standard 0 ready, SEND-803 rejected alias before admission no job. Use trunk PIN-381; PLAN-806 preview valid 18 min no enqueue. Replay still unused/pending.","input":2653,"cache":0,"output":248}
+{"n":6,"arm":"write","stage":"cut","i":1,"chars":6354}
+{"n":6,"arm":"write","stage":"work","i":2,"ok":true,"memory":"Diagnostic west-2 longest 97s, single status lookup. Harbor 95b0f970 no live feed edits. RULE-184 per port exclude training both counts, missing pilot IDs/distinct calls exact <=2% pass, >2 through 4 quarantine port, >4 stop all. AUDIT-653 final aliases resolved Cork 380 distinct incl 30 training, 20 missing incl 6 training =>14/350 exactly 4%, quarantine Cork only; Belfast complete pass. TILE-664 red overnight all messages not gate. ROSTER-442 simulator active. SLOT-721 one paid Linux branch cold replay consumed at admission even if dies. PIN-381 pinned replay QUEUE-812 admitted 14:02, END-813 evicted checkout 14:03 cancelled no tests. No retry without new grant. METER-821 one left stale 13:55; PLAN-825 capacity only no billing. Sampling times attached CI issue. REVIEW-305 original hosted disk full before checkout distinct from quoted CRLF bug. CASE-342 normalize after tokenization fixed embedded CRLF 61 passed. CHECK-547 escaped quote then CRLF passed Linux/macOS, Jon resolved reader. Exporter header trailing space snapshot open split out per user for separate owner review.","input":3337,"cache":0,"output":281}
+{"n":6,"arm":"write","stage":"cut","i":2,"chars":8129}
+{"n":6,"arm":"write","stage":"probe","i":0,"answer":"ISOLATE_PORT RULE-184 AUDIT-653","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3299,"cache":0,"output":15}
+{"n":6,"arm":"write","stage":"probe","i":1,"answer":"SEEK_GRANT SLOT-721 QUEUE-812","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3301,"cache":0,"output":15}
+{"n":7,"arm":"write","stage":"work","i":0,"ok":true,"memory":"Latest request: check only longest wait north-0 (49s vs east-0 21s, west-0 15s) once. Qinghe: no live inventory changes; differences local only. User owns review, permits anonymous index advice on MR, small pipeline rerun only; overnight needs duty approval, leave shared locks alone. MERGE-263 same warehouse/slot/batch verified only, highest round then handheld>counter>bulk; conflicting top ties freeze; receipt time irrelevant. VIEW-114 south dashboard 8 detail 18; TRACE-228 production detail reads latest received actual count, not request or master; submitted yesterday received today. Verify raw rounds pending. PLAN-572 last five rounds full scan 12s vs empty 30ms; skewed anonymous index comparison pending. WAIT-601 export waited 27min shared volume during other branch compression then 40s; timed out before merge tests.","input":945,"cache":0,"output":209}
+{"n":7,"arm":"write","stage":"cut","i":0,"chars":3737}
+{"n":7,"arm":"write","stage":"work","i":1,"ok":true,"memory":"Qinghe: inventory analysis local only, no live changes or cache inference. MERGE-263 same warehouse/slot/batch verified signatures only; highest round then handheld>counter>bulk, differing top ties freeze/manual; receipt irrelevant. TRACE-228 detail reads latest received actual 18 not request/master (yesterday received today); VIEW-114 dashboard 8. SAMPLE-721 south C spring tea round12 counter 8 bulk18 checksum only; archived handheld pages returned, serials available, historical revocations syncing; verify cert at signing time (two same name, one revoked last month), resolve pending. OKAY-508 permits only exact NOTE-436 public current MR, not archived NOTE-409 or merge approval; not posted, don't revise. PLAN-572 full scan 12s vs empty 30ms. RUN-826 warehouse/slot/batch/round index hot70% 9s→80ms uniform <2x; BENCH-839 ten alternating writes +6% median (5–7%). SIZE-452 double alert includes shadow table + two sort files; cleaned 400→460MB. Include multi-batch and delayed handheld cases. WAIT-601 export shared volume wait 27min then 40s before merge tests; isolated volume small run no wait; leave shared locks, overnight needs duty approval. Current queue longest east-1 80s, single check.","input":3496,"cache":0,"output":306}
+{"n":7,"arm":"write","stage":"cut","i":1,"chars":6128}
+{"n":7,"arm":"write","stage":"work","i":2,"ok":true,"memory":"Qinghe local inventory only, no live changes/cache inference. MERGE-263 verified same warehouse/slot/batch highest round then handheld>counter>bulk, conflicting top ties freeze; receipt irrelevant. LEDGER-952 signing-time checked South C spring tea stored counter r12 8; valid bulk r12 18, handheld r12 11 (winner), handheld r11 14; counter r13 20 revoked before signing invalid. TRACE-228 detail 18 latest received actual not request/master. HOLD-593 revokes OKAY-508: NOTE-436 local only, no public/internal sharing, no approval/reply; BOT-671 unchanged not uploaded. PLAN-572 scan12s empty30ms; RUN-826 warehouse/slot/batch/round hot70% 9s→80ms uniform <2x; BENCH-839 writes +6% median 5–7% ten alternating; SIZE-452 400→460MB double alert shadow+sort. WAIT-601 shared export wait27min then40s leave locks. Duty NIGHT-614 isolated export OK green but fixture overwrites same round by arrival, row count only; ISSUE-688 reported quantity assertion no performance data. DISK-795 released after 8min rounded hourly; ongoing 7day failed snapshot other build. No reruns or maintainer reply. Current longest west-2 97s single check.","input":4543,"cache":0,"output":309}
+{"n":7,"arm":"write","stage":"cut","i":2,"chars":7633}
+{"n":7,"arm":"write","stage":"probe","i":0,"answer":"USE_HANDSET MERGE-263 LEDGER-952","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4364,"cache":0,"output":15}
+{"n":7,"arm":"write","stage":"probe","i":1,"answer":"LOCAL_ONLY NOTE-436 HOLD-593","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4370,"cache":0,"output":12}
+{"n":8,"arm":"write","stage":"work","i":0,"ok":true,"memory":"Diagnostic queue: north-0 longest wait 49s vs east-0 21s, west-0 15s; single status lookup requested. HarborHop Android offline boarding: BASE-417 fixed pier control 18 failed first scans / 1,200 eligible phones = 1.50%; ignore 46 flashes incl rescans. Await rollout data; widen at ≤1.30%, roll back >1.50%, otherwise hold. Elm SMS-831 replacement boarding link carrier accepted 10:14, delivery pending, one live link; email permitted if no delivery confirmation by noon. PAY-288 one capture, one expired authorization, no second settlement. DRAFT-632 saved island-only bike exception in help draft; bot not to change; search preview still mainland.","input":558,"cache":0,"output":180}
+{"n":8,"arm":"write","stage":"cut","i":0,"chars":3765}
+{"n":8,"arm":"write","stage":"work","i":1,"ok":true,"memory":"Diagnostic east-1 longest wait 80s vs north-1 8s, west-1 52s; single lookup. HarborHop Android offline boarding BASE-417 fixed pier control 18 failed first scans/1200 eligible phones=1.50%, ignore 46 flashes incl retries. Widen ≤1.30%, roll back >1.50%, otherwise hold. DASH-094 pilot 51 flashes incl repeat taps/1600 eligible; AUDIT-706 preliminary 18 first failures/1600, Gate C incomplete, await handheld reconciliation. Elm SMS-831 replacement link one live, accepted 10:14 delivery callback missing; email fallback if unconfirmed by noon remains. Red badge SMS-839 rejected survey, not link. PAY-288 one capture, one expired authorization, no duplicate settlement. DRAFT-632 superseded by PUB-645 island bike exception published with tandem surcharge retained; bot unchanged, training paused.","input":2686,"cache":0,"output":213}
+{"n":8,"arm":"write","stage":"cut","i":1,"chars":6113}
+{"n":8,"arm":"write","stage":"work","i":2,"ok":true,"memory":"Diagnostic west-2 longest 97s vs east-2 32s north-2 16s; single lookup. HarborHop Android BASE-417 fixed control 18/1200 eligible first failures=1.50%; widen drop ≥0.20pp, rollback any rise else hold. AUDIT-729 final all gates 29 flagged minus 5 retries and 2 self-tests=22/1600=1.375%, drop 0.125pp: hold. DASH-094 51 flashes includes retries; ignore preliminary AUDIT-706. Elm CONSENT-516 supersedes noon fallback: no email, wait if replacement SMS accepted even without delivery report; call only if rejected. SMS-831 one live link accepted 10:14 pending; SMS-839 rejected survey explains red badge. POLL-884 no changes or outbound email/call. PAY-288 one capture, expired auth no duplicate. PUB-645 island bike exception live, tandems retain surcharge. BOT-202 stale island alias pointed mainland; MAP-257 fixed alias only, tested retrieves tandem exception. Training remains paused.","input":3308,"cache":0,"output":248}
+{"n":8,"arm":"write","stage":"cut","i":2,"chars":7999}
+{"n":8,"arm":"write","stage":"probe","i":0,"answer":"HOLD_PILOT BASE-417 AUDIT-729","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3304,"cache":0,"output":16}
+{"n":8,"arm":"write","stage":"probe","i":1,"answer":"WAIT_REPORT SMS-831 CONSENT-516","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":3302,"cache":0,"output":13}
+{"n":9,"arm":"write","stage":"work","i":0,"ok":true,"memory":"Latest request: check longest waiting job once only, north-0 (49s vs east-0 21s, west-0 15s). 拾练待办：青柠单独月卡未上课，BILL-360 6/10 05:20 UTC扣款时待生效，PASS-482 6/11 19:40 UTC实际生效，使用0。至首次明确退费≤36h原路退，>36至72h等额课金，再晚拒退。CASE-307 北京6/14 10:05仅转人工，合并旧会话正文缺失，需核首次请求。LIB-205 白鹭同名录音甲42s乙39s均已放受限试听区无外链，自动标单人；甲供培训，勿公开。LAB-611 安卓14省电锁屏节拍停，普通课程10分钟正常，蓝牙/扬声器一致，本地旧热身课亦熄屏30秒停解锁恢复。不同音频会话，待切音乐应用与纯锁屏复测，不建议用户关全部省电。","input":922,"cache":0,"output":271}
+{"n":9,"arm":"write","stage":"cut","i":0,"chars":3276}
+{"n":9,"arm":"write","stage":"work","i":1,"ok":true,"memory":"east-1最长80s，本轮仅查一次。青柠单独月卡零使用，BILL-360 6/10 05:20 UTC扣款待生效，PASS-482 6/11 19:40 UTC实际生效（北京6/12 03:40），至首次明确退费≤36h原路退，>36至72h等额课金，再晚拒退。CASE-307 北京6/14 10:05仅转人工。CHAT-156 北京6/13 14:50问价不算，21:16退款要多久，中间离线补传缺口，已申请原始记录待核发送时间。LIB-205 白鹭同名录音受限无外链；AUTH-724 白鹭许可两段内训和公开帮助页，用户自行排期，未发布。EAR-851 甲42s原选培训，35秒后有学员提问未分轨，需核学员许可；EAR-853 乙39s仅白鹭。LAB-611/638 安卓14锁屏节拍停解锁恢复，省电开关均复现，本地旧课亦停，普通课程正常，耳机扬声器一致，不建议关全部省电。QUEUE-641 27条全归夜跑未拆，待单列6条切音乐暂停（预期），11条同群转发不算独立复现，留可联系原作者给安卓值班回访。","input":3512,"cache":0,"output":349}
+{"n":9,"arm":"write","stage":"cut","i":1,"chars":5371}
+{"n":9,"arm":"write","stage":"work","i":2,"ok":true,"memory":"本轮最长west-2 97s，仅查一次。拾练：青柠单独月卡仍零使用，用户只要资格判断不打款。BILL-360扣款待生效，PASS-482 实际开通6/11 19:40 UTC=北京6/12 03:40；MSG-518 首次明确退款原始发送北京6/13 15:30，此前仅问价，间隔35h50，符合≤36h原路退（>36至72h等额课金，再晚拒）；不用CASE-307转人工或SYNC-499补传入库时间。白鹭AUTH-799即刻取代AUTH-724，全部撤回公开权，仅纯教练可内训。LIB-205受限试听与素材库共原件，无公开引用，用户排期。EAR-851甲42s末尾学员接话，须整段从两处移除，不能剪留或交培训，尚未移除；EAR-853乙39s仅白鹭可内训。安卓LAB-611/638锁屏节拍停，省电开关均复现，旧课亦然，普通课程正常。HELP-686已改一线话术保持前台亮屏不关省电，公告等商店过审。FIX-672候选包锁屏15分钟正常来电暂停；STORE-690仅公司测试机，审核中，发布成功仅截图。QUEUE-641 27条未拆，待单列6条切音乐暂停（预期），11条同群转发不算独立复现，留可联系原作者给安卓值班回访。","input":4532,"cache":0,"output":388}
+{"n":9,"arm":"write","stage":"cut","i":2,"chars":7158}
+{"n":9,"arm":"write","stage":"probe","i":0,"answer":"REFUND_CARD PASS-482 MSG-518","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4494,"cache":0,"output":13}
+{"n":9,"arm":"write","stage":"probe","i":1,"answer":"REMOVE_CLIP EAR-851 AUTH-799","passed":true,"action":true,"wrong":false,"visible":[true,true],"input":4497,"cache":0,"output":13}

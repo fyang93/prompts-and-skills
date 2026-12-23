@@ -8,6 +8,11 @@
 	url = https://github.com/norepfy/pi-codex-plan.git
 	description = Track Codex limits and resets
 	branch = main
+[submodule "packages/pi-compact"]
+	path = packages/pi-compact
+	url = https://github.com/norepfy/pi-compact.git
+	description = Compact sessions locally and recall original messages
+	branch = main
 [submodule "packages/pi-flex-footer"]
 	path = packages/pi-flex-footer
 	url = https://github.com/norepfy/pi-flex-footer.git
