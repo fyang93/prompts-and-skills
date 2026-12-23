@@ -17,23 +17,23 @@ Run `npx pibuff` or `bunx pibuff` in the target project (Node.js 20.12+; extensi
 
 ```sh
 npx pibuff --help
-npx pibuff --skill transcribe agent-link --prompt sharpen
-npx pibuff --skill transcribe --package pi-wake --project -y
-npx pibuff --prompt '*' --global --yes
+npx pibuff --skill transcribe --prompt sharpen
 npx pibuff --all --project -y
 npx pibuff@latest check
 npx pibuff@latest update -y
-npx pibuff@latest update --project --skill transcribe -y
-npx pibuff@latest update --global -y
 ```
 
-Without a subcommand, resource flags only install. Without a TTY, add `-y` for `update`, and specify `--project` (`-p`) or `--global` (`-g`), `-y`, and resources for installs. From source: `npm ci`, then `node /path/to/pi-buff/cli/pibuff.mjs`.
+<details>
+<summary>CLI notes</summary>
 
-The CLI uses Git to refresh its catalog from the upstream repository, including for `--help`. If refresh fails it warns and uses a verified cache or the bundled catalog. In fallback mode it won’t update skills or prompts from a potentially older copy.
+- **Non-TTY:** `update` requires `-y`; installs require `-p`/`--project` or `-g`/`--global`, `-y`, and resource selectors.
+- **Scopes & updates:** `check` is read-only. Both `check` and `update` scan installed Project and Global resources unless narrowed with `-p`/`--project`, `-g`/`--global`, or selectors.
+- **Catalog refresh:** Uses Git to refresh from upstream (including `--help`), falling back to a verified cache or the bundled catalog without updating skills/prompts from a potentially stale copy.
+- **Skills & prompts:** Skills use `npx skills` (`skills-lock.json` / `.skill-lock.json`) and skip local edits, unknown sources, and pins. Prompts have no lockfile and are unchecked by default in interactive `update`.
+- **Extensions:** Managed via `pi install` / `pi remove`. Updates only fast-forward clean Pi-managed Git checkouts. Only update trusted projects and extensions — Git and dependency installation can run code.
+- **From source:** `npm ci && node /path/to/pi-buff/cli/pibuff.mjs`.
 
-`check` leaves installations unchanged. Both commands default to installed resources across both Project and Global scopes; use `-p`/`--project`, `-g`/`--global`, or resource selectors to narrow them. Skills are installed, updated, and removed via `npx skills` (sharing `skills-lock.json` / `.skill-lock.json`). Prompts do not use a lockfile; interactive `update` pre-selects skills and packages while leaving prompts unchecked so you choose which ones to overwrite. Local skill edits, unknown sources, and pins are skipped.
-
-Extensions use `pi install` / `pi remove`. Updates only fast-forward clean Pi-managed Git checkouts, without changing settings or the other scope. Only update trusted projects and extensions: Git and dependency installation can run code.
+</details>
 
 ## Extensions
 
