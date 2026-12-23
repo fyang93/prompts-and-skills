@@ -108,6 +108,43 @@ class UnitTests(unittest.TestCase):
             self.assertFalse(temporary.exists())
             self.assertEqual(config.read_text(), original)
 
+    def test_download_checks_publication_before_transfer(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with mock.patch.object(module.os, "link", side_effect=PermissionError()), mock.patch.object(module, "open_http") as get:
+            with self.assertRaisesRegex(module.UploadError, "hard links"):
+                module.http_download("https://example.invalid/file", root / "dest", {"id": "file", "size": 99}, {})
+        get.assert_not_called()
+        self.assertEqual(list(root.iterdir()), [])
+
+    def test_download_retry_validates_range_and_handles_old_servers(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        dest = root / "received"
+        data = b"123456"
+        entry = {"id": "file", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+        def response(body, status=200, **headers):
+            resp = io.BytesIO(body)
+            resp.status, resp.headers = status, headers
+            return resp
+
+        # A short 200 should cause a Range retry. Never append a misaligned response.
+        url = "https://example.invalid/file"
+        with mock.patch.object(time, "sleep"), mock.patch.object(module, "open_http", side_effect=[
+            response(data[:2]), response(data[2:], 206, **{"Content-Range": "bytes 1-4/6"}),
+            response(data), response(data),
+        ]) as get:
+            with self.assertRaisesRegex(module.UploadError, "range"):
+                module.http_download(url, dest, entry, {})
+            self.assertFalse(dest.exists())
+            self.assertEqual(get.call_args.args[0].get_header("Range"), "bytes=2-")
+            # A full 200 in response to Range must restart rather than concatenate.
+            module.http_download(url, dest, entry, {})
+            self.assertEqual(get.call_args.args[0].get_header("Range"), "bytes=2-")
+            self.assertEqual(dest.read_bytes(), data)
+            del entry["sha256"]
+            module.http_download(url, root / "legacy", entry, {})
+            self.assertEqual((root / "legacy").read_bytes(), data)
+
     def test_only_dns_failures_are_retried_for_messages(self):
         req = module.client_request("https://test.trycloudflare.com/session/message", data=b"{}")
         failed = urllib.error.URLError(socket.gaierror("not yet available"))
@@ -194,6 +231,150 @@ class UploadFailureTests(unittest.TestCase):
         self.assertEqual(first.keys(), second.keys())
         for entry in self.state.saved:
             self.assertEqual(Path(entry["path"]).read_bytes(), self.data)
+
+    def test_finish_is_scoped_and_partial_batch_is_replayable(self):
+        for fid in ("a", "b", "other"):
+            self.h.rfile = io.BytesIO(self.data)
+            self.h.chunk(dict(self.q, fid=fid))
+        self.state.active = 1
+        self.state.files["other"]["busy"].add(0)
+        self.h.read_json = lambda: {"fids": ["a", "b"]}
+        rename = Path.rename
+
+        def fail_second(path, dest):
+            if path.stem == "b":
+                raise OSError("disk full")
+            return rename(path, dest)
+
+        with mock.patch.object(Path, "rename", fail_second), mock.patch.object(module, "notify_arrival") as notify:
+            self.h.finish_upload()
+            self.assertEqual(self.h.json.call_args.args[0], 500)
+            notify.assert_called_once_with("file", 1)
+        first, = self.state.saved
+        with mock.patch.object(module, "notify_arrival") as notify:
+            self.h.finish_upload()
+            success = self.h.json.call_args
+            self.assertEqual(success.args[0], 200)
+            self.assertEqual(success.args[1]["files"][0]["id"], first["id"])
+            self.h.finish_upload()
+            self.assertEqual(self.h.json.call_args, success)
+            notify.assert_called_once_with("file", 1)
+        self.assertEqual(len(self.state.saved), 2)
+        self.assertEqual(self.state.incoming_seq, 2)
+        self.assertEqual(list(self.state.files), ["other"])
+
+    def test_state_failure_keeps_batch_retryable_across_restart(self):
+        state = self.state
+        state.state_file = state.out_dir.parent / "state.json"
+        state.max_bytes = 2 * len(self.data)
+        for fid in ("abc", "def"):
+            self.h.rfile = io.BytesIO(self.data)
+            self.h.chunk(dict(self.q, fid=fid))
+        module.write_state(state.state_file, state.snapshot_locked())
+        self.h.read_json = lambda: {"fids": ["abc", "def"]}
+        with mock.patch.object(module, "write_state", side_effect=OSError("full")), \
+                mock.patch.object(module, "queue_receipt") as receipt, \
+                mock.patch.object(module, "notify_arrival") as notify:
+            self.h.finish_upload()
+            self.assertEqual(self.h.json.call_args.args[0], 500)
+            receipt.assert_not_called()
+            notify.assert_not_called()
+        self.assertFalse(state.saved or state.completed or state.incoming_seq)
+        self.assertEqual(list(state.out_dir.iterdir()), [])
+        state.hydrate(json.loads(state.state_file.read_text()))
+        self.assertEqual((state.received, state.reserved), (state.max_bytes, state.max_bytes))
+        self.h.finish_upload()
+        success = self.h.json.call_args
+        self.assertEqual(success.args[0], 200)
+        state.hydrate(json.loads(state.state_file.read_text()))
+        self.h.finish_upload()
+        self.assertEqual(self.h.json.call_args, success)
+        self.assertEqual((len(state.saved), state.incoming_seq), (2, 2))
+        self.assertEqual(list(state.staging.iterdir()), [])
+
+    def test_interrupted_publication_recovers_without_moving_a_committed_file(self):
+        state = self.state
+        self.h.chunk(self.q)
+        state.state_file = state.out_dir.parent / "state.json"
+        self.h.read_json = lambda: {"fids": ["abc"]}
+        # Stop between the rename and state update, without running I/O rollback.
+        with mock.patch.object(module, "write_state", side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.h.finish_upload()
+        state.hydrate({})
+        self.assertEqual(state.received, len(self.data))
+        with mock.patch.object(Path, "unlink", side_effect=OSError("cleanup failed")):
+            self.h.finish_upload()
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        state.hydrate(json.loads(state.state_file.read_text()))
+        self.assertEqual((state.reserved, state.received), (len(self.data), len(self.data)))
+        self.assertEqual(list(state.out_dir.iterdir()), [state.out_dir / "file"])
+        self.assertEqual((state.out_dir / "file").read_bytes(), self.data)
+
+    def test_simple_state_failure_does_not_publish_or_charge(self):
+        self.state.state_file = self.state.out_dir.parent / "state.json"
+        with mock.patch.object(module, "write_state", side_effect=OSError("full")):
+            self.h.upload_simple(self.q)
+        self.assertEqual(self.h.json.call_args.args[0], 500)
+        self.assertFalse(self.state.saved or self.state.incoming_seq)
+        self.assertEqual((self.state.reserved, self.state.received), (0, 0))
+        self.assertEqual(list(self.state.out_dir.iterdir()), [])
+        self.h.rfile = io.BytesIO(self.data)
+        self.h.upload_simple(self.q)
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        self.assertEqual(json.loads(self.state.state_file.read_text())["incoming_seq"], 1)
+
+    def test_only_explicit_empty_object_finishes_all(self):
+        self.h.chunk(self.q)
+        for body in (b"", b'{"fids":', b"[]", b"null", b'{"fid":"abc"}', b'{"sha256":{}}',
+                     b'{"fids":["abc"],"sha256":{"other":1}}', b"{} "):
+            with self.subTest(body=body):
+                self.h.rfile = io.BytesIO(body)
+                self.h.headers["Content-Length"] = str(len(body) + (body == b"{} "))
+                self.h.finish_upload()
+                self.assertEqual(self.h.json.call_args.args[0], 400)
+                self.assertFalse(self.state.saved or self.state.incoming_seq)
+        self.h.rfile = io.BytesIO(b"{}")
+        self.h.headers["Content-Length"] = "2"
+        self.h.finish_upload()
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        self.assertEqual(self.state.incoming_seq, 1)
+
+    @mock.patch.object(module, "CHUNK_SIZE", 5)
+    def test_finish_checks_whole_file_before_publication(self):
+        def send(index, data):
+            self.h.rfile = io.BytesIO(data)
+            self.h.headers["Content-Length"] = str(len(data))
+            self.h.chunk(dict(self.q, index=index, sha=hashlib.sha256(data).hexdigest()))
+
+        send(0, self.data[:5])
+        send(1, self.data[5:])
+        self.state.files["abc"]["part"].write_bytes(self.data[:5] + b"xxxx")
+        self.h.read_json = lambda: {"fids": ["abc"], "sha256": {"abc": self.q["sha"]}}
+        self.h.finish_upload()
+        self.assertEqual(self.h.json.call_args.args[0], 422)
+        self.assertEqual(self.state.saved, [])
+        self.assertEqual(self.state.incoming_seq, 0)
+        self.assertEqual(self.state.files["abc"]["done"], {0})
+        self.state.hydrate({})
+        self.assertEqual(self.state.files["abc"]["done"], {0})
+        self.assertEqual((self.state.received, self.state.reserved), (5, len(self.data)))
+        send(1, self.data[5:])
+        self.h.finish_upload()
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        self.assertEqual(Path(self.state.saved[0]["path"]).read_bytes(), self.data)
+        self.assertEqual(self.state.received, len(self.data))
+
+    def test_retry_replaces_a_damaged_tail_without_leaving_extra_bytes(self):
+        self.h.chunk(self.q)
+        self.state.files["abc"]["part"].write_bytes(self.data + b"excess")
+        self.h.read_json = lambda: {"fids": ["abc"], "sha256": {"abc": self.q["sha"]}}
+        self.h.finish_upload()
+        self.assertEqual(self.h.json.call_args.args[0], 422)
+        self.h.rfile = io.BytesIO(self.data)
+        self.h.chunk(self.q)
+        self.h.finish_upload()
+        self.assertEqual(self.h.json.call_args.args[0], 200)
+        self.assertEqual(Path(self.state.saved[0]["path"]).read_bytes(), self.data)
 
     def test_stale_checkpoint_cleanup_does_not_hide_committed_file(self):
         self.h.chunk(self.q)
@@ -495,6 +676,126 @@ class ChannelTests(unittest.TestCase):
             self.assertEqual(code, 410)
         except urllib.error.URLError:
             pass
+
+    def test_private_state_and_finish_retry_after_lost_response_and_restart(self):
+        state = Path(self.env["AGENT_LINK_STATE_DIR"])
+        state.mkdir()
+        state.chmod(0o755)
+        old_mask = os.umask(0)
+        try:
+            data = self.start_channel()
+        finally:
+            os.umask(old_mask)
+        link, token = data["link"], data["token"]
+        self.assertEqual(state.stat().st_mode & 0o777, 0o700)
+        for suffix in ("json", "log"):
+            self.assertEqual((state / f"{token}.{suffix}").stat().st_mode & 0o777, 0o600)
+        source = self.root / "file.bin"
+        source.write_bytes(b"first")
+        original_time = source.stat().st_mtime_ns
+        post = module.http_json
+        finishes = []
+
+        def lose_first_reply(url, **kwargs):
+            result = post(url, **kwargs)
+            if url.endswith("/finish"):
+                finishes.append((kwargs["payload"], result))
+                if len(finishes) == 1:
+                    raise ConnectionResetError("lost reply")
+            return result
+
+        with mock.patch.object(module, "http_json", lose_first_reply), mock.patch.object(time, "sleep"):
+            uploaded = module.upload_files(link, [str(source)])
+        self.assertEqual(len(finishes), 2)
+        self.assertEqual(finishes[0], finishes[1])
+        payload, (code, response) = finishes[0]
+        self.assertEqual(code, 200)
+        self.assertEqual(response["files"], uploaded["files"])
+        self.assertEqual(uploaded["files"][0]["sha256"], hashlib.sha256(b"first").hexdigest())
+
+        self.cli_json("stop", token)
+        (state / f"{token}.log").chmod(0o644)
+        self.cli_json("resume", token)
+        self.assertEqual((state / f"{token}.log").stat().st_mode & 0o777, 0o600)
+        fid, = payload["fids"]
+        self.assertEqual(post(link + "/status", {"fids": [fid]})[1]["files"][fid], [0])
+        self.assertEqual(post(link + "/finish", {"fids": [fid]}), (200, response))
+        self.assertEqual(http_request(link + f"/chunk?fid={fid}&size=5&index=0", "PUT", b"other")[0], 409)
+        snapshot = self.cli_json("status", token)
+        self.assertEqual((len(snapshot["files"]), snapshot["incoming_seq"], snapshot["received_bytes"]), (1, 1, 5))
+
+        source.write_bytes(b"other")
+        os.utime(source, ns=(original_time, original_time))
+        replacement = self.cli_json("upload", link, source)["files"][0]
+        self.assertNotEqual(replacement["id"], uploaded["files"][0]["id"])
+        self.assertEqual(Path(replacement["path"]).read_bytes(), b"other")
+
+    def test_download_ranges_resume_and_corruption(self):
+        link = self.start_channel()["link"]
+        content = b"0123456789"
+        entry = module.http_json(link + "/file?name=source", method="PUT", raw=content)[1]["file"]
+        self.assertEqual(entry["sha256"], hashlib.sha256(content).hexdigest())
+        url = link + "/file?id=" + entry["id"]
+        for requested, expected, crange in [
+            ("3-", b"3456789", "3-9"), ("2-5", b"2345", "2-5"), ("-2", b"89", "8-9")
+        ]:
+            status, body, headers = http_request(url, headers={"Range": "bytes=" + requested})
+            self.assertEqual((status, body), (206, expected))
+            self.assertEqual(headers["Content-Range"], f"bytes {crange}/10")
+            self.assertEqual(headers["Accept-Ranges"], "bytes")
+        for requested in ("10-", "4-2", "-0"):
+            status, _, headers = http_request(url, headers={"Range": "bytes=" + requested})
+            self.assertEqual((status, headers["Content-Range"]), (416, "bytes */10"))
+
+        dest = self.root / "source"
+        open_http = module.open_http
+        requests = []
+
+        def disconnect(req, timeout):
+            requests.append(req.get_header("Range"))
+            response = open_http(req, timeout)
+            if len(requests) == 1:
+                response.read = mock.Mock(side_effect=[response.read(3), ConnectionResetError()])
+            return response
+
+        with mock.patch.object(module, "open_http", disconnect), mock.patch.object(module, "CLIENT_RETRIES", 1):
+            with self.assertRaises(module.UploadError):
+                module.http_download(url, dest, entry, {})
+            self.assertFalse(dest.exists())
+            module.http_download(url, dest, entry, {})
+        self.assertEqual(requests, [None, "bytes=3-"])
+        self.assertEqual(dest.read_bytes(), content)
+
+        Path(entry["path"]).write_bytes(b"x" * len(content))
+        failed = self.cli_json("download", link, "--out", self.root, expect=1)
+        self.assertIn("checksum", failed["error"])
+        self.assertEqual(dest.read_bytes(), content)
+        self.assertFalse((self.root / "source (1)").exists())
+        self.assertFalse(list(self.root.glob("*.part")))
+
+    def test_legacy_fid_conflicts_do_not_block_new_content(self):
+        source = self.root / "legacy.bin"
+        source.write_bytes(b"new")
+        digest = hashlib.sha256((source.name + str(source.resolve())).encode()).hexdigest()[:10]
+        fid = f"3-{module.base36(int(source.stat().st_mtime))}-{digest}"
+        for published in (False, True):
+            with self.subTest(published=published):
+                quota = 6 if published else 3
+                data = self.start_channel(extra=("--max-gb", str(quota / 1024**3)))
+                link = data["link"]
+                self.assertEqual(http_request(link + f"/chunk?fid={fid}&size=3&index=0", "PUT", b"old")[0], 200)
+                if published:
+                    self.assertEqual(module.http_json(link + "/finish", {"fids": [fid]})[0], 200)
+                else:
+                    with self.assertRaisesRegex(module.UploadError, "422"):
+                        module.upload_files(link, [str(source)])
+                uploaded, = module.upload_files(link, [str(source)])["files"]
+                self.assertEqual(Path(uploaded["path"]).read_bytes(), b"new")
+                state = self.cli_json("status", data["token"])
+                self.assertNotEqual(state["files"][-1]["fid"], fid)
+                self.assertEqual(state["received_bytes"], quota)
+                self.assertEqual(state["incoming_seq"], 1 + published)
+                self.assertEqual(list(Path(data["staging"]).iterdir()), [])
 
     def test_chunked_upload_resumes_and_verifies(self):
         data = self.start_channel(note="大文件")

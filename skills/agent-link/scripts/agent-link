@@ -11,6 +11,7 @@ default. The channel closes explicitly or when the link expires.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -49,6 +50,7 @@ COPY_BUF = 1024 * 1024
 FID_RE = re.compile(r"[A-Za-z0-9_-]{1,160}")
 CLIENT_RETRIES = 6
 CHUNK_TIMEOUT = 300.0
+RETRY_HTTP = {408, 429, 500, 502, 503, 504, 524, 530}
 
 _out_lock = threading.Lock()
 
@@ -77,11 +79,45 @@ def iso_from_ts(ts: float | None) -> str | None:
 
 
 def default_out_root() -> Path:
-    return Path(os.environ.get("AGENT_LINK_OUT") or "/tmp/agent-link")
+    if root := os.environ.get("AGENT_LINK_OUT"):
+        return Path(root)
+    root = Path("/tmp/agent-link")
+    private_dir(root)
+    return root
 
 
 def state_dir() -> Path:
     return Path(os.environ.get("AGENT_LINK_STATE_DIR") or (default_out_root() / ".sessions"))
+
+
+def private_dir(path: Path) -> None:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if os.fstat(fd).st_uid != os.geteuid():
+            raise PermissionError(f"not a private directory: {path}")
+        os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
+
+
+def write_state(path: Path, data: dict) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while buf := fh.read(COPY_BUF):
+            digest.update(buf)
+    return digest.hexdigest()
 
 
 def safe_name(name: str) -> str:
@@ -134,6 +170,8 @@ def public_file(entry: dict, include_path: bool = False) -> dict:
         "sender": entry.get("sender", "agent"),
         "uploaded_at": entry.get("uploaded_at"),
     }
+    if entry.get("sha256"):
+        out["sha256"] = entry["sha256"]
     if include_path and entry.get("path"):
         out["path"] = entry["path"]
     return out
@@ -230,6 +268,8 @@ class Session:
         self.lock = threading.Lock()
         self.changed = threading.Condition(self.lock)
         self.saved: list[dict] = []
+        self.completed: dict[str, dict] = {}
+        self.finishing: set[str] = set()
         self.messages: list[dict] = []
         self.next_seq = 0
         self.incoming_seq = 0
@@ -297,6 +337,7 @@ class Session:
         self.incoming_seq = data.get("incoming_seq", 0)
         self.next_seq = max((int(m.get("seq", 0)) for m in self.messages), default=0)
         self.saved = list(data.get("files") or [])
+        self.completed = {e["fid"]: e for e in self.saved if e.get("fid")}
         self.closed_by = data.get("closed_by")
         if "max_bytes" in data:
             self.max_bytes = data["max_bytes"]
@@ -378,16 +419,15 @@ class Session:
             "error": self.error,
         }
 
-    def write_status_locked(self) -> None:
+    def write_status_locked(self, *, required: bool = False) -> None:
         self.changed.notify_all()
         if not self.state_file:
             return
         try:
-            self.state_file.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.state_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.snapshot_locked(), ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(self.state_file)
+            write_state(self.state_file, self.snapshot_locked())
         except OSError as exc:
+            if required:
+                raise
             log(f"failed to write state file: {exc}")
 
     def set_status(self, status: str, error: str | None = None) -> None:
@@ -401,26 +441,50 @@ class Session:
     def fits_quota_locked(self, size: int) -> bool:
         return self.max_bytes is None or self.reserved + size <= self.max_bytes
 
-    def commit_file_locked(self, part: Path, name: str, size: int, sender: str) -> dict:
+    def move_file_locked(self, part: Path, name: str, size: int, sender: str,
+                         sha256: str, fid: str | None = None) -> dict:
         dest = unique_path(self.out_dir, name)
+        if fid and self.state_file:
+            # A crash after rename must not strand an uncommitted upload.
+            save_meta(self.files[fid], moving=(dest.name, part.stat().st_ino))
         part.rename(dest)
-        entry = {
+        return {
             "id": secrets.token_hex(8),
             "name": dest.name,
             "path": str(dest),
             "size": size,
+            "sha256": sha256,
+            "fid": fid,
             "sender": sender,
             "uploaded_at": iso_now(),
         }
-        self.saved.append(entry)
-        log(f"saved: {dest}  ({human(size)})")
-        return entry
+
+    def reject_upload_locked(self, fid: str, damaged: set[int], reset: bool) -> None:
+        f = self.files[fid]
+        if f["part"].stat().st_size != f["size"]:
+            # A positional rewrite alone cannot remove stray trailing bytes.
+            os.truncate(f["part"], f["size"])
+            damaged.add(f["nchunks"] - 1)
+        if damaged:
+            updated = dict(f, done=f["done"] - damaged,
+                           sha={i: s for i, s in f["sha"].items() if i not in damaged})
+            save_meta(updated)
+            f.update(updated)
+            self.received -= sum(min(CHUNK_SIZE, f["size"] - i * CHUNK_SIZE) for i in damaged)
+        elif reset:
+            # All chunk hashes agree: the checkpoint belongs to different content.
+            # Only discard it when the client explicitly wants a fresh upload.
+            f["part"].unlink()
+            del self.files[fid]
+            self.reserved -= f["size"]
+            self.received -= f["size"]
+            f["meta"].unlink(missing_ok=True)
 
     def lookup(self, fid: str) -> dict | None:
         if (f := self.files.get(fid)) is not None:
             return f
         part, meta = self.staging / f"{fid}.part", self.staging / f"{fid}.json"
-        if not (part.exists() and meta.exists()):
+        if fid in self.completed or not meta.exists():
             return None
         try:
             m = json.loads(meta.read_text(encoding="utf-8"))
@@ -428,9 +492,17 @@ class Session:
             nchunks = max(1, -(-size // CHUNK_SIZE))
             done = {int(i) for i in m.get("done", []) if 0 <= int(i) < nchunks}
             sha = {int(k): v for k, v in m.get("sha", {}).items()}
+            if not part.exists():
+                if not m.get("moving"):
+                    return None
+                name, ino = m["moving"]
+                dest = self.out_dir / Path(name).name
+                if not dest.is_file() or dest.lstat().st_ino != ino:
+                    return None
+                dest.rename(part)
             if part.stat().st_size != size or int(m.get("chunk", CHUNK_SIZE)) != CHUNK_SIZE:
                 raise ValueError("layout changed")
-        except (OSError, ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError):
             part.unlink(missing_ok=True)
             meta.unlink(missing_ok=True)
             return None
@@ -463,7 +535,7 @@ def pwrite_all(fd: int, data: bytes, offset: int) -> None:
         remaining = remaining[n:]
 
 
-def save_meta(f: dict) -> None:
+def save_meta(f: dict, *, moving: tuple[str, int] | None = None) -> None:
     tmp = f["meta"].with_suffix(".tmp")
     tmp.write_text(
         json.dumps(
@@ -472,6 +544,7 @@ def save_meta(f: dict) -> None:
                 "size": f["size"],
                 "chunk": CHUNK_SIZE,
                 "sender": f.get("sender", "agent"),
+                "moving": moving,
                 "done": sorted(f["done"]),
                 "sha": {str(k): v for k, v in f["sha"].items()},
             }
@@ -526,7 +599,7 @@ over one chunk, use this sequence. Completion notifies the host.
    be shorter), with that chunk's SHA-256 in hex. Back off and retry network/429/5xx
    errors; on 422 verify bytes and hash.
 4. POST {base}/finish with {{"fids":["FID"]}} to publish completed files.
-   Multiple FIDs allowed. On 409 recheck status, send missing chunks and retry.
+   Retry the same FIDs if the response is lost. On 409 recheck status and retry missing chunks.
 
 For up to one chunk, a single PUT also works (URL-encode name; optional &sha=HEX_SHA256):
     curl -fsS -T 'report.pdf' '{base}/file?name=report.pdf&sender=peer'
@@ -538,8 +611,9 @@ Pages include up to 500 messages and all completed files. To wait up to 30 secon
 for either, pass "next" as "after" and "next_files" as "after_files", even after "timeout": true.
     curl -fsS '{base}/messages?after=0&after_files=0&wait=30'
 
-Download by file ID:
-    curl -fsS '{base}/file?id=FILE_ID' -o 'received.bin'
+Download by file ID. Resume the same file with -C - (Range: bytes=N-).
+Verify size and sha256 from /files before using it:
+    curl -fsS -C - '{base}/file?id=FILE_ID' -o 'received.bin'
 
 Reuse this link. Only close permanently when done and authorized:
     curl -fsS --json '{{"sender":"peer"}}' '{base}/close'
@@ -604,10 +678,39 @@ def make_handler(state: Session):
             for entry in incoming:
                 state.incoming_seq += 1
                 entry["incoming_seq"] = state.incoming_seq
-            state.write_status_locked()
+            try:
+                state.write_status_locked(required=kind == "file")
+            except OSError:
+                state.incoming_seq -= len(incoming)
+                raise
             if incoming:
                 queue_receipt(state.token, kind, len(incoming), state.incoming_seq)
             return len(incoming)
+
+        def publish_files_locked(self, entries: list[dict]) -> int:
+            # Keep checkpoints and reservations until the session owns the files.
+            state.saved.extend(entries)
+            try:
+                arrivals = self.save_arrivals_locked("file", entries)
+            except OSError:
+                del state.saved[-len(entries):]
+                for entry in entries:
+                    dest = Path(entry["path"])
+                    if fid := entry["fid"]:
+                        dest.rename(state.files[fid]["part"])
+                    else:
+                        dest.unlink()
+                raise
+            for entry in entries:
+                if fid := entry["fid"]:
+                    state.completed[fid] = entry
+                    f = state.files.pop(fid)
+                    try:
+                        f["meta"].unlink(missing_ok=True)
+                    except OSError as exc:
+                        log(f"cannot remove checkpoint for {fid}: {exc}")
+                log(f"saved: {entry['path']}  ({human(entry['size'])})")
+            return arrivals
 
         def do_GET(self):
             sub, q, u = self.route()
@@ -709,16 +812,40 @@ def make_handler(state: Session):
                 entry = next((e for e in state.saved if e["id"] == file_id), None)
             if not entry:
                 return self.json(404, {"error": "file not found"})
-            path = Path(entry["path"])
             try:
-                size = path.stat().st_size
-                fh = path.open("rb")
+                fh = open(entry["path"], "rb")
             except OSError:
                 return self.json(404, {"error": "file missing on host"})
             try:
-                self.send_response(200)
+                size = os.fstat(fh.fileno()).st_size
+                if size != entry["size"]:
+                    return self.json(409, {"error": "file changed on host"})
+                start, end = 0, size - 1
+                requested = self.headers.get("Range")
+                if requested is not None:
+                    match = re.fullmatch(r"bytes=([0-9]{0,20})-([0-9]{0,20})", requested.strip(), re.I)
+                    if match and match[1]:
+                        start = int(match[1])
+                        if match[2]:
+                            end = min(end, int(match[2]))
+                    elif match and match[2]:
+                        start = max(0, size - int(match[2]))
+                    else:
+                        start = size
+                    if start > end:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                remaining = end - start + 1
+                fh.seek(start)
+                self.send_response(206 if requested is not None else 200)
+                self.send_header("Accept-Ranges", "bytes")
+                if requested is not None:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
                 self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Length", str(remaining))
                 self.send_header(
                     "Content-Disposition",
                     "attachment; filename*=UTF-8''" + urllib.parse.quote(entry["name"]),
@@ -727,11 +854,12 @@ def make_handler(state: Session):
                 self.send_header("X-Robots-Tag", "noindex")
                 self.end_headers()
                 if self.command != "HEAD":
-                    while True:
-                        buf = fh.read(COPY_BUF)
+                    while remaining:
+                        buf = fh.read(min(COPY_BUF, remaining))
                         if not buf:
                             break
                         self.wfile.write(buf)
+                        remaining -= len(buf)
             except (BrokenPipeError, ConnectionResetError):
                 pass
             finally:
@@ -769,13 +897,16 @@ def make_handler(state: Session):
             self.close_connection = True
             self.send(404, b"", close=True)
 
-        def read_json(self) -> dict:
+        def read_json(self) -> dict | None:
             try:
                 n = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(n) or b"{}") if n > 0 else {}
-                return body if isinstance(body, dict) else {}
-            except (ValueError, OSError):
-                return {}
+                if not 0 < n <= 8 * 1024 * 1024:
+                    return None
+                raw = self.rfile.read(n)
+                body = json.loads(raw) if len(raw) == n else None
+                return body if isinstance(body, dict) else None
+            except (ValueError, OSError, RecursionError):
+                return None
 
         def begin(self):
             self.read_json()
@@ -795,7 +926,7 @@ def make_handler(state: Session):
             self.json(200, payload)
 
         def post_message(self):
-            body = self.read_json()
+            body = self.read_json() or {}
             text = body.get("text")
             if not isinstance(text, str) or not text.strip():
                 return self.json(400, {"error": "message text is required"}, close=True)
@@ -821,12 +952,12 @@ def make_handler(state: Session):
             notify_arrival("message", arrivals)
 
         def close_channel(self):
-            body = self.read_json()
+            body = self.read_json() or {}
             by = safe_sender(body.get("sender", "agent"))
             with state.lock:
                 if state.done.is_set():
                     return self.gone()
-                if state.active > 0 or any(f["busy"] for f in state.files.values()):
+                if state.active or state.finishing or any(f["busy"] for f in state.files.values()):
                     return self.json(409, {"error": "upload still in progress"})
                 state.closed_by = by
                 state.status = "closed"
@@ -888,30 +1019,38 @@ def make_handler(state: Session):
                         return self.json(422, {"error": "checksum mismatch"})
                     self.close_connection = True
                     return
+                state.received += written
                 try:
-                    entry = state.commit_file_locked(tmp, name, length, sender)
+                    entry = state.move_file_locked(tmp, name, length, sender, digest.hexdigest())
+                    arrivals = self.publish_files_locked([entry])
                 except OSError as exc:
+                    state.received -= written
                     state.reserved -= length
                     tmp.unlink(missing_ok=True)
                     log(f"cannot save {name}: {exc}")
                     return self.json(500, {"error": "cannot save upload"}, close=True)
-                state.received += written
-                arrivals = self.save_arrivals_locked("file", [entry])
                 response_entry = public_file(entry, self.is_local())
             self.json(200, {"ok": True, "file": response_entry})
             notify_arrival("file", arrivals)
 
         def status_chunks(self):
-            body = self.read_json()
+            body = self.read_json() or {}
             fids = body.get("fids", [])
             with state.lock:
                 if state.done.is_set():
                     return self.gone()
                 out = {}
+                completed = {}
                 for k in fids:
-                    if isinstance(k, str) and FID_RE.fullmatch(k) and (f := state.lookup(k)) is not None:
+                    if not isinstance(k, str) or not FID_RE.fullmatch(k):
+                        continue
+                    if k in state.completed:
+                        size = state.completed[k]["size"]
+                        completed[k] = state.completed[k]["sha256"]
+                        out[k] = list(range(max(1, -(-size // CHUNK_SIZE))))
+                    elif (f := state.lookup(k)) is not None:
                         out[k] = sorted(f["done"])
-            self.json(200, {"files": out})
+            self.json(200, {"files": out, "sha256": completed})
 
         def chunk(self, q):
             if state.done.is_set():
@@ -945,6 +1084,8 @@ def make_handler(state: Session):
             with state.lock:
                 if state.done.is_set():
                     return self.gone()
+                if fid in state.completed:
+                    return self.json(409, {"error": "FID already published; retry finish"}, close=True)
                 f = state.lookup(fid)
                 if f is None:
                     if len(state.files) >= 10000:
@@ -1024,40 +1165,70 @@ def make_handler(state: Session):
 
         def finish_upload(self):
             body = self.read_json()
+            # Only the legacy literal {} may select all pending FIDs.
+            if body is None or (body and "fids" not in body):
+                return self.json(400, {"error": "invalid finish request"}, close=True)
+            expected = body.get("sha256", {})
             with state.lock:
                 if state.done.is_set():
                     return self.gone()
-                if state.active > 0 or any(f["busy"] for f in state.files.values()):
-                    return self.json(409, {"error": "upload still in progress"})
-                if "fids" in body and isinstance(body.get("fids"), list):
-                    keep = [k for k in body["fids"] if isinstance(k, str)]
-                else:
-                    keep = list(state.files.keys())
-                missing = [
-                    k
-                    for k in keep
-                    if (f := state.files.get(k)) is None or len(f["done"]) < f["nchunks"]
-                ]
+                fids = body.get("fids", list(state.files))
+                if (not isinstance(expected, dict) or not isinstance(fids, list)
+                        or not all(isinstance(k, str) and FID_RE.fullmatch(k) for k in fids)
+                        or not expected.keys() <= set(fids)
+                        or not all(isinstance(v, str) and HEX64.fullmatch(v) for v in expected.values())):
+                    return self.json(400, {"error": "invalid finish request"})
+                keep = list(dict.fromkeys(fids))
+                pending = {k: state.files.get(k) for k in keep if k not in state.completed}
+                missing = [k for k, f in pending.items() if not f or len(f["done"]) < f["nchunks"]]
                 if missing:
                     return self.json(409, {"error": "incomplete", "fids": missing})
-                # A resumed session may have staged files under an older size limit.
-                if any(state.files[k]["size"] > MAX_FILE for k in keep):
+                if any(k in state.finishing or f["busy"] for k, f in pending.items()):
+                    return self.json(409, {"error": "upload still in progress"})
+                if any(f["size"] > MAX_FILE for f in pending.values()):
                     return self.json(413, {"error": FILE_LIMIT_ERROR})
-                new_entries = []
-                for fid in dict.fromkeys(keep):
-                    f = state.files[fid]
-                    entry = state.commit_file_locked(f["part"], f["name"], f["size"], f["sender"])
-                    del state.files[fid]
-                    new_entries.append(entry)
+                for k, sha in expected.items():
+                    if k in state.completed and sha != state.completed[k]["sha256"]:
+                        return self.json(422, {"error": "checksum mismatch", "fid": k})
+                state.finishing.update(pending)
+
+            # Completed chunks are immutable. Hash outside the session lock: a
+            # large file must not block other uploads, messages or downloads.
+            new_entries = []
+            arrivals = 0
+            try:
+                hashes = {}
+                for k, f in pending.items():
+                    hashes[k] = file_sha256(f["part"])
+                    if k in expected and expected[k] != hashes[k]:
+                        with f["part"].open("rb") as fh:
+                            damaged = {i for i in range(f["nchunks"])
+                                       if hashlib.sha256(fh.read(CHUNK_SIZE)).hexdigest() != f["sha"].get(i)}
+                        with state.lock:
+                            state.reject_upload_locked(k, damaged, body.get("resetOnMismatch") is True)
+                        return self.json(422, {"error": "checksum mismatch", "fid": k})
+                with state.lock:
+                    if state.ended_locked():
+                        return self.gone()
                     try:
-                        f["meta"].unlink(missing_ok=True)
-                    except OSError as exc:
-                        # Without the renamed .part, this checkpoint cannot be resumed.
-                        log(f"cannot remove checkpoint for {fid}: {exc}")
-                arrivals = self.save_arrivals_locked("file", new_entries)
-                files = [public_file(e, self.is_local()) for e in new_entries]
+                        for k, f in pending.items():
+                            entry = state.move_file_locked(f["part"], f["name"], f["size"],
+                                                           f["sender"], hashes[k], k)
+                            new_entries.append(entry)
+                    finally:
+                        # Persist even a partial batch before allowing a retry.
+                        if new_entries:
+                            arrivals = self.publish_files_locked(new_entries)
+                    files = [public_file(state.completed[k], self.is_local()) for k in keep]
+            except OSError as exc:
+                log(f"cannot finish upload: {exc}")
+                return self.json(500, {"error": "cannot finish upload; retry"})
+            finally:
+                with state.lock:
+                    state.finishing.difference_update(pending)
+                if arrivals:
+                    notify_arrival("file", arrivals)
             self.json(200, {"ok": True, "files": files})
-            notify_arrival("file", arrivals)
 
     return Handler
 
@@ -1189,9 +1360,12 @@ def cmd_serve(args) -> int:
         out_dir = Path(existing.get("out_dir") or (default_out_root() / token[:8]))
     else:
         out_dir = args.out.expanduser().resolve() if args.out else default_out_root() / token[:8]
+    private_dir(state_file.parent)
     # Never import another session's unfinished uploads when a new tunnel starts.
     staging = out_dir / ".incoming" / token
     max_bytes = int(args.max_gb * 1024**3) if args.max_gb > 0 else None
+    private_dir(staging.parent)
+    private_dir(staging)
     prune_staging(staging)
     mode = "local" if args.local else "quick"
     state = Session(
@@ -1208,8 +1382,6 @@ def cmd_serve(args) -> int:
     )
     if existing is not None:
         state.hydrate(existing)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    staging.mkdir(parents=True, exist_ok=True)
     state.set_status("starting")
 
     httpd = Server(("127.0.0.1", args.port), make_handler(state))
@@ -1397,7 +1569,10 @@ def start_detached(token: str, state_file: Path, options: list[str], previous: d
         "--token", token, "--state-file", str(state_file), *options,
     ]
     try:
-        with open(log_file, "ab") as log_handle:
+        private_dir(state_file.parent)
+        fd = os.open(log_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "ab") as log_handle:
+            os.fchmod(fd, 0o600)
             proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
@@ -1434,9 +1609,7 @@ def cmd_receive(args) -> int:
         args.token = token
         return cmd_serve(args)
 
-    sessions = state_dir()
-    sessions.mkdir(parents=True, exist_ok=True)
-    state_file = sessions / f"{token}.json"
+    state_file = state_dir() / f"{token}.json"
     options = [
         "--expire", str(args.expire), "--idle", str(args.idle),
         "--max-gb", str(args.max_gb), "--parallel", str(args.parallel),
@@ -1458,6 +1631,8 @@ def resolve_state_path(session_arg: str | None) -> Path | None:
         token = session_arg
         if token.startswith(("http://", "https://")):
             token = urllib.parse.urlparse(token).path.rstrip("/").split("/")[-1]
+        if not FID_RE.fullmatch(token):
+            return None
         path = state_dir() / f"{token}.json"
         return path if path.exists() else None
     try:
@@ -1727,25 +1902,31 @@ def upload_files(link: str, inputs: list[str], sender: str = "agent", headers: d
     if max_bytes is not None and total > int(max_bytes):
         raise UploadError(f"files total {human(total)}, exceeding link limit {human(int(max_bytes))}")
 
+    role = (headers or {}).get("X-Agent-Link-Role", "peer")
     entries = []
     for entry in raw_entries:
         st = entry["path"].stat()
         if st.st_size > MAX_FILE:
             raise UploadError(f"{entry['name']}: {FILE_LIMIT_ERROR}")
         digest = hashlib.sha256((entry["name"] + str(entry["path"])).encode()).hexdigest()[:10]
-        fid = f"{base36(st.st_size)}-{base36(int(st.st_mtime))}-{digest}"
+        legacy_fid = f"{base36(st.st_size)}-{base36(int(st.st_mtime))}-{digest}"
+        sha256 = file_sha256(entry["path"])
+        identity = hashlib.sha256(f"{role}:{sender}:{digest}".encode()).hexdigest()[:16]
         nchunks = max(1, -(-st.st_size // chunk_size))
         entries.append(
             {
                 "path": entry["path"],
                 "name": entry["name"],
                 "size": st.st_size,
-                "fid": fid,
+                "fid": f"{identity}-{sha256}",
+                "legacy_fid": legacy_fid,
+                "sha256": sha256,
                 "nchunks": nchunks,
             }
         )
 
-    status, st = http_json(f"{link}/status", payload={"fids": [e["fid"] for e in entries]}, headers=headers)
+    candidates = [fid for e in entries for fid in (e["fid"], e["legacy_fid"])]
+    status, st = http_json(f"{link}/status", payload={"fids": candidates}, headers=headers)
     if status == 410:
         raise UploadError("channel closed or link expired")
     if status != 200:
@@ -1754,6 +1935,11 @@ def upload_files(link: str, inputs: list[str], sender: str = "agent", headers: d
 
     tasks: list[tuple[dict, int]] = []
     for entry in entries:
+        # Continue pre-upgrade checkpoints, but still verify the entire file at finish.
+        legacy = entry["legacy_fid"]
+        if (entry["fid"] not in already and legacy in already
+                and st.get("sha256", {}).get(legacy, entry["sha256"]) == entry["sha256"]):
+            entry["fid"] = legacy
         done = {int(x) for x in already.get(entry["fid"], [])}
         for idx in range(entry["nchunks"]):
             if idx not in done:
@@ -1800,7 +1986,7 @@ def upload_files(link: str, inputs: list[str], sender: str = "agent", headers: d
                     return
                 if code == 410:
                     raise UploadError("channel closed or link expired")
-                if code in (409, 422, 429, 500, 502, 503, 504):
+                if code in RETRY_HTTP or code in (409, 422):
                     last_err = body.get("error") or f"HTTP {code}"
                 else:
                     raise UploadError(f"chunk upload failed (HTTP {code}): {body}")
@@ -1831,21 +2017,23 @@ def upload_files(link: str, inputs: list[str], sender: str = "agent", headers: d
             raise
         executor.shutdown(wait=True)
 
-    status, fin = http_json(
-        f"{link}/finish",
-        payload={"fids": [e["fid"] for e in entries]},
-        headers=headers,
-        timeout=120.0,
-    )
-    if status == 410:
-        raise UploadError("channel closed or link expired")
-    if status != 200:
-        raise UploadError(f"could not finish upload (HTTP {status}): {fin}")
-    return {
-        "ok": True,
-        "link": link,
-        "files": fin.get("files", []),
-    }
+    expected = {e["fid"]: e["sha256"] for e in entries}
+    payload = {"fids": list(expected), "sha256": expected, "resetOnMismatch": True}
+    for attempt in range(CLIENT_RETRIES):
+        try:
+            status, fin = http_json(f"{link}/finish", payload=payload, headers=headers, timeout=CHUNK_TIMEOUT)
+            if status == 200 and isinstance(fin.get("files"), list) and len(fin["files"]) == len(expected):
+                return {"ok": True, "link": link, "files": fin["files"]}
+            if status == 410:
+                raise UploadError("channel closed or link expired")
+            if status not in RETRY_HTTP and status not in (200, 409):
+                raise UploadError(f"could not finish upload (HTTP {status}): {fin}")
+            error = f"HTTP {status}: {fin}"
+        except (OSError, HTTPException) as exc:
+            error = str(exc)
+        if attempt + 1 < CLIENT_RETRIES:
+            time.sleep(min(8, 2 ** attempt))
+    raise UploadError(f"could not finish upload after retries: {error}")
 
 
 def cmd_upload(args) -> int:
@@ -1907,21 +2095,80 @@ def cmd_recv(args) -> int:
     return 0
 
 
-def http_download(
-    url: str, tmp: Path, timeout: float = 300.0, headers: dict | None = None
-) -> None:
-    req = client_request(url, headers)
-    try:
-        with open_http(req, timeout) as resp, open(tmp, "wb") as out:
-            shutil.copyfileobj(resp, out, COPY_BUF)
-    except urllib.error.HTTPError as exc:
-        body = exc.read()
+def http_download(url: str, dest: Path, entry: dict, headers: dict) -> None:
+    size, sha = entry["size"], entry.get("sha256")
+    if not isinstance(size, int) or not 0 <= size <= MAX_FILE:
+        raise UploadError("invalid file size")
+    if sha is not None and (not isinstance(sha, str) or not HEX64.fullmatch(sha)):
+        raise UploadError("invalid file checksum")
+
+    # Check no-clobber publication support before a potentially multi-GiB transfer.
+    with tempfile.TemporaryDirectory(dir=dest.parent) as directory:
+        probe = Path(directory) / "probe"
+        probe.touch()
         try:
-            parsed = json.loads(body)
-            detail = parsed.get("error") if isinstance(parsed, dict) else None
-        except ValueError:
-            detail = body.decode(errors="replace")[:300]
-        raise UploadError(f"HTTP {exc.code}: {detail or exc.reason}") from exc
+            os.link(probe, probe.with_suffix(".link"))
+        except OSError as exc:
+            raise UploadError("choose a download directory that supports hard links") from exc
+
+    # Never append to a user's NAME.part, or mix data from different file versions.
+    key = hashlib.sha256(f"{entry['id']}:{sha}".encode()).hexdigest()
+    tmp = dest.with_name(f".agent-link-{key}.part")
+    fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+b") as out:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        st = os.fstat(fd)
+        if st.st_nlink != 1 or st.st_uid != os.geteuid():
+            raise UploadError("unsafe partial download")
+        for attempt in range(CLIENT_RETRIES):
+            # Old servers provide no hash. Only trust a single complete response.
+            offset = out.seek(0, os.SEEK_END) if sha else 0
+            if offset and offset == size:
+                break
+            if offset > size:
+                offset = 0
+            req = client_request(url, headers)
+            if offset:
+                req.add_header("Range", f"bytes={offset}-")
+            try:
+                with open_http(req, CHUNK_TIMEOUT) as resp:
+                    if resp.status == 200:
+                        offset = 0  # Server ignored Range. Replace, never append.
+                    elif (resp.status != 206 or not offset
+                          or resp.headers.get("Content-Range") != f"bytes {offset}-{size-1}/{size}"):
+                        raise UploadError("invalid download range")
+                    length = resp.headers.get("Content-Length")
+                    if length is not None and int(length) != size - offset:
+                        raise UploadError("invalid download length")
+                    out.seek(offset)
+                    out.truncate()
+                    while buf := resp.read(COPY_BUF):
+                        if out.tell() + len(buf) > size:
+                            raise UploadError("download exceeds expected size")
+                        out.write(buf)
+                    if out.tell() == size:
+                        break
+                    error = "incomplete download"
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                if exc.code not in RETRY_HTTP:
+                    raise UploadError(f"HTTP {exc.code}: {exc.reason}") from exc
+                error = str(exc)
+            except (urllib.error.URLError, ConnectionError, TimeoutError, HTTPException) as exc:
+                error = str(exc)
+            if attempt + 1 < CLIENT_RETRIES:
+                time.sleep(min(8, 2 ** attempt))
+        else:
+            if not sha:
+                tmp.unlink()
+            raise UploadError(f"download failed after retries: {error}")
+
+        out.flush()
+        if sha and file_sha256(tmp) != sha:
+            tmp.unlink()
+            raise UploadError(f"checksum mismatch downloading {dest.name}")
+        os.link(tmp, dest)  # Atomic publication without overwriting a concurrent download.
+        tmp.unlink()
 
 
 def cmd_download(args) -> int:
@@ -1942,14 +2189,8 @@ def cmd_download(args) -> int:
             fid = entry.get("id")
             name = safe_name(entry.get("name", "file"))
             dest = unique_path(out_dir, name)
-            tmp = dest.with_name(dest.name + ".part")
             qs = urllib.parse.urlencode({"id": fid})
-            http_download(f"{url}/file?{qs}", tmp, headers=headers)
-            expected = entry.get("size")
-            if isinstance(expected, int) and tmp.stat().st_size != expected:
-                tmp.unlink(missing_ok=True)
-                raise UploadError(f"size mismatch downloading {name}")
-            tmp.replace(dest)
+            http_download(f"{url}/file?{qs}", dest, entry, headers)
             saved.append(
                 {
                     "id": fid,
@@ -1997,9 +2238,8 @@ def cmd_close(args) -> int:
                 raw["closed_by"] = safe_sender(args.sender)
                 raw["error"] = None
                 raw.pop("process_alive", None)
-                tmp = path.with_suffix(".tmp")
-                tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
-                tmp.replace(path)
+                private_dir(path.parent)
+                write_state(path, raw)
                 print(
                     json.dumps(
                         {
@@ -2128,4 +2368,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    os.umask(0o077)
+    try:
+        raise SystemExit(main())
+    except OSError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        raise SystemExit(1)
