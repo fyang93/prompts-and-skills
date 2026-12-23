@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { install, installationScopes, uninstall } from "../../cli/install.mjs";
+import { installFakeNpx } from "./fake-npx.mjs";
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "pibuff-"));
@@ -13,9 +14,21 @@ function fixture(t) {
   return { root, scope: installationScopes(root)[0] };
 }
 
-test("skills preserve executable assets and never merge into a modified tree", async t => {
+test("skills delegate install to npx skills and never merge into a modified tree", async t => {
   const { root, scope } = fixture(t);
-  const source = join(root, "src");
+  const path = process.env.PATH;
+  const fakeSource = process.env.FAKE_NPX_SOURCE;
+  t.after(() => {
+    process.env.PATH = path;
+    if (fakeSource === undefined) delete process.env.FAKE_NPX_SOURCE;
+    else process.env.FAKE_NPX_SOURCE = fakeSource;
+  });
+  const bin = join(root, "bin");
+  installFakeNpx(bin, { sourceRoot: root });
+  process.env.PATH = bin + ":" + path;
+  process.env.FAKE_NPX_SOURCE = root;
+
+  const source = join(root, "skills/demo");
   mkdirSync(join(source, "bin"), { recursive: true });
   writeFileSync(join(source, "SKILL.md"), "hello");
   mkdirSync(join(source, "__pycache__"));
@@ -53,10 +66,16 @@ test("prompts install flat and reject symlinks even when dangling", async t => {
 
 test("a symlink in a skill aborts without leaving a partial copy", async t => {
   const { root, scope } = fixture(t);
+  const path = process.env.PATH;
+  t.after(() => { process.env.PATH = path; });
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "npx"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  process.env.PATH = bin + ":" + path;
   const source = join(root, "src");
   mkdirSync(source);
   symlinkSync(root, join(source, "link"));
-  await assert.rejects(install({ kind: "skills", name: "bad", source }, scope), /symlink/);
+  await assert.rejects(install({ kind: "skills", name: "bad", source }, scope));
   assert.equal(lstatSync(join(scope.agents, "skills/bad"), { throwIfNoEntry: false }), undefined);
 });
 

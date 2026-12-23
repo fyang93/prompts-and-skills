@@ -26,6 +26,7 @@ function readEntries(dir) {
 
 export function discoverResources(base = root) {
   const items = [];
+  const repoUrl = readRepositoryUrl(base);
   const skillsDir = resolve(base, "skills");
   for (const entry of readEntries(skillsDir)) {
     if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
@@ -33,7 +34,7 @@ export function discoverResources(base = root) {
     const skillFile = join(skillDir, "SKILL.md");
     try {
       const description = frontmatterDescription(skillFile) || entry.name;
-      items.push({ kind: "skills", name: entry.name, source: skillDir, description });
+      items.push({ kind: "skills", name: entry.name, source: skillDir, description, ...(repoUrl ? { repoUrl } : {}) });
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }

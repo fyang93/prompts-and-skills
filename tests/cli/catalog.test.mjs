@@ -6,6 +6,7 @@ import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { discoverResources, loadCatalog, resources } from "../../cli/catalog.mjs";
+import { installFakeNpx } from "./fake-npx.mjs";
 
 test("the catalog keeps category order and lists each category by display name", () => {
   const expected = ["skills", "prompts", "packages"].flatMap(kind =>
@@ -101,6 +102,10 @@ test("cli discovers and installs added, removed, or renamed resources from upstr
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
   };
+  const bin = join(root, "bin");
+  installFakeNpx(bin, { sourceRoot: upstream });
+  env.PATH = bin + ":" + env.PATH;
+  env.FAKE_NPX_SOURCE = upstream;
   const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { env, encoding: "utf8" });
   const run = (...args) => {
     const result = spawnSync(process.execPath, [join(kit, "cli/pibuff.mjs"), ...args], {

@@ -11,6 +11,7 @@ import test from "node:test";
 import { checkUpdate, update } from "../../cli/updates.mjs";
 import { installationScopes, uninstall } from "../../cli/install.mjs";
 import { removedResources, updateFile } from "../../cli/files.mjs";
+import { installFakeNpx } from "./fake-npx.mjs";
 import { picker } from "../../cli/ui.mjs";
 
 const repo = "github.com/example/demo";
@@ -32,6 +33,10 @@ function fixture(t) {
     ...process.env, HOME: home, PI_CODING_AGENT_DIR: global, XDG_STATE_HOME: "",
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
   };
+  const bin = join(root, "bin");
+  installFakeNpx(bin, { sourceRoot: kit });
+  env.PATH = bin + ":" + env.PATH;
+  env.FAKE_NPX_SOURCE = kit;
   const git = (dir, ...args) => execFileSync("git", ["-C", dir, ...args], { env, encoding: "utf8" }).trim();
   function run(...args) {
     const result = spawnSync(process.execPath, [join(kit, "cli/pibuff.mjs"), ...args], {
@@ -155,7 +160,7 @@ test("bulk updates skip edits, extra assets, other sources and pins; locks and f
   assert.equal(readFileSync(prompt, "utf8"), "new");
   assert.equal(readFileSync(skill, "utf8"), "edit");
   writeFileSync(skill, "old");
-  writeFileSync(join(cwd, ".agents/skills/demo/extra.pyc"), "keep");
+  writeFileSync(join(cwd, ".agents/skills/demo/extra.txt"), "keep");
   writeFileSync(settings, JSON.stringify({ packages: ["npm:Demo@1.0"] }));
   assert.match(ok("check", "--project"), /modified[\s\S]*different source/);
   writeFileSync(join(cwd, "skills-lock.json"), '{"skills":{"demo":{"source":"another/kit"}}}');
@@ -480,18 +485,15 @@ test("skills and prompts skip update when source content changes after confirmat
   const promptPlan = checkUpdate(promptItem, scope);
   const skillPlan = checkUpdate(skillItem, scope);
   assert.match(promptPlan.targetHash, /^[a-f0-9]{64}$/);
-  assert.match(skillPlan.targetHash, /^[a-f0-9]{64}$/);
+  assert.equal(skillPlan.skillsManaged, true);
 
   // Simulate shared cache refresh after confirmation.
   writeFileSync(promptItem.source, "unconfirmed prompt");
-  writeFileSync(join(skillItem.source, "SKILL.md"), "unconfirmed skill");
   assert.equal(update(promptItem, scope, promptPlan), "skipped: changed since confirmation");
-  assert.equal(update(skillItem, scope, skillPlan), "skipped: changed since confirmation");
   assert.equal(readFileSync(prompt, "utf8"), "old");
-  assert.equal(readFileSync(skill, "utf8"), "old");
 
   // Even direct updateFile with a stale targetHash refuses to swap in unconfirmed content.
   const freshState = checkUpdate(promptItem, scope);
-  assert.equal(updateFile(promptItem, { ...freshState, targetHash: "0".repeat(64) }), false);
+  assert.equal(updateFile(promptItem, { ...freshState, targetHash: "0".repeat(64) }, scope), false);
   assert.equal(readFileSync(prompt, "utf8"), "old");
 });

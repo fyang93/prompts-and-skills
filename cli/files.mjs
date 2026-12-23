@@ -57,11 +57,62 @@ export function fingerprint(root, { skillsLock = false, includeCaches = false } 
 
 const repositories = new Set(["norepfy/pi-buff", "norepfy/pi-kit", "norepfy/agent-kit", "fyang93/agent-kit", "fyang93/my-skills"]);
 
+const lockFileName = ".pi-buff-lock.json";
+
+function resourceKey(item) {
+  return `${item.kind}/${item.name}`;
+}
+
+function lockPath(scope) {
+  return join(scope.dir, lockFileName);
+}
+
+function readLock(scope) {
+  if (!scope?.dir) return {};
+  const path = lockPath(scope);
+  if (!inspect(scope.dir)?.isDirectory() || !inspect(path)) return {};
+  const data = readJson(path);
+  const resources = data.resources;
+  if (!resources || typeof resources !== "object" || Array.isArray(resources)) return {};
+  return resources;
+}
+
+function writeLock(scope, resources) {
+  const path = lockPath(scope);
+  const entries = Object.entries(resources).sort(([a], [b]) => a.localeCompare(b, "en"));
+  if (!entries.length) {
+    if (inspect(path)) rmSync(path, { force: true });
+    return;
+  }
+  mkdirSync(scope.dir, { recursive: true });
+  const temp = path + "." + randomUUID();
+  const payload = { version: 1, resources: Object.fromEntries(entries) };
+  try {
+    writeFileSync(temp, JSON.stringify(payload, null, 2) + "\n", { flag: "wx" });
+    renameSync(temp, path);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
 function receipt(path) {
   return join(dirname(path), `.pibuff-${basename(path)}.json`);
 }
 
-function existingStatus(item, path, lock) {
+function readRecord(item, path, scope) {
+  const key = resourceKey(item);
+  const entry = readLock(scope)[key];
+  if (entry && typeof entry === "object" && !Array.isArray(entry) && /^[a-f0-9]{64}$/.test(entry.hash)) {
+    return { resource: key, hash: entry.hash, source: "lock" };
+  }
+  const legacy = readJson(receipt(path));
+  if (legacy.resource === key && /^[a-f0-9]{64}$/.test(legacy.hash)) {
+    return { resource: key, hash: legacy.hash, source: "legacy" };
+  }
+  return {};
+}
+
+function existingStatus(item, path, lock, scope) {
   const skill = item.kind === "skills";
   if (lock && (!repositories.has(lock.source) ||
       (lock.skillPath && lock.skillPath !== `skills/${item.name}/SKILL.md`))) return "different source";
@@ -77,8 +128,8 @@ function existingStatus(item, path, lock) {
     if (hash !== fingerprint(path, { skillsLock: true })) return "modified";
     return hash === fingerprint(item.source, { skillsLock: true }) ? "unknown" : "update available";
   }
-  const record = readJson(receipt(path));
-  if (record.resource !== `${item.kind}/${item.name}` || !/^[a-f0-9]{64}$/.test(record.hash)) return "unknown";
+  const record = readRecord(item, path, scope);
+  if (record.resource !== resourceKey(item) || !/^[a-f0-9]{64}$/.test(record.hash)) return "unknown";
   return installed === record.hash && fingerprint(path, { includeCaches: true }) === record.hash
     ? "update available" : "modified";
 }
@@ -144,10 +195,15 @@ export function fileStatus(item, scope, settings) {
           (lock.skillPath && lock.skillPath !== `skills/${name}/SKILL.md`)) {
         return { path: target, status: "different source", managed: false };
       }
-      return { path: target, status: "removed upstream", managed: false };
+      const hash = lock.computedHash ?? lock.skillFolderHash;
+      if (lock.computedHashScope || !/^[a-f0-9]{64}$/.test(hash)) {
+        return { path: target, status: "unknown", managed: false };
+      }
+      const status = fingerprint(target, { skillsLock: true }) === hash ? "removed upstream" : "modified";
+      return { path: target, status, managed: true, skillsManaged: true };
     }
-    const record = readJson(receipt(target));
-    if (record.resource !== `${kind}/${name}` || !/^[a-f0-9]{64}$/.test(record.hash)) {
+    const record = readRecord(item, target, scope);
+    if (record.resource !== resourceKey(item) || !/^[a-f0-9]{64}$/.test(record.hash)) {
       return { path: target, status: "unknown" };
     }
     const status = fingerprint(target, { includeCaches: true }) === record.hash ? "removed upstream" : "modified";
@@ -155,18 +211,22 @@ export function fileStatus(item, scope, settings) {
   }
   for (const path of candidates()) {
     if (!inspect(dirname(path))?.isDirectory() || !inspect(path)) continue;
-    const status = existingStatus(item, path, path === target && lock);
-    const managed = path === target && !lock && !!inspect(receipt(path))?.isFile();
-    return { path, status, managed };
+    const isTargetLock = path === target && lock;
+    const status = existingStatus(item, path, isTargetLock, scope);
+    const hasRecord = Object.hasOwn(readLock(scope), resourceKey(item)) || !!inspect(receipt(path))?.isFile();
+    const skillsManaged = !!(isTargetLock && repositories.has(lock.source) &&
+      (!lock.skillPath || lock.skillPath === `skills/${name}/SKILL.md`));
+    const managed = path === target && (skillsManaged || (!lock && hasRecord));
+    return { path, status, managed, ...(skillsManaged ? { skillsManaged: true } : {}) };
   }
   if (lock) return { path: scope.lock, status: "unknown" };
   return { status: "new", path: target };
 }
 
-function verifyFile(item, { path, managed }) {
+function verifyFile(item, { path, managed }, scope) {
   // A byte-for-byte match alone doesn't authorize deleting an external copy.
-  const record = managed && readJson(receipt(path));
-  if (!record || record.resource !== `${item.kind}/${item.name}`) {
+  const record = managed && readRecord(item, path, scope);
+  if (!record || record.resource !== resourceKey(item)) {
     throw new Error(`Externally managed: remove with the original installer (${path})`);
   }
   if (record.hash !== fingerprint(path, { includeCaches: true })) {
@@ -174,11 +234,19 @@ function verifyFile(item, { path, managed }) {
   }
 }
 
-export function removeFile(item, state) {
-  verifyFile(item, state);
+export function removeFile(item, state, scope) {
+  verifyFile(item, state, scope);
   const { path } = state;
   rmSync(path, { recursive: item.kind === "skills" });
-  rmSync(receipt(path));
+  const key = resourceKey(item);
+  if (scope) {
+    const resources = readLock(scope);
+    if (Object.hasOwn(resources, key)) {
+      delete resources[key];
+      writeLock(scope, resources);
+    }
+  }
+  if (inspect(receipt(path))?.isFile()) rmSync(receipt(path), { force: true });
 }
 
 export function removedResources(catalog, scope) {
@@ -209,6 +277,16 @@ export function removedResources(catalog, scope) {
     }
   };
   try {
+    for (const [key, entry] of Object.entries(readLock(scope))) {
+      const match = /^(skills|prompts)\/([\w-][\w.-]*)$/.exec(key);
+      if (match && entry && typeof entry === "object" && /^[a-f0-9]{64}$/.test(entry.hash)) {
+        add(match[1], match[2]);
+      }
+    }
+  } catch {
+    // Ignore here; individual checks report unsafe or damaged lockfiles.
+  }
+  try {
     if (inspect(scope.dir)?.isDirectory()) {
       scanReceipts(join(scope.dir, "prompts"), "prompts", /^\.pibuff-([\w-][\w.-]*)\.md\.json$/);
     }
@@ -236,26 +314,44 @@ export function removedResources(catalog, scope) {
   return found.sort((a, b) => kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind) || a.name.localeCompare(b.name, "en"));
 }
 
-// Stage the full replacement and its receipt before moving the original.
-export function updateFile(item, state) {
+// Stage the full replacement before moving the original and updating the lockfile.
+export function updateFile(item, state, scope) {
   const { path } = state;
   const dir = mkdtempSync(join(dirname(path), ".pibuff-update-"));
   const staged = join(dir, "new");
   const backup = join(dir, "old");
   let restore = false;
   try {
-    installFile(item, staged);
-    // The source may have changed between writing its receipt and copying the bytes.
-    if (state.targetHash && (readJson(receipt(staged)).hash !== state.targetHash ||
+    const stat = inspect(item.source);
+    if (!(item.kind === "skills" ? stat?.isDirectory() : stat?.isFile())) {
+      throw new Error(`Invalid ${item.kind} source: ${item.source}`);
+    }
+    const hash = fingerprint(item.source);
+    copyNew(item.source, staged);
+    // The source may have changed between reading its hash and copying the bytes.
+    if (state.targetHash && (hash !== state.targetHash ||
         fingerprint(staged, { includeCaches: true }) !== state.targetHash)) {
       return false;
     }
-    verifyFile(item, state);
+    verifyFile(item, state, scope);
     renameSync(path, backup);
     restore = true;
     renameSync(staged, path);
     try {
-      renameSync(receipt(staged), receipt(path));
+      const key = resourceKey(item);
+      if (scope) {
+        writeLock(scope, { ...readLock(scope), [key]: { hash } });
+        if (inspect(receipt(path))?.isFile()) rmSync(receipt(path), { force: true });
+      } else {
+        const legacy = receipt(path);
+        const temp = legacy + "." + randomUUID();
+        writeFileSync(temp, JSON.stringify({ resource: key, hash }) + "\n", { flag: "wx" });
+        try {
+          renameSync(temp, legacy);
+        } finally {
+          rmSync(temp, { force: true });
+        }
+      }
     } catch (error) {
       renameSync(path, staged);
       throw error;
@@ -281,25 +377,32 @@ function copyNew(source, target) {
   }
 }
 
-export function installFile(item, target) {
-  const { source, name, kind } = item;
+export function installFile(item, target, scope) {
+  const { source, kind } = item;
   const stat = inspect(source);
   if (!(kind === "skills" ? stat?.isDirectory() : stat?.isFile())) throw new Error(`Invalid ${kind} source: ${source}`);
-  const path = receipt(target);
-  const record = { resource: `${kind}/${name}`, hash: fingerprint(source) };
-  if (inspect(path) && readJson(path).resource !== record.resource) throw new Error(`Conflict: ${path}`);
+  const hash = fingerprint(source);
+  const key = resourceKey(item);
+  const legacy = receipt(target);
+  if (inspect(legacy) && readJson(legacy).resource !== key) throw new Error(`Conflict: ${legacy}`);
+  const existing = scope ? readLock(scope) : null;
   mkdirSync(dirname(target), { recursive: true });
-  const temporary = path + "." + randomUUID();
-  writeFileSync(temporary, JSON.stringify(record) + "\n", { flag: "wx" });
+  copyNew(source, target);
   try {
-    copyNew(source, target);
-    try {
-      renameSync(temporary, path);
-    } catch (error) {
-      rmSync(target, { recursive: true, force: true });
-      throw error;
+    if (scope) {
+      writeLock(scope, { ...existing, [key]: { hash } });
+      if (inspect(legacy)?.isFile()) rmSync(legacy, { force: true });
+    } else {
+      const temporary = legacy + "." + randomUUID();
+      writeFileSync(temporary, JSON.stringify({ resource: key, hash }) + "\n", { flag: "wx" });
+      try {
+        renameSync(temporary, legacy);
+      } finally {
+        rmSync(temporary, { force: true });
+      }
     }
-  } finally {
-    rmSync(temporary, { force: true });
+  } catch (error) {
+    rmSync(target, { recursive: true, force: true });
+    throw error;
   }
 }

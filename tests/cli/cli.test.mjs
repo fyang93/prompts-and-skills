@@ -1,21 +1,26 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { resources } from "../../cli/catalog.mjs";
+import { installFakeNpx } from "./fake-npx.mjs";
 
 function fixture(t) {
-  const cwd = mkdtempSync(join(tmpdir(), "pibuff-cli-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const home = join(cwd, "home");
-  const global = join(cwd, "agent");
+  const root = mkdtempSync(join(tmpdir(), "pibuff-cli-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "project");
+  const bin = join(root, "bin");
+  const home = join(root, "home");
+  const global = join(root, "agent");
   const project = join(cwd, ".pi");
+  mkdirSync(cwd, { recursive: true });
+  installFakeNpx(bin, { sourceRoot: resolve(".") });
   function run(...args) {
     const result = spawnSync(process.execPath, [resolve("cli/pibuff.mjs"), ...args], {
       cwd, encoding: "utf8", timeout: 5000,
-      env: { ...process.env, HOME: home, XDG_STATE_HOME: "", PATH: cwd, PI_CODING_AGENT_DIR: global },
+      env: { ...process.env, HOME: home, XDG_STATE_HOME: "", PATH: bin + ":" + cwd, PI_CODING_AGENT_DIR: global },
     });
     assert.ifError(result.error);
     return result;
@@ -67,7 +72,9 @@ test("repeat installs keep user edits, skip exact copies and still install new i
   assert.match(result.stdout, /agent-link — installed/);
   assert.match(result.stderr, /transcribe.*modified/);
   assert.equal(readFileSync(skill, "utf8"), "personal edit");
-  assert.deepEqual(readdirSync(cwd), [".agents"]);
+  assert.deepEqual(readdirSync(cwd).sort(), [".agents", "skills-lock.json"]);
+  assert.ok(!existsSync(join(cwd, ".pi/.pi-buff-lock.json")));
+  assert.ok(!readdirSync(join(cwd, ".agents/skills")).some(name => name.startsWith(".pibuff-")));
 });
 
 test("invalid or incomplete arguments fail before writing, help is safe", t => {

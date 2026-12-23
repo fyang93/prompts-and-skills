@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileStatus, inspect, installFile, readJson, removeFile } from "./files.mjs";
 import { packageInfo } from "./packages.mjs";
+import { skillsAdd, skillsRemove } from "./skills.mjs";
 
 export function installationScopes(project = process.cwd(), home = homedir()) {
   const agentDir = process.env.PI_CODING_AGENT_DIR || "~/.pi/agent";
@@ -46,14 +47,18 @@ function runPi(action, scope, source) {
 
 export async function uninstall(item, scope) {
   const state = installation(item, scope);
-  const { status, path, error, registeredSource } = state;
+  const { status, path, error, registeredSource, skillsManaged } = state;
   if (error) throw error;
   if (status === "new") return "unchanged";
   if (status === "registered") {
     if (!state.managed) throw new Error(`Externally managed: local package ${registeredSource} in ${path}`);
     await runPi("remove", scope, registeredSource);
   } else if (status === "current" || status === "update available" || status === "removed upstream") {
-    removeFile(item, state);
+    if (item.kind === "skills" && skillsManaged) {
+      await skillsRemove(item, scope);
+    } else {
+      removeFile(item, state, scope);
+    }
   } else {
     throw new Error(`Conflict (${status}): refusing to remove ${path}`);
   }
@@ -83,8 +88,13 @@ export async function install(item, scope) {
     if (installation(item, scope).status !== "registered") {
       throw new Error(`Pi did not register ${item.name} in ${path}`);
     }
+  } else if (item.kind === "skills") {
+    await skillsAdd(item, scope);
+    if (installation(item, scope).status !== "current") {
+      throw new Error(`npx skills did not install ${item.name} at ${path}`);
+    }
   } else {
-    installFile(item, path);
+    installFile(item, path, scope);
   }
   return "installed";
 }

@@ -9,6 +9,7 @@ import test from "node:test";
 import { resources } from "../../cli/catalog.mjs";
 import { install, installation, installationScopes, uninstall } from "../../cli/install.mjs";
 import { changes, picker, resourceLabel } from "../../cli/ui.mjs";
+import { installFakeNpx } from "./fake-npx.mjs";
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "pibuff-state-"));
@@ -20,8 +21,27 @@ function fixture(t) {
   const [local, global] = scopes;
   global.dir = join(home, "custom");
   global.lock = join(global.agents, ".skill-lock.json");
-  const skill = { name: "demo", description: "Example", kind: "skills", source: join(dir, "kit") };
-  mkdirSync(skill.source);
+  const bin = join(dir, "bin");
+  installFakeNpx(bin, { sourceRoot: dir });
+  const prevPath = process.env.PATH;
+  const prevHome = process.env.HOME;
+  const prevXdg = process.env.XDG_STATE_HOME;
+  const prevSource = process.env.FAKE_NPX_SOURCE;
+  process.env.PATH = bin + ":" + prevPath;
+  process.env.HOME = home;
+  process.env.XDG_STATE_HOME = "";
+  process.env.FAKE_NPX_SOURCE = dir;
+  t.after(() => {
+    process.env.PATH = prevPath;
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevXdg === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = prevXdg;
+    if (prevSource === undefined) delete process.env.FAKE_NPX_SOURCE;
+    else process.env.FAKE_NPX_SOURCE = prevSource;
+  });
+  const skill = { name: "demo", description: "Example", kind: "skills", source: join(dir, "skills/demo") };
+  mkdirSync(skill.source, { recursive: true });
   const write = (dir, text) => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "SKILL.md"), text);
@@ -59,6 +79,8 @@ test("only a known baseline distinguishes an update from local edits; neither is
   assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "custom");
   assert.ok(!existsSync(legacy));
   assert.ok(!existsSync(local.dir));
+  assert.ok(existsSync(local.lock));
+  assert.ok(!readdirSync(join(local.agents, "skills")).some(name => name.startsWith(".pibuff-")));
 });
 
 test("external skills: unknown baseline, npx skills v2 hash and unrelated same-name lock", async t => {
@@ -245,7 +267,7 @@ test("only the chosen scope initializes switches and only toggles become changes
   assert.equal(await uninstall(prompt, local), "unchanged");
 });
 
-test("uninstall rechecks edits, ignored files and ownership, even on matching copies", async t => {
+test("uninstall delegates skills to npx skills and protects external or different-source copies", async t => {
   const { scopes, local, skill, target, write, legacy } = fixture(t);
   await install(skill, local);
   const { initialValues } = picker([skill], scopes, local);
@@ -253,11 +275,9 @@ test("uninstall rechecks edits, ignored files and ownership, even on matching co
   write(target, "changed after selection");
   await assert.rejects(uninstall(skill, local), /modified/);
   write(target, "original");
-  writeFileSync(join(target, "extra.pyc"), "keep");
-  await assert.rejects(uninstall(skill, local), /extra assets/);
-  rmSync(join(target, "extra.pyc"));
   write(skill.source, "upstream");
   assert.equal(await uninstall(skill, local), "uninstalled");
+  assert.ok(!existsSync(target));
   write(legacy, "upstream");
   await assert.rejects(uninstall(skill, local), /Externally managed/);
   write(target, "upstream");

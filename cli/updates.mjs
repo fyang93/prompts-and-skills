@@ -7,6 +7,7 @@ import { fingerprint, inspect, readJson, updateFile } from "./files.mjs";
 import { git } from "./git.mjs";
 import { installation } from "./install.mjs";
 import { gitRepository } from "./packages.mjs";
+import { skillsUpdate } from "./skills.mjs";
 
 const packageManagers = {
   npm: {
@@ -164,6 +165,9 @@ export function checkUpdate(item, scope, expected) {
     if (!state.managed) return { ...state, status: "externally managed" };
     return checkout(scope, state.registeredSource, expected);
   }
+  if (item.kind === "skills" && state.skillsManaged && state.status === "update available") {
+    return state;
+  }
   if (state.status === "update available" && !state.managed) {
     return { ...state, status: "update available (externally managed)" };
   }
@@ -175,7 +179,7 @@ export function checkUpdate(item, scope, expected) {
 
 function changed(state, plan) {
   if (state.status !== "update available" && state.status !== "incomplete update") return "skipped: " + state.status;
-  for (const key of ["status", "path", "source", "originUrl", "branch", "head", "tracking", "remote", "manager", "targetHash"]) {
+  for (const key of ["status", "path", "source", "originUrl", "branch", "head", "tracking", "remote", "manager", "targetHash", "skillsManaged"]) {
     if (state[key] !== plan[key]) return "skipped: changed since confirmation";
   }
 }
@@ -184,8 +188,12 @@ export function update(item, scope, plan) {
   const state = checkUpdate(item, scope, plan.remote);
   const reason = changed(state, plan);
   if (reason) return reason;
+  if (item.kind === "skills" && state.skillsManaged) {
+    skillsUpdate(item, scope);
+    return "updated";
+  }
   if (item.kind !== "packages") {
-    return updateFile(item, state) === false ? "skipped: changed since confirmation" : "updated";
+    return updateFile(item, state, scope) === false ? "skipped: changed since confirmation" : "updated";
   }
 
   const { path, source, originUrl, head, tracking, remote, url, branch, marker } = state;
