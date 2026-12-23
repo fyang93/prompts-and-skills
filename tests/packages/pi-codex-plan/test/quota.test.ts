@@ -16,9 +16,9 @@ test("windows are shown shortest first with sub-bar labels", () => {
 	assert.equal(formatDuration(3 * 86_400_000 + 4 * 3_600_000), "3d4h");
 });
 
-test("the line shows used percent, reset times, and block bars with a pace marker", () => {
+test("the line shows used percent, reset times, and line bars with a pace marker", () => {
 	const [line, divider] = renderQuota({ usage, resets: 2 }, 120, plain, NOW);
-	assert.match(line, /^Codex │ 5h 2h30m [█▌┃ ]+ 12% │ Week 3d4h [█▌┃ ]+ 59% │ 2 resets$/);
+	assert.match(line, /^Codex │ 5h 2h30m [━┃]+ 12% │ Week 3d4h [━┃]+ 59% │ 2 resets$/);
 	assert.ok([...line].length <= 120);
 	assert.equal(divider, "─".repeat(120));
 });
@@ -28,44 +28,27 @@ test("low remaining turns warning then error; bars shrink to a minimum before th
 	assert.equal(remainingColor(40), "warning");
 	assert.equal(remainingColor(10), "error");
 	const [narrow] = renderQuota({ usage }, 46, tagged, NOW);
-	assert.match(narrow, /<warning>██<dim>┃  <warning>59%/);  // 59% used of a 4-wide bar, pace marker at index 2
-	assert.match(narrow, /<muted>▌ <dim>┃  <muted>12%/);  // 12% used of a 4-wide bar is a half block, pace marker at index 2
-	assert.match(renderQuota({ usage }, 38, tagged, NOW)[0], /^\*<muted>5h\* <muted>2h30m <muted>▌ <dim>┃ /);
-	assert.doesNotMatch(renderQuota({ usage }, 37, tagged, NOW)[0], /[█▌┃]/);
+	assert.match(narrow, /<warning>━━<dim>━━/);  // 59% used of a 4-wide bar, pace marker omitted below 6 chars
+	assert.match(narrow, /<dim>━━━━ <muted>12%/);  // 12% used of a 4-wide bar rounds to empty
+	assert.match(renderQuota({ usage }, 38, tagged, NOW)[0], /^\*<muted>5h\* <muted>2h30m <dim>━━━━ /);
+	assert.doesNotMatch(renderQuota({ usage }, 37, tagged, NOW)[0], /[━┃]/);
 });
 
-test("week pace marker follows continuous elapsed time like Claude Code", () => {
+test("week pace marker follows continuous elapsed time and stays aligned on narrow bars", () => {
 	const day = 86_400;
 	const weekUsage = { rate_limit: {
 		// 2d 2h 26m elapsed out of 7d ≈ 30.0%
 		primary_window: { used_percent: 9, limit_window_seconds: 7 * day, reset_at: NOW / 1000 + (4 * day + 21 * 3600 + 34 * 60) },
 	} };
-	// Reserve 20 chars for "Codex │ Week 4d21h " + " 9%" => barWidth = 50
-	const [line] = renderQuota({ usage: weekUsage }, 72, plain, NOW);
-	const match = line.match(/Week 4d21h (.{50}) 9%/);
-	assert.ok(match, line);
-	const bar = match[1];
-	assert.equal(bar.indexOf("┃"), 15);
-	assert.ok(bar.startsWith("████▌"));
-});
-
-test("track background wraps the half block, unfilled spaces, and pace marker", () => {
-	const tracked: Paint = { ...tagged, track: (text) => `[${text}]` };
-	const day = 86_400;
-	const weekUsage = { rate_limit: {
-		primary_window: { used_percent: 9, limit_window_seconds: 7 * day, reset_at: NOW / 1000 + (4 * day + 21 * 3600 + 34 * 60) },
-	} };
-	const [line] = renderQuota({ usage: weekUsage }, 72, tracked, NOW);
-	assert.match(line, /<muted>████\[<muted>▌\]\[          \]\[<dim>┃\]\[                                  \] <muted>9%/);
-});
-
-test("line bar style renders thin bars with a pace marker", () => {
-	const day = 86_400;
-	const weekUsage = { rate_limit: {
-		primary_window: { used_percent: 9, limit_window_seconds: 7 * day, reset_at: NOW / 1000 + (4 * day + 21 * 3600 + 34 * 60) },
-	} };
-	const [line] = renderQuota({ usage: weekUsage }, 72, tagged, NOW, "line");
-	assert.match(line, /<muted>━━━━━<dim>━━━━━━━━━━<text>┃<dim>━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ <muted>9%/);
+	// Reserve 22 chars for "Codex │ Week 4d21h " + " 9%" => barWidth = 50
+	const [wide] = renderQuota({ usage: weekUsage }, 72, tagged, NOW);
+	assert.match(wide, /<muted>━━━━━<dim>━━━━━━━━━━<text>┃<dim>━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ <muted>9%/);
+	// Narrow bar (width 28 => barWidth = 6): floor(0.30 * 6) = 1
+	const [compact] = renderQuota({ usage: weekUsage }, 28, plain, NOW);
+	assert.match(compact, /Week 4d21h ━┃━━━━ 9%/);
+	// Below 6 chars (width 27 => barWidth = 5): pace marker is omitted
+	const [tiny] = renderQuota({ usage: weekUsage }, 27, plain, NOW);
+	assert.match(tiny, /Week 4d21h ━━━━━ 9%/);
 });
 
 test("reset counts warn within two weeks and become urgent within one week", () => {
@@ -162,8 +145,8 @@ test("narrower terminals drop the title first, then compact, then drop from the 
 		for (const line of renderQuota(view, width, plain, NOW)) assert.ok([...line].length <= width, `width ${width}: ${line}`);
 	}
 	const at = (width: number) => renderQuota(view, width, plain, NOW)[0];
-	assert.match(at(72), /^Codex │ 5h 2h30m [█▌┃ ]+ 12% │ Week 3d4h [█▌┃ ]+ 59% │ 2 resets$/);
-	assert.match(at(70), /^Codex │ 5h 2h30m [█▌┃ ]+ 12% │ Week 3d4h [█▌┃ ]+ 59% │ 2 resets$/);
+	assert.match(at(72), /^Codex │ 5h 2h30m [━┃]+ 12% │ Week 3d4h [━┃]+ 59% │ 2 resets$/);
+	assert.match(at(70), /^Codex │ 5h 2h30m [━┃]+ 12% │ Week 3d4h [━┃]+ 59% │ 2 resets$/);
 	assert.match(at(62), /5h 2h30m .*12% │ Week 3d4h .*59% │ 2 resets/);
 	assert.match(at(50), /5h .*12% │ Week .*59% │ 2 resets/);
 	assert.match(at(40), /5h .*12% │ Week .*59%/);
