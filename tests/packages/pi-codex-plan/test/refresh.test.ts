@@ -209,6 +209,7 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	});
 	const s = app.session("Received State Balance Expires\nOct 24, 2026 Available $73.25 / $100.00 Nov 24, 2026");
 	await s.start();
+	await t.waitFor(() => assert.ok(s.widget()));
 	assert.doesNotMatch(s.widget()![0], /Credit/);
 	await s.command("credits");
 	assert.doesNotMatch(s.widget()![0], /Credit|73\.25/);

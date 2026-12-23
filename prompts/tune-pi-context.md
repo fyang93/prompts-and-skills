@@ -1,5 +1,5 @@
 ---
-description: "配置 pi 的全局上下文上限与 codemode"
+description: "Configure Pi global context limits and codemode"
 argument-hint: "[models... | config]"
 ---
 

@@ -8,13 +8,49 @@ function states(item, scopes) {
   return scopes.map(scope => ({ scope, ...installation(item, scope) }));
 }
 
+function charWidth(ch) {
+  const code = ch.codePointAt(0);
+  if (
+    (code >= 0x1100 && code <= 0x115f) ||
+    (code >= 0x2e80 && code <= 0xa4cf) ||
+    (code >= 0xac00 && code <= 0xd7a3) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe10 && code <= 0xfe6f) ||
+    (code >= 0xff00 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6) ||
+    (code >= 0x20000 && code <= 0x3fffd)
+  ) return 2;
+  return 1;
+}
+
+function displayWidth(text) {
+  let width = 0;
+  for (const ch of text) width += charWidth(ch);
+  return width;
+}
+
+function truncate(text, maxWidth) {
+  if (displayWidth(text) <= maxWidth) return text;
+  let width = 0;
+  let out = "";
+  for (const ch of text) {
+    const w = charWidth(ch);
+    if (width + w > maxWidth - 1) break;
+    out += ch;
+    width += w;
+  }
+  return out.trimEnd() + "…";
+}
+
 export function resourceLabel(item, scopes, snapshot = states(item, scopes)) {
   const badges = snapshot.filter(s => s.status !== "new").map(s =>
     `${s.scope.label}: ${s.status}${s.managed === false ? " (external)" : ""}`);
   const title = [item.name, ...badges].join(" · ");
-  const width = Math.max(12, (process.stdout.columns || 80) - title.length - 12);
-  const text = item.description;
-  return title + " — " + (text.length > width ? text.slice(0, width - 1) + "…" : text);
+  // Account for groupMultiselect prefix ("│    ◼ " = 7), " — " (3), and wrap margin (2).
+  const available = (process.stdout.columns || 80) - displayWidth(title) - 12;
+  if (available <= 2) return title;
+  const text = item.description.replace(/\s+/g, " ").trim();
+  return text ? `${title} — ${truncate(text, available)}` : title;
 }
 
 export function picker(resources, scopes, target) {
