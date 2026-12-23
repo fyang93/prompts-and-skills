@@ -482,8 +482,9 @@ def save_meta(f: dict) -> None:
 
 
 def default_message(link: str, note: str = "") -> str:
-    task = " ".join(note.split()).rstrip("。！？!?") if note.strip() else "把文件或消息发给我"
-    return f"麻烦让你的 AI 打开这个链接，按里面的说明{task}：{link}"
+    task = " ".join(note.split()).rstrip("。！？!?")
+    extra = f"（{task}）" if task else ""
+    return f"打开链接，找对面 AI{extra}：{link}"
 
 
 def instructions_markdown(state: Session) -> str:
