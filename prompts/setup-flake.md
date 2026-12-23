@@ -29,6 +29,7 @@ Use this conventional generic shape unless the project already uses something el
 
 ## 3. Verify
 
+- In a Git repo, make sure new flake inputs are tracked before checking them. Ask before using `git add -N` on new files.
 - Run `nix flake check --no-build` (or `nix flake show`) to catch evaluation errors.
 - Test the shell non-interactively, e.g. `nix develop --command bash -lc 'echo $PATH'`, and confirm the tools I asked for are available and runnable.
 - If `direnv` is available, run `direnv allow` so the environment is ready in the current shell.
