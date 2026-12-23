@@ -58,9 +58,63 @@ class WakeTerminalTests(unittest.TestCase):
                     return
         self.fail(f"Missing {values!r}: {output[-1600:].decode(errors='replace')!r}")
 
+    @unittest.skipUnless(Path("/proc/sys/kernel/random/boot_id").is_file(), "Linux boot identity")
+    def test_previous_boot_does_not_appear_running(self):
+        os.write(self.master, b"unsent draft")
+        self.wait_for("unsent draft")
+        root = Path(self.env["XDG_CACHE_HOME"], "pi-wake")
+        session = self.env["PI_WAKE_SESSION_ID"]
+        marker = root / "running" / session / "0123456789abcdef.json"
+        marker.parent.mkdir(parents=True)
+        birth = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19]
+        marker.write_text(json.dumps(dict(source="old", kind="watch_lost", pid=os.getpid(),
+                                          time=1, count=1, started=1000, birth=birth, boot="old-boot")))
+        self.wait_for("🕐 1 pending")
+        self.assertFalse(marker.exists())
+        self.assertTrue((root / "inbox" / session / marker.name).is_file())
+
+    def test_killed_watch_reports_unknown_outcome_once(self):
+        os.write(self.master, b"unsent draft")
+        self.wait_for("unsent draft")
+        with subprocess.Popen([str(CLI), "watch", "--label", "lost_task", "--", "sh", "-c", "read line"],
+                              env=self.env, stdin=subprocess.PIPE) as task:
+            try:
+                self.wait_for("🕐 1 running")
+                task.kill()
+                task.wait(timeout=3)
+            finally:
+                task.stdin.close()
+        self.wait_for("🕐 1 pending")
+        root = Path(self.env["XDG_CACHE_HOME"], "pi-wake")
+        event, = (root / "inbox" / self.env["PI_WAKE_SESSION_ID"]).glob("*.json")
+        self.assertEqual(json.loads(event.read_text())["kind"], "watch_lost")
+        self.assertFalse(list((root / "running").rglob("*.json")))
+
+    def test_watch_running_then_pending(self):
+        self.wake("after", "600", "--label", "cutoff")
+        with subprocess.Popen([str(CLI), "watch", "--label", "matrix_seed", "--", "sh", "-c",
+                               "read line; exit 7"], env=self.env, stdin=subprocess.PIPE) as task:
+            try:
+                self.wait_for("cutoff in 10m · 1 running")
+                os.write(self.master, b"/wake\r")
+                self.wait_for("Running · matrix_seed · ")
+                os.write(self.master, b"\x1b[B\r")
+                self.wait_for("matrix_seed · Started")
+                self.assertIsNone(task.poll())
+                os.write(self.master, b"/wake\r")
+                self.wait_for("Running · matrix_seed · ")
+                task.communicate(b"done\n", timeout=5)
+                self.assertEqual(task.returncode, 7)
+                self.wait_for("cutoff in 10m · 1 pending")
+            finally:
+                if task.poll() is None:
+                    task.kill()
+        os.write(self.master, b"\x1b")
+        self.wait_for("────")
+
     def test_manage_timers_and_defer_events_behind_draft(self):
         os.write(self.master, b"/wake\r")
-        self.wait_for("No timers or pending events")
+        self.wait_for("No timers, running tasks or pending events")
         once = self.wake("after", "600", "--label", "build")["job"]
         self.wait_for("build in 10m")
         recurring = self.wake("every", "300", "--label", "lint")["job"]
@@ -77,7 +131,15 @@ class WakeTerminalTests(unittest.TestCase):
         self.wait_for("every 5m")
         os.write(self.master, b"\r")
         self.wait_for(recurring["id"])
+        os.write(self.master, b"\r")  # Default No must survive a second Enter.
+        self.wait_for("────")
+        self.assertEqual(len(self.wake("list")["jobs"]), 2)
+
+        os.write(self.master, b"/wake\r")
+        self.wait_for("every 5m")
         os.write(self.master, b"\r")
+        self.wait_for(recurring["id"])
+        os.write(self.master, b"\x1b[B\r")
         self.wait_for("Cancelled · lint", "build in 10m")
         self.assertEqual(self.wake("list")["jobs"], [once])
 

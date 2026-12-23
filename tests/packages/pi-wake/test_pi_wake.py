@@ -171,6 +171,75 @@ class PiWakeTests(unittest.TestCase):
         payload = self.run_cli("list")
         self.assertEqual(payload["jobs"], [job])
 
+    def test_watch_tracks_same_label_separately_and_reports_exit_once(self):
+        command = [str(SCRIPT), "watch", "--label", "experiment", "--", sys.executable, "-c",
+                   "import sys; print(sys.argv[1], flush=True); sys.exit(int(input()))", "private arg"]
+        running = self.base / "running/session_a"
+        inbox = self.base / "inbox/session_a"
+        tasks = []
+        for _ in range(2):
+            task = self.enterContext(subprocess.Popen(command, env=self.env, text=True,
+                                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+            self.addCleanup(task.kill)
+            self.assertEqual(task.stdout.readline(), "private arg\n")
+            tasks.append(task)
+        files = list(running.glob("*.json"))
+        self.assertEqual(len(files), 2)
+        self.assertFalse(inbox.exists())
+        for path in files:
+            data = json.loads(path.read_text())
+            self.assertNotIn("private arg", path.read_text())
+            self.assertEqual(data["source"], "experiment")
+            self.assertEqual(data["kind"], "watch_lost")
+            self.assertGreater(data["started"], 0)
+            self.assertIn(data["pid"], [t.pid for t in tasks])
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        for i, code in enumerate([7, 0]):
+            self.assertEqual(tasks[i].communicate(f"{code}\n", timeout=5)[0], "")
+            self.assertEqual(tasks[i].returncode, code)
+            self.assertEqual(len(list(running.glob("*.json"))), 1 - i)
+        events = [json.loads(p.read_text()) for p in inbox.glob("*.json")]
+        self.assertCountEqual([(e["source"], e["kind"]) for e in events],
+                              [("experiment", "exit_7"), ("experiment", "exit_0")])
+
+    def test_watch_rejects_missing_command_or_listener_before_start(self):
+        self.run_cli("watch", "--label", "test", "--", expect_ok=False)
+        result = self.run_cli("watch", "--label", "test", "--", sys.executable, "-c", "print(42)",
+                              env=dict(PI_CODING_AGENT="true", PI_SESSION_ID="session_a"), expect_ok=False)
+        self.assertIn("/reload", result["error"])
+        self.assertFalse(self.base.exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX signal status")
+    def test_watch_forwards_termination(self):
+        with subprocess.Popen([str(SCRIPT), "watch", "--label", "signal", "--", sys.executable, "-c",
+                               "import time; print('ready', flush=True); time.sleep(5)"],
+                              env=self.env, stdout=subprocess.PIPE) as task:
+            self.assertEqual(task.stdout.readline(), b"ready\n")
+            task.terminate()
+            self.assertEqual(task.wait(timeout=3), 143)
+        event, = (self.base / "inbox/session_a").glob("*.json")
+        self.assertEqual(json.loads(event.read_text())["kind"], "exit_143")
+
+    def test_watch_publish_failure_preserves_exit_and_output(self):
+        self.base.mkdir(parents=True)
+        (self.base / "inbox").touch()
+        result = subprocess.run([str(SCRIPT), "watch", "--label", "test", "--", sys.executable,
+                                 "-c", "print(42); raise SystemExit(7)"],
+                                env=self.env, text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(result.stdout, "42\n")
+        self.assertIn("cannot publish", result.stderr)
+        record, = (self.base / "running/session_a").glob("*.json")
+        self.assertEqual(json.loads(record.read_text())["kind"], "exit_7")
+
+    def test_watch_spawn_failure_is_reported(self):
+        result = subprocess.run([str(SCRIPT), "watch", "--label", "test", "--", str(self.home / "absent")],
+                                env=self.env, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 127)
+        event, = (self.base / "inbox/session_a").glob("*.json")
+        self.assertEqual(json.loads(event.read_text())["kind"], "exit_127")
+        self.assertFalse(list((self.base / "running/session_a").glob("*.json")))
+
     def test_emit_defaults_and_file(self):
         before = int(time.time())
         payload = self.run_cli("emit")
