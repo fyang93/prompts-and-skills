@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { digest, sessionMarker } from './state.mts';
-import { nativeTargets, parentKind, parentRequest, sessionBinding, type RequestPane } from './parent.mts';
+import { digest, sessionGrants, sessionMarker } from './state.mts';
+import { grantEvent, nativeTargets, parentKind, parentRequest, sessionBinding, verifyGrantHistory, type Request, type RequestPane } from './parent.mts';
 
 type Resources = Record<string, { models?: string[] }>;
 export const nativeSeconds = 360;
 type Config = { harnesses?: Resources; trustedProjects?: Record<string, string> };
-const filename = 'herdr-delegation.json';
+const filename = 'agent-delegation.json';
 const home = homedir();
 const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const name = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -70,12 +70,14 @@ function projectRoot() {
 
 export function configuration() {
   const root = projectRoot();
-  const global = join(home, '.agents', filename);
-  const project = join(root, '.agents', filename);
+  const globalDir = join(home, '.agents');
+  const projectDir = join(root, '.agents');
+  const global = join(globalDir, filename);
+  const project = join(projectDir, filename);
   const { data } = read(global, true);
   const base = data.harnesses ?? {};
-  const local = global === project ? undefined : read(project, false);
-  const selected = local?.data.harnesses ?? base;
+  const local = globalDir === projectDir ? undefined : read(project, false);
+  const selected = local?.data.harnesses ?? {};
   // Omitting a harness cannot erase an inherited model restriction.
   const harnesses: Resources = Object.assign(Object.create(null), base);
   let expands = false;
@@ -91,7 +93,7 @@ export function configuration() {
   return { global, project, harnesses, pending };
 }
 
-export type Grant = { pane: string; owner: string; turn?: string };
+export type Grant = { pane: string; owner: string; turn?: string; issue?: string };
 export type Dispatch = { kind: string; task: string; model?: string; grant: Grant };
 
 function canAttest(parent: RequestPane) {
@@ -102,11 +104,12 @@ function canAttest(parent: RequestPane) {
     (id === ref.value || !sessionMarker('delegated', ref.value).exists());
 }
 
-// The initiating model attests to intent; the adapter supplies only the current native input.
-function userGrant(parent: RequestPane, kind: string, selected: string | undefined, task: string, configured: boolean) {
-  if (!canAttest(parent)) throw Error('user_request_unconfirmed');
-  const request = parentRequest(parent);
-  if (request[1].trim() === 'hd revoke --kind ' + kind) throw Error('user_request_unconfirmed');
+function grantKey(parent: RequestPane, kind: string) {
+  const { agent, id } = sessionBinding(parent);
+  return digest(JSON.stringify([agent, id, kind]));
+}
+
+function targetSuffixes(request: Request, kind: string) {
   // Check literal target identifiers only. The parent judges the request, not this parser.
   const tokens = [...request[1].matchAll(/[\w@+-]+(?:[./:][\w@+-]+)*/g)];
   const suffixes = tokens.flatMap(({ 0: token, input, index }) => {
@@ -114,69 +117,111 @@ function userGrant(parent: RequestPane, kind: string, selected: string | undefin
     if (!ids.includes(kind) || !ids.every(id => id === 'pi' || nativeTargets.has(id))) return [];
     return [ids.at(-1) === kind ? input.slice(index + token.length) : ''];
   });
-  if (!suffixes.length) throw Error('user_request_unconfirmed');
+  return { tokens, suffixes };
+}
+
+// A saved grant persists for the session until revoked. Verify the authorizing
+// turn and check for revocation across the tail window and full transcript.
+function evidence(parent: RequestPane, kind: string, explicit: boolean) {
+  const denied = explicit ? 'user_request_unconfirmed' : 'user_request_required';
+  if (!canAttest(parent)) throw Error(denied);
+  const key = grantKey(parent, kind);
+  const saved = sessionGrants.read(key);
+  if (!saved && !explicit) throw Error(denied);
+  const history: Request[] = [];
+  const revocations: string[] = [];
+  const request = parentRequest(parent, saved ? history : undefined, revocations);
+  const revoked = (text: string) => text.trim() === 'hd revoke --kind ' + kind;
+  if (revoked(request[1]) || revocations.some(revoked)) {
+    if (saved) sessionGrants.remove(key);
+    throw Error(denied);
+  }
+  if (explicit && targetSuffixes(request, kind).suffixes.length) {
+    return { request, source: digest(JSON.stringify(request)), saved: undefined };
+  }
+  if (!saved) throw Error(denied);
+  // The newest decision on this branch wins. Only scan the full transcript
+  // when neither revocation nor the saved source was visible in the tail.
+  let status = grantEvent(request, saved.source, kind);
+  for (const entry of history) {
+    if (status) break;
+    status = grantEvent(entry, saved.source, kind);
+  }
+  status ??= verifyGrantHistory(parent, saved.source, kind);
+  if (status === 'revoked') {
+    sessionGrants.remove(key);
+    throw Error(denied);
+  }
+  if (status !== 'valid') throw Error(denied);
+  return { request, source: saved.source, saved };
+}
+
+// The initiating model attests to intent; explicit calls always require fresh evidence.
+function checkRequest(request: Request, kind: string, selected: string | undefined, reuse: boolean) {
+  const { suffixes } = targetSuffixes(request, kind);
+  if (!reuse && !suffixes.length) throw Error('user_request_unconfirmed');
   const flags = suffixes.flatMap(s => /^[ \t]+--model[ \t]+([\w./:@+-]+)/.exec(s)?.slice(1) ?? []);
   if (flags.length && !selected) throw Error('model_required');
   if (flags.some(id => id !== selected && id !== selected + '.')) throw Error('model_not_allowed');
-  if (selected && !configured && !flags.length) {
-    // Verify the exact ID, not a particular word order. Provider/model
-    // syntax is native to Pi and OpenCode. Other clients need --model
-    // for path-like IDs; plain words also require that explicit syntax.
-    const supplied = tokens.some(([id], i) => id === selected && tokens[i - 1]?.[0] !== '--model');
-    const qualified = selected.includes('/') && (kind === 'pi' || kind === 'opencode');
-    const bare = !selected.includes('/') && /[0-9-]/.test(selected);
-    if (!supplied || !(bare || qualified)) throw Error('model_not_allowed');
-  }
-  return digest(JSON.stringify([sessionBinding(parent).id, request, kind, selected, task]));
 }
 
 export function authorize(kind: string, requested: string | undefined, parent: RequestPane,
   explicitTask?: string): { model?: string; grant: Grant } {
   if (kind !== 'pi' && !nativeTargets.has(kind)) throw Error('interactive_adapter_required');
   const caller = parentKind(parent);
-  if (caller !== kind && !explicitTask?.trim()) throw Error('user_request_required');
+  const input = caller === kind ? undefined : evidence(parent, kind, !!explicitTask?.trim());
   if (caller === kind && explicitTask !== undefined) throw Error('invalid_user_request');
 
   const { harnesses, pending } = configuration();
   if (pending) throw Error('project_approval_required');
   const allowed = harnesses[kind]?.models;
-  if (requested !== undefined && (!model.test(requested) || (allowed ? !allowed.includes(requested) : caller === kind))) {
+  if (allowed && !allowed.length) throw Error('model_not_allowed');
+  if (requested !== undefined && (!model.test(requested) || (allowed && !allowed.includes(requested)))) {
     throw Error('model_not_allowed');
   }
   if (allowed && !requested && allowed.length > 1) throw Error('model_required');
   const selected = requested ?? allowed?.[0];
   const { source, value, kind: type } = parent.agent_session!;
   const owner = digest(JSON.stringify([caller, source, type, value]));
-  const turn = explicitTask === undefined ? undefined : userGrant(parent, kind, selected, explicitTask, !!allowed);
-  return { model: selected, grant: { pane: parent.pane_id, owner, turn } };
+  const grant: Grant = { pane: parent.pane_id, owner };
+  if (input) {
+    const { request, source, saved } = input;
+    checkRequest(request, kind, selected, !!saved);
+    if (!saved) grant.issue = source;
+    grant.turn = digest(JSON.stringify([owner, request, source, kind, selected, saved ? undefined : explicitTask]));
+  }
+  return { model: selected, grant };
 }
 
 // Same policy for both delivery paths, including follow-ups. Re-read the caller
-// before submission, then consume only cross-harness, task-specific evidence.
+// before submission, then persist session-scoped cross-harness authorization.
 export async function confirmGrant(job: Dispatch, herdr: <T>(...args: string[]) => Promise<T>, submit = false) {
   const { grant, kind, model: selected, task } = job;
+  let pane: RequestPane;
   try {
-    const { pane } = await herdr<{ pane: RequestPane }>('pane', 'get', grant.pane);
-    const next = authorize(kind, selected, pane, grant.turn ? task : undefined);
+    ({ pane } = await herdr<{ pane: RequestPane }>('pane', 'get', grant.pane));
+    const next = authorize(kind, selected, pane, grant.issue ? task : undefined);
     if (next.model !== selected || next.grant.pane !== grant.pane ||
-        next.grant.owner !== grant.owner || next.grant.turn !== grant.turn) throw Error();
+        next.grant.owner !== grant.owner || next.grant.turn !== grant.turn || next.grant.issue !== grant.issue) throw Error();
   } catch { throw Error('authorization_changed'); }
-  if (grant.turn) {
-    const marker = sessionMarker('spent', grant.turn);
-    if (submit ? !marker.claim() : marker.exists()) throw Error('authorization_spent');
-  }
+  if (grant.issue && submit) sessionGrants.write(grantKey(pane, kind), { source: grant.issue, model: selected });
 }
 
 export function resourceHelp(resources: Resources, parent?: RequestPane, tern = false) {
   const lines = [tern
     ? 'Tern shortcut: Pi → Pi. Other workflows: references/tern.md or tern COMMAND --help.'
-    : 'Herdr: defaults to caller’s harness. Native guide: herdr --skill.'];
+    : 'Herdr: defaults to caller’s harness. Only beyond this shortcut: herdr --skill.'];
   if (!tern && (!parent || canAttest(parent))) lines.push(
-    'Only for a different harness explicitly requested this turn (not a mention or question):',
+    'For a different harness explicitly requested by the user (valid for this session until revoked):',
     '  run --user-requested --kind <pi|' + [...nativeTargets].join('|') + '> --task TEXT',
-    'Cross-harness ask also needs --user-requested. Respect model limits; never guess IDs.');
-  for (const [kind, { models }] of Object.entries(resources)) {
-    if (models && (!tern || kind === 'pi')) lines.push(kind + ' allowed models (select with --model ID): ' + models.join(', '));
+    'Reuse the same target without --user-requested. User revocation: hd revoke --kind NAME.');
+  const configured = Object.entries(resources).filter(([kind, { models }]) => models && (!tern || kind === 'pi'));
+  for (const [kind, { models }] of configured) {
+    lines.push(models!.length ? kind + ' allowed models (select with --model ID): ' + models!.join(', ')
+      : kind + ' blocked: conflicting model allowlists (see config).');
+  }
+  if (!configured.length) {
+    lines.push('No model allowlist configured; callers may pass --model ID or omit for default (remind user: references/configure.md).');
   }
   return '\n' + lines.join('\n');
 }

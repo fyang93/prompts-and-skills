@@ -54,7 +54,7 @@ def clients(root):
     project = root / "empty"
     project.mkdir()
     (root / ".agents").mkdir()
-    (root / ".agents/herdr-delegation.json").write_text('{"harnesses":{"codex":{},"opencode":{}}}')
+    (root / ".agents/agent-delegation.json").write_text('{"harnesses":{"codex":{},"opencode":{}}}')
     codex = root / ".codex"
     codex.mkdir()
     user = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))

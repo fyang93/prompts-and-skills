@@ -132,7 +132,7 @@ export const herdrTerminal: PiTerminal = {
   async start({ pane, name, tab, terminal }, args) {
     const { pane: current } = await herdr<{ pane: Pane & { focused: boolean } }>('pane', 'get', pane);
     check(current.tab_id === tab && current.terminal_id === terminal && !current.focused, 'user_active');
-    await herdr('pane', 'report-metadata', pane, '--source', 'herdr-delegation',
+    await herdr('pane', 'report-metadata', pane, '--source', 'agent-delegation',
       '--agent', 'pi', '--display-agent', 'pi', '--token', 'hd_parent=' + env.HERDR_PANE_ID);
     const { agent } = await herdr<{ agent: Agent }>('agent', 'start', name, '--kind', 'pi', '--pane', pane, '--', ...args);
     check(agent.name === name && agent.agent === 'pi' && agent.pane_id === pane && agent.cwd === cwd &&

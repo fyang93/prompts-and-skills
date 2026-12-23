@@ -186,7 +186,7 @@ export async function supervise(parent: Pane) {
     const { pane } = tab;
     pointer.target.pane = pane;
     verify = owner(tab, focus, kind);
-    await herdr('pane', 'report-metadata', pane, '--source', 'herdr-delegation',
+    await herdr('pane', 'report-metadata', pane, '--source', 'agent-delegation',
       '--agent', kind, '--display-agent', kind, '--token', 'hd_parent=' + job.grant.pane);
     await verify();
     pid = await launchNative(tab, focus, job, assigned);

@@ -66,7 +66,10 @@ test('Pi walks only the current linked chain, stopping at completion, compaction
   const result = { type: 'message', parentId: 't', id: 'r', message: { role: 'toolResult', content: 'tool' } };
   save(file, user, tool, result);
   assert.deepEqual(parentRequest(pi), ['u', ' 一 \n二']);
-  for (const row of [{ ...result, parentId: 'missing' }, { ...result, type: 'compaction' },
+  save(file, user, tool, { ...result, type: 'compaction' });
+  assert.deepEqual(parentRequest(pi), ['u', ' 一 \n二']);
+  for (const row of [{ ...result, parentId: 'missing' },
+    { ...result, message: { role: 'assistant', stopReason: 'aborted' } },
     { ...result, message: { role: 'assistant', stopReason: 'stop' } }]) {
     save(file, user, tool, row);
     reject(pi);
@@ -92,6 +95,22 @@ test('Claude separates actual input from tool-result user rows, summaries and br
   save(file, { ...user, uuid: 'old' }, user, call, result);
   for (const binding of [p, pane('claude', file, 'path')]) assert.deepEqual(parentRequest(binding), ['u', 'request']);
   const human = { ...user, origin: { kind: 'human' }, turnOrigin: 'human' };
+  const next = { ...human, uuid: 'next', parentUuid: 'intermediate' };
+  const history: [string, string][] = [];
+  save(file, { ...user, uuid: 'unrelated' }, human,
+    { ...user, uuid: 'intermediate', parentUuid: 'u', origin: { kind: 'agent' } }, next);
+  parentRequest(p, history);
+  assert.deepEqual(history, [['u', 'request']]);
+  // Historical human queued_command is emitted with empty id (revoke-only); machine input is ignored.
+  const qHistory: [string, string][] = [];
+  save(file, human,
+    { sessionId: id, type: 'attachment', uuid: 'q1', parentUuid: 'u', origin: { kind: 'human' },
+      attachment: { type: 'queued_command', prompt: 'hd revoke --kind agy' } },
+    { sessionId: id, type: 'attachment', uuid: 'q2', parentUuid: 'q1', origin: { kind: 'agent' },
+      attachment: { type: 'queued_command', prompt: 'hd revoke --kind claude' } },
+    { ...human, uuid: 'next2', parentUuid: 'q2' });
+  parentRequest(p, qHistory);
+  assert.deepEqual(qHistory, [['', 'hd revoke --kind agy'], ['u', 'request']]);
   const sibling = { ...call, uuid: 'b', parentUuid: 'a', message: { ...call.message,
     content: [{ type: 'tool_use', id: 'second' }] } };
   const other = { ...result, uuid: 'r2', parentUuid: 'b', sourceToolAssistantUUID: 'b',
@@ -126,7 +145,9 @@ test('Codex binds the latest started turn, not raw role=user context, final answ
   save(file, meta, event('task_started', { turn_id: 'old' }), event('user_message', { message: 'old' }),
     event('task_complete'), start, raw, current, event('user_message', { message: 'current' }));
   for (const binding of [p, pane('codex', file, 'path')]) assert.deepEqual(parentRequest(binding), ['turn', 'current']);
-  for (const end of [event('task_complete'), event('turn_aborted'), start, event('error'),
+  save(file, meta, start, current, event('error'));
+  assert.deepEqual(parentRequest(p), ['turn', 'current']);
+  for (const end of [event('task_complete'), event('turn_aborted'), start,
     event('item_completed', { ...item, item: { type: 'AgentMessage', phase: 'final_answer' } }),
     event('user_message', { message: 'conflict' }), event('item_completed', { ...item, thread_id: 'other' })]) {
     save(file, meta, start, current, end);
@@ -163,13 +184,38 @@ test('agy uses the latest explicit step, excluding clock/model metadata and ambi
   const tool = { step_index: 3, type: 'RUN_COMMAND', status: 'RUNNING', source: 'MODEL', content: 'output' };
   save(file, { ...user, step_index: 0, content: 'old' }, user, tool);
   for (const binding of [p, pane('agy', file, 'path')]) assert.deepEqual(parentRequest(binding), ['2', 'request']);
+  const history: [string, string][] = [];
+  parentRequest(p, history);
+  assert.deepEqual(history, []);
+  // Malformed earlier USER_INPUT step must not interrupt history walk.
+  const revHistory: [string, string][] = [];
+  save(file,
+    { ...user, step_index: 0, content: '<USER_REQUEST>\nhd revoke --kind agy\n</USER_REQUEST>' },
+    { ...user, step_index: 1, content: 'malformed' },
+    user, tool);
+  parentRequest(p, revHistory);
+  assert.deepEqual(revHistory, [['0', 'hd revoke --kind agy']]);
+  save(file, user, { ...tool, status: 'FAILED' });
+  assert.deepEqual(parentRequest(p), ['2', 'request']);
   for (const row of [{ ...user, source: 'MODEL' }, { ...user, status: 'RUNNING' },
     { ...user, content: user.content + '\n<USER_REQUEST>\nextra\n</USER_REQUEST>' },
     { ...user, content: '<USER_REQUEST>\ntext\n<ADDITIONAL_METADATA>\nmodel\n</USER_REQUEST>' },
-    { ...tool, type: 'PLANNER_RESPONSE', status: 'DONE' }, { ...tool, step_index: 1 }, { ...tool, status: 'FAILED' }]) {
+    { ...tool, type: 'PLANNER_RESPONSE', status: 'DONE' }, { ...tool, step_index: 1 }]) {
     save(file, user, row);
     reject(p);
   }
+  // A background-task wakeup (SYSTEM_MESSAGE) resumes the same user turn after an interim status reply.
+  const waiting = { step_index: 3, type: 'PLANNER_RESPONSE', status: 'DONE', source: 'MODEL' };
+  const wakeup = { step_index: 4, type: 'SYSTEM_MESSAGE', status: 'DONE', source: 'SYSTEM', content: 'task done' };
+  const resumed = { step_index: 5, type: 'PLANNER_RESPONSE', status: 'DONE', source: 'MODEL', tool_calls: [{}] };
+  save(file, user, waiting, wakeup, resumed);
+  assert.deepEqual(parentRequest(p), ['2', 'request']);
+  save(file, user, waiting, wakeup, { ...waiting, step_index: 5 });
+  reject(p);
+  save(file, user, waiting, { ...wakeup, source: 'MODEL' }, resumed);
+  reject(p);
+  save(file, user, { ...waiting, status: 'CANCELLED' }, wakeup, resumed);
+  reject(p);
 });
 
 test('OpenCode reads only a bound export and ignores synthetic, ignored and tool parts', () => {
@@ -186,9 +232,11 @@ test('OpenCode reads only a bound export and ignores synthetic, ignored and tool
   }
   exported([user, tool]);
   assert.deepEqual(parentRequest(oc), ['u', 'request']);
+  exported([user, { ...tool, info: { ...tool.info, error: {} } }]);
+  assert.deepEqual(parentRequest(oc), ['u', 'request']);
   for (const last of [{ ...user, parts: [{ ...part, synthetic: true }] },
     { ...user, parts: [{ ...part, messageID: 'other' }] },
-    ...[{ finish: 'stop' }, { error: {} }, { parentID: 'other' }, { sessionID: 'other' }]
+    ...[{ finish: 'stop' }, { error: { name: 'MessageAbortedError' } }, { error: {}, parentID: 'other' }, { parentID: 'other' }, { sessionID: 'other' }]
       .map(info => ({ ...tool, info: { ...tool.info, ...info } }))]) {
     exported([user, last]);
     reject(oc);
@@ -197,6 +245,9 @@ test('OpenCode reads only a bound export and ignores synthetic, ignored and tool
   reject(oc);
   exported([user, { ...tool, info: { ...tool.info, finish: undefined } }]);
   assert.deepEqual(parentRequest(oc), ['u', 'request']);
+  // Malformed large exports are not a reason to trust the saved grant.
+  writeFileSync(join(root, 'opencode'), '#!/bin/sh\nhead -c 9000000 /dev/zero\n', { mode: 0o700 });
+  reject(oc);
   rmSync(join(root, 'opencode'));
   reject(oc);
 });

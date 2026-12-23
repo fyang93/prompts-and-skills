@@ -16,7 +16,6 @@
     "skills",
     "!skills/**/__pycache__",
     "!skills/**/*.pyc",
-    "!skills/herdr-delegation",
     "prompts/**/*.md"
   ],
   "scripts": {

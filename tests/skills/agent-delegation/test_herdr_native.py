@@ -59,7 +59,7 @@ def claude_fixture(root, env):
     project = root / "empty"
     project.mkdir()
     (root / ".agents").mkdir()
-    (root / ".agents/herdr-delegation.json").write_text('{"harnesses":{"claude":{},"agy":{}}}')
+    (root / ".agents/agent-delegation.json").write_text('{"harnesses":{"claude":{},"agy":{}}}')
     # The launcher has a temporary policy. Herdr itself runs agy in the
     # already trusted checkout with the user's own account and native logs.
     brain = Path(".gemini/antigravity-cli/brain")
@@ -503,7 +503,7 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(self.call("collect", job["receipt"], code=1)["status"], "unconfirmed")
 
     def test_unsupported_client_cannot_use_a_headless_fallback(self):
-        config = self.root / ".agents/herdr-delegation.json"
+        config = self.root / ".agents/agent-delegation.json"
         saved = config.read_text()
         before = {t["tab_id"] for t in herdr("tab", "list")["tabs"]}
         try:

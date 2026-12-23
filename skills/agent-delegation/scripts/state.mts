@@ -8,7 +8,7 @@ import { join } from 'node:path';
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
-const root = join(homedir(), '.herdr-delegation');
+const root = join(homedir(), '.agent-delegation');
 
 function available(dir: string, create = false) {
   if (create) mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -18,10 +18,11 @@ function available(dir: string, create = false) {
   return true;
 }
 
-// Deny-only facts follow a native session across pane/cwd changes. No prompt,
+// Session markers follow a native session across pane/cwd changes. No prompt,
 // answer or reusable credential is written. Exclusive creation arbitrates races.
-export function sessionMarker(kind: 'delegated' | 'spent', identity: string) {
-  const path = join(root, kind + '-' + digest(identity));
+export function sessionMarker(kind: 'delegated', identity: string) {
+  const name = kind + '-' + digest(identity);
+  const path = join(root, name);
   return {
     exists: () => available(root) && !!lstatSync(path, { throwIfNoEntry: false }),
     claim() {
@@ -55,31 +56,41 @@ export async function guardPane(pane: string, socket = process.env.HERDR_SOCKET_
 }
 
 export function parentState(pane = process.env.HERDR_PANE_ID, session?: string) {
-  const scope = [process.env.HERDR_SOCKET_PATH, pane, process.cwd(), session];
-  const directory = join(root, digest(JSON.stringify(scope)));
+  const scope = digest(JSON.stringify([process.env.HERDR_SOCKET_PATH, pane, process.cwd(), session]));
+  return storage(join(root, scope));
+}
+
+// One active grant per session and target. Never store the user's words.
+export const sessionGrants = storage(join(root, 'grants'));
+
+function storage(directory: string) {
   const ready = (create = false) => available(root, create) && available(directory, create);
-  const file = (key: string) => {
+  const file = (dir: string, key: string) => {
     if (!/^[a-f0-9]{64}$/.test(key)) throw Error('invalid_state_key');
-    return join(directory, key);
+    return join(dir, key);
+  };
+  const readFile = (dir: string, key: string) => {
+    const path = file(dir, key);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return;
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.size > 16384 || (stat.mode & 0o077)) throw Error('receipt_damaged');
+    return JSON.parse(readFileSync(path, 'utf8'));
   };
   return {
-    receipts() { return ready() ? readdirSync(directory).filter(k => /^[a-f0-9]{64}$/.test(k)) : []; },
+    receipts() {
+      return ready() ? readdirSync(directory).filter(k => /^[a-f0-9]{64}$/.test(k)) : [];
+    },
     write(key: string, data: unknown) {
       ready(true);
       const tmp = join(directory, '.' + randomUUID());
       writeFileSync(tmp, JSON.stringify(data), { flag: 'wx', mode: 0o600 });
-      renameSync(tmp, file(key));
+      renameSync(tmp, file(directory, key));
     },
     read(key: string) {
-      if (!ready()) return;
-      const path = file(key);
-      const stat = lstatSync(path, { throwIfNoEntry: false });
-      if (!stat) return;
-      if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.size > 16384 || (stat.mode & 0o077)) throw Error('receipt_damaged');
-      return JSON.parse(readFileSync(path, 'utf8'));
+      if (ready()) return readFile(directory, key);
     },
     remove(key: string) {
-      if (ready() && lstatSync(file(key), { throwIfNoEntry: false })) unlinkSync(file(key));
+      if (ready() && lstatSync(file(directory, key), { throwIfNoEntry: false })) unlinkSync(file(directory, key));
     },
   };
 }

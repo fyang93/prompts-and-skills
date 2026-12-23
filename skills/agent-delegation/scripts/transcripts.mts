@@ -40,6 +40,40 @@ export function bounded(path: string, scope: 'full' | 'recent-lines' | 'header-a
   } finally { closeSync(fd); }
 }
 
+export function scanLines(path: string, onLine: (line: string) => void) {
+  requireData(realpathSync(path) === path);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const a = fstatSync(fd);
+    requireData(a.isFile() && a.size > 0);
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    const decoder = new TextDecoder('utf8', { fatal: true });
+    let position = 0;
+    // Accumulate slices and join once per line. Rebuilding the complete
+    // prefix for each 64 KiB chunk makes large tool results quadratic.
+    const parts: Buffer[] = [];
+    while (position < a.size) {
+      const want = Math.min(chunk.length, a.size - position);
+      const n = readSync(fd, chunk, 0, want, position);
+      requireData(n > 0);
+      position += n;
+      const data = chunk.subarray(0, n);
+      let start = 0;
+      let nl: number;
+      while ((nl = data.indexOf(10, start)) !== -1) {
+        const end = data.subarray(start, nl);
+        onLine(decoder.decode(parts.length ? Buffer.concat([...parts, end]) : end));
+        parts.length = 0;
+        start = nl + 1;
+      }
+      if (start < n) parts.push(Buffer.from(data.subarray(start)));
+    }
+    requireData(!parts.length);
+    const b = lstatSync(path);
+    requireData(a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.ctimeMs === b.ctimeMs && a.mtimeMs === b.mtimeMs);
+  } finally { closeSync(fd); }
+}
+
 export function records(raw: string) {
   requireData(raw.endsWith('\n'));
   return raw.slice(0, -1).split('\n').map(line => JSON.parse(line));

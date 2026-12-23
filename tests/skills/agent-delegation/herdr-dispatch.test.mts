@@ -73,7 +73,7 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   t.after(() => { socket.close(); });
   const files = [home, cwd].map(dir => {
     mkdirSync(join(dir, '.agents'));
-    return join(dir, '.agents/herdr-delegation.json');
+    return join(dir, '.agents/agent-delegation.json');
   });
   const pi = '{"harnesses":{"pi":{}}}';
   for (const file of files) writeFileSync(file, pi);
@@ -101,19 +101,28 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
     const result = await run(kind, '--user-requested');
     assert.equal(result.reason, 'agent_blocked');
     assert.equal(result.cleanup, 'closed');
-    assert.equal((await run(kind)).reason, 'user_request_required');
+    // Session grant persists after first authorized submission.
+    assert.equal((await run(kind)).reason, 'agent_blocked');
   }
-  assert.equal((await run('agy', '--user-requested')).reason, 'authorization_spent');
+  assert.equal((await run('agy', '--user-requested')).reason, 'agent_blocked');
   assert.equal((await run('codex', '--user-requested')).reason, 'user_request_unconfirmed');
-  assert.equal((await run('agy', '--user-requested', '--model', 'other')).reason, 'model_not_allowed');
+  assert.equal((await run('agy', '--user-requested', '--model', 'other')).reason, 'agent_blocked');
   assert.equal(JSON.parse(await call(1, 'batch', '--user-requested', '--kind', 'agy', 'review')).reason, 'invalid_user_request');
+
+  // Revoking clears the session grant immediately.
+  for (const kind of ['claude', 'agy']) {
+    writeFileSync(path, turn('revoke-' + kind, 'hd revoke --kind ' + kind));
+    assert.equal((await run(kind)).reason, 'user_request_required');
+    assert.equal((await run(kind, '--user-requested')).reason, 'user_request_unconfirmed');
+  }
 
   // Same words, different turn after tab creation: recheck authorization before launching.
   writeFileSync(path, turn('before-replacement'));
   writeFileSync(join(cwd, 'next'), turn('replacement'));
   assert.equal((await run('claude', '--user-requested')).reason, 'authorization_changed');
-  assert.equal(readFileSync(join(cwd, 'prompts'), 'utf8'), 'review-claude\nreview-agy\n');
-  assert.equal(readFileSync(join(cwd, 'calls'), 'utf8').match(/tab create/g)?.length, 3);
+  assert.equal(readFileSync(join(cwd, 'prompts'), 'utf8'),
+    'review-claude\nreview-claude\nreview-agy\nreview-agy\nreview-agy\nreview-agy\n');
+  assert.equal(readFileSync(join(cwd, 'calls'), 'utf8').match(/tab create/g)?.length, 7);
   for (const file of files) assert.equal(readFileSync(file, 'utf8'), pi);
 
   // A fresh turn or a distinct requested task is not a replay.
@@ -121,6 +130,11 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   assert.equal(JSON.parse(await call(1, 'run', '--kind', 'claude', '--user-requested', '--task', 'follow-up')).reason,
     'agent_blocked');
 
+  // Revoke before checking unconfigured ordinary runs.
+  for (const kind of ['claude', 'agy']) {
+    writeFileSync(path, turn('revoke-2-' + kind, 'hd revoke --kind ' + kind));
+    assert.equal((await run(kind)).reason, 'user_request_required');
+  }
   for (const file of files) rmSync(file);
   for (const kind of ['claude', 'agy']) assert.equal((await run(kind)).reason, 'user_request_required');
   writeFileSync(path, turn('permit', 'hd permit --kind agy'));
