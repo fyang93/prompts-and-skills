@@ -1,5 +1,7 @@
 # Bitter Lesson: does the instruction help?
 
+[简体中文](README.zh.md)
+
 This is the original `TARGET.md` experiment. The switch to `GOAL.md` was tested in [later experiments](principles.md) before the current revision.
 
 **Original decision: keep B.** It made the destination and the user's constraints more consistent. It did **not** improve the tested code: all nine implementations passed the same probes. There is no evidence here for prescribing a development process.
