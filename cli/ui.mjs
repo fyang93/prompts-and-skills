@@ -1,3 +1,4 @@
+import { styleText } from "node:util";
 import { cancel, confirm, groupMultiselect, intro, isCancel, note, outro, select } from "@clack/prompts";
 import { installation } from "./install.mjs";
 
@@ -42,12 +43,28 @@ function truncate(text, maxWidth) {
   return out.trimEnd() + "…";
 }
 
+const statusLabels = {
+  current: "",
+  registered: "",
+  "update available": "update",
+};
+
+function formatBadge(s) {
+  const parts = [s.scope.label.toLowerCase()];
+  const status = statusLabels[s.status] ?? s.status;
+  if (status) parts.push(status);
+  if (s.managed === false) parts.push("ext");
+  return `[${parts.join(", ")}]`;
+}
+
 export function resourceLabel(item, scopes, snapshot = states(item, scopes)) {
-  const badges = snapshot.filter(s => s.status !== "new").map(s =>
-    `${s.scope.label}: ${s.status}${s.managed === false ? " (external)" : ""}`);
-  const title = [item.name, ...badges].join(" · ");
-  // Account for groupMultiselect prefix ("│    ◼ " = 7), " — " (3), and wrap margin (2).
-  const available = (process.stdout.columns || 80) - displayWidth(title) - 12;
+  const badges = snapshot.filter(s => s.status !== "new").map(formatBadge);
+  const plainTitle = [item.name, ...badges].join(" ");
+  const title = [item.name, ...badges.map(badge => styleText("green", badge))].join(" ");
+  // @clack/core's wrapTextWithPrefix counts ANSI escape bytes in prefix.length:
+  // outer "│  " is 13 bytes (+ 4 visible cols for "  ◼ ") vs inner "  " + " " = 12 bytes.
+  const maxLabel = (process.stdout.columns || 80) - 18;
+  const available = maxLabel - displayWidth(plainTitle) - 3;
   if (available <= 2) return title;
   const text = item.description.replace(/\s+/g, " ").trim();
   return text ? `${title} — ${truncate(text, available)}` : title;

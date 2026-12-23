@@ -36,7 +36,7 @@ test("the picker sees both scopes, legacy Pi skills and external installs withou
   const { project, scopes, local, global, skill, write, target, legacy } = fixture(t);
   write(legacy, "original");
   write(join(global.agents, "skills/demo"), "original");
-  assert.match(resourceLabel(skill, scopes), /Project: current.*Global: current/);
+  assert.match(resourceLabel(skill, scopes), /\[project, ext\] \[global, ext\]/);
   assert.equal(await install(skill, local), "unchanged");
   assert.equal(await install(skill, global), "unchanged");
   assert.deepEqual(readdirSync(project), [".pi"]);
@@ -215,7 +215,7 @@ test("only the chosen scope initializes switches and only toggles become changes
   await install(skill, global);
   const list = picker(items, scopes, local);
   assert.deepEqual(list.initialValues, []);
-  assert.match(list.options.Skills[0].label, /Global: current/);
+  assert.match(list.options.Skills[0].label, /\[global\]/);
   assert.deepEqual(picker(items, scopes, global).initialValues, [skill]);
   assert.ok(!existsSync(project));
   await install(skill, local);
