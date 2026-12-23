@@ -120,11 +120,26 @@ test("a global update does not touch a project checkout of the same extension", 
   const { cwd, checkout, global, ok } = fixture(t);
   cpSync(join(cwd, ".pi"), global, { recursive: true });
   const before = snapshot(cwd);
-  assert.match(ok("update", "--global", "--package", "*", "-y"), /packages\/demo — updated/);
+  assert.match(ok("update", "-g", "--package", "*", "-y"), /packages\/demo — updated/);
   assert.equal(readFileSync(join(global, "git", repo, "index.js"), "utf8"), "new");
   assert.equal(readFileSync(join(checkout, "index.js"), "utf8"), "old");
-  assert.match(ok("check", "--project", "--package", "demo"), /update available/);
+  assert.match(ok("check", "-p", "--package", "demo"), /update available/);
   assert.deepEqual(snapshot(cwd), before);
+});
+
+test("check and update without scope cover both project and global scopes", t => {
+  const { cwd, checkout, global, ok } = fixture(t);
+  cpSync(join(cwd, ".pi"), global, { recursive: true });
+  const report = ok("check");
+  assert.match(report, /^Project:\n[\s\S]*skills\/demo — update available[\s\S]*^Global:\n[\s\S]*packages\/demo — update available/m);
+  const result = ok("update", "-y");
+  assert.match(result, /\[Project\] skills\/demo — updated/);
+  assert.match(result, /\[Project\] prompts\/demo — updated/);
+  assert.match(result, /\[Project\] packages\/demo — updated/);
+  assert.match(result, /\[Global\] prompts\/demo — updated/);
+  assert.match(result, /\[Global\] packages\/demo — updated/);
+  assert.equal(readFileSync(join(checkout, "index.js"), "utf8"), "new");
+  assert.equal(readFileSync(join(global, "git", repo, "index.js"), "utf8"), "new");
 });
 
 test("bulk updates skip edits, extra assets, other sources and pins; locks and filters survive", t => {
@@ -172,8 +187,8 @@ test("package updates never reset tracked edits, untracked files, local commits 
 test("recheck after confirmation protects edits; bad arguments fail without changes", t => {
   const { cwd, home, kit, prompt, run } = fixture(t);
   const before = snapshot(cwd);
-  for (const args of [["check"], ["update", "-y"], ["update", "--project"], ["check", "--project", "--skill", "missing"]]) {
-    assert.equal(run(...args).status, 1);
+  for (const args of [["update"], ["update", "--project"], ["update", "--global"], ["check", "--project", "--skill", "missing"], ["check", "-p", "-g"]]) {
+    assert.equal(run(...args).status, 1, args.join(" "));
   }
   assert.deepEqual(snapshot(cwd), before);
   const item = { kind: "prompts", name: "demo", source: join(kit, "prompts/demo.md") };

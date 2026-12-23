@@ -21,16 +21,17 @@ npx pibuff --skill transcribe agent-link --prompt sharpen
 npx pibuff --skill transcribe --package pi-wake --project -y
 npx pibuff --prompt '*' --global --yes
 npx pibuff --all --project -y
-npx pibuff@latest check --project
+npx pibuff@latest check
+npx pibuff@latest update -y
 npx pibuff@latest update --project --skill transcribe -y
 npx pibuff@latest update --global -y
 ```
 
-Without a subcommand, resource flags only install. Without a TTY, specify `--project` or `--global`, add `-y` except for `check`, and select resources for installs. From source: `npm ci`, then `node /path/to/pi-buff/cli/pibuff.mjs`.
+Without a subcommand, resource flags only install. Without a TTY, add `-y` for `update`, and specify `--project` (`-p`) or `--global` (`-g`), `-y`, and resources for installs. From source: `npm ci`, then `node /path/to/pi-buff/cli/pibuff.mjs`.
 
 The CLI uses Git to refresh its catalog from the upstream repository, including for `--help`. If refresh fails it warns and uses a verified cache or the bundled catalog. In fallback mode it won’t update skills or prompts from a potentially older copy.
 
-`check` leaves installations unchanged. Both commands default to installed resources in one scope; use the same selectors to narrow them. Skills and prompts are updated only with a matching `.pibuff-*.json` receipt. External installs such as `npx skills`, local edits, unknown sources and pins are skipped.
+`check` leaves installations unchanged. Both commands default to installed resources across both Project and Global scopes; use `-p`/`--project`, `-g`/`--global`, or resource selectors to narrow them. Skills and prompts are updated only with a matching `.pibuff-*.json` receipt. External installs such as `npx skills`, local edits, unknown sources and pins are skipped.
 
 Extensions use `pi install` / `pi remove`. Updates only fast-forward clean Pi-managed Git checkouts, without changing settings or the other scope. Only update trusted projects and extensions: Git and dependency installation can run code.
 

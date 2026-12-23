@@ -12,13 +12,13 @@ export function formatHelp(catalog = resources) {
   --prompt NAME...    Select prompts
   --package NAME...   Select packages
   --all               Select all resources
-  --project | --global
+  -p, --project | -g, --global
   -y, --yes           Skip confirmation (trust project files for local package installs)
   -h, --help          Show this help
 
 Without a command, toggle resources or use selectors to install only.
-Check and update default to all installed resources in the chosen scope.
-Without a terminal, specify scope, add -y except for check, and select resources for installs.
+Check and update default to all installed resources in both scopes (Project and Global).
+Without a terminal, add -y for update, and specify scope and resources for installs.
 Quote '*' to select a whole category. Omitted steps are interactive.
 Example: pibuff --skill transcribe agent-link --prompt sharpen --project -y
 
@@ -40,8 +40,8 @@ export function parseOptions(args, catalog = resources) {
       yes = true;
     } else if (flag === "--all") {
       all = true;
-    } else if (flag === "--project" || flag === "--global") {
-      const label = flag === "--project" ? "Project" : "Global";
+    } else if (flag === "-p" || flag === "--project" || flag === "-g" || flag === "--global") {
+      const label = flag === "-p" || flag === "--project" ? "Project" : "Global";
       if (scope && scope !== label) throw new Error("Choose either --project or --global, not both.");
       scope = label;
     } else if (kinds.has(flag)) {

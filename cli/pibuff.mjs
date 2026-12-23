@@ -1,60 +1,63 @@
 #!/usr/bin/env node
-import { cancel, confirm, log, outro, spinner } from "@clack/prompts";
+import { cancel, confirm, intro, log, outro, spinner } from "@clack/prompts";
 import { loadCatalog } from "./catalog.mjs";
 import { removedResources } from "./files.mjs";
 import { install, installationScopes, uninstall } from "./install.mjs";
-import { choose, chooseScope } from "./ui.mjs";
+import { choose } from "./ui.mjs";
 import { checkUpdate, update } from "./updates.mjs";
 import { formatHelp, parseOptions } from "./options.mjs";
 
 async function manageUpdates(options, scopes, interactive, catalog) {
   const updating = options.command === "update";
-  if (!interactive && (!options.scope || (updating && !options.yes))) {
-    throw new Error("Without a terminal, specify --project or --global, and --yes for update.");
+  if (!interactive && updating && !options.yes) {
+    throw new Error("Without a terminal, specify --yes for update.");
   }
-  const scope = interactive ? await chooseScope(scopes, options) : options.scope;
-  if (!scope) return;
-  console.log(scope.label + ":");
+  const targets = options.scope ? [options.scope] : scopes;
+  if (interactive) intro("pibuff — Give your Pi a buff.");
   const pending = [];
-  let found = false;
   function fail(label, error) {
     process.exitCode = 1;
     console.error(`${label} — failed: ${error.message}`);
   }
-  for (const item of options.selected ?? [...catalog.resources, ...removedResources(catalog.resources, scope)]) {
-    const label = `${item.kind}/${item.name}`;
-    try {
-      const state = checkUpdate(item, scope);
-      if (state.status === "new" && !options.selected) continue;
-      found = true;
-      if (catalog.warning && item.kind !== "packages" && ["update available", "current"].includes(state.status)) {
-        console.log(`${label} — ${updating ? "skipped: " : ""}upstream unavailable`);
-        continue;
+  for (const scope of targets) {
+    console.log(scope.label + ":");
+    let found = false;
+    for (const item of options.selected ?? [...catalog.resources, ...removedResources(catalog.resources, scope)]) {
+      const label = `${item.kind}/${item.name}`;
+      try {
+        const state = checkUpdate(item, scope);
+        if (state.status === "new" && !options.selected) continue;
+        found = true;
+        if (catalog.warning && item.kind !== "packages" && ["update available", "current"].includes(state.status)) {
+          console.log(`${label} — ${updating ? "skipped: " : ""}upstream unavailable`);
+          continue;
+        }
+        const status = state.status === "new" ? "not installed" : state.status;
+        if (updating && (status === "update available" || status === "incomplete update")) {
+          pending.push({ scope, item, state, label });
+          const action = status === "incomplete update" ? "resume update" : "update";
+          console.log(`${label} — ${action} → ${state.path}`);
+        } else {
+          console.log(`${label} — ${updating ? "skipped: " : ""}${status}`);
+        }
+      } catch (error) {
+        found = true;
+        fail(targets.length > 1 ? `[${scope.label}] ${label}` : label, error);
       }
-      const status = state.status === "new" ? "not installed" : state.status;
-      if (updating && (status === "update available" || status === "incomplete update")) {
-        pending.push({ item, state, label });
-        const action = status === "incomplete update" ? "resume update" : "update";
-        console.log(`${label} — ${action} → ${state.path}`);
-      } else {
-        console.log(`${label} — ${updating ? "skipped: " : ""}${status}`);
-      }
-    } catch (error) {
-      found = true;
-      fail(label, error);
     }
+    if (!found) console.log("No installed resources.");
   }
-  if (!found) console.log("No installed resources.");
   if (!pending.length) return;
   const message = pending.some(({ item }) => item.kind === "packages")
     ? "Trust these Git checkouts and dependency installs, and apply updates?"
     : "Apply these updates?";
   if (!options.yes && await confirm({ message }) !== true) return cancel("Cancelled.");
-  for (const { item, state, label } of pending) {
+  for (const { scope, item, state, label } of pending) {
+    const outputLabel = targets.length > 1 ? `[${scope.label}] ${label}` : label;
     try {
-      console.log(`${label} — ${update(item, scope, state)}`);
+      console.log(`${outputLabel} — ${update(item, scope, state)}`);
     } catch (error) {
-      fail(label, error);
+      fail(outputLabel, error);
     }
   }
   if (interactive) outro("Restart Pi or run /reload to load updates.");
