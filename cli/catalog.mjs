@@ -109,6 +109,13 @@ function cachedClone(url, target) {
 
 function refreshClone(url, target, cached) {
   if (cached) {
+    try {
+      const head = git(target, "rev-parse", "--verify", "HEAD");
+      const [tip] = git(target, "ls-remote", url, "HEAD").trim().split(/\s+/);
+      if (tip && /^[a-f0-9]{40,64}$/.test(tip) && tip === head) return;
+    } catch {
+      // Fall through to fetch so offline/error behavior matches existing fallback.
+    }
     git(target, "fetch", "--depth", "1", "--no-tags", "--no-recurse-submodules", url, "HEAD");
     git(target, "checkout", "--detach", "--quiet", "--no-overwrite-ignore", "FETCH_HEAD");
     return;

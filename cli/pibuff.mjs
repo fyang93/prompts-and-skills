@@ -4,52 +4,85 @@ import { loadCatalog } from "./catalog.mjs";
 import { removedResources } from "./files.mjs";
 import { install, installationScopes, uninstall } from "./install.mjs";
 import { choose } from "./ui.mjs";
-import { checkUpdate, update } from "./updates.mjs";
+import { checkUpdateAsync, update } from "./updates.mjs";
 import { formatHelp, parseOptions } from "./options.mjs";
 
 async function manageUpdates(options, scopes, interactive, catalog) {
   const updating = options.command === "update";
+  const promptSelect = updating && interactive && !options.yes;
   if (!interactive && updating && !options.yes) {
     throw new Error("Without a terminal, specify --yes for update.");
   }
   const targets = options.scope ? [options.scope] : scopes;
   if (interactive) intro("pibuff — Give your Pi a buff.");
+  const progress = promptSelect ? spinner() : null;
+  progress?.start("Checking for updates...");
   const pending = [];
+  const skipped = [];
   function fail(label, error) {
     process.exitCode = 1;
     console.error(`${label} — failed: ${error.message}`);
   }
-  for (const scope of targets) {
-    console.log(scope.label + ":");
-    let found = false;
-    for (const item of options.selected ?? [...catalog.resources, ...removedResources(catalog.resources, scope)]) {
-      const label = `${item.kind}/${item.name}`;
+  const scopeResults = await Promise.all(targets.map(async scope => {
+    const items = options.selected ?? [...catalog.resources, ...removedResources(catalog.resources, scope)];
+    const results = await Promise.all(items.map(async item => {
       try {
-        const state = checkUpdate(item, scope);
-        if (state.status === "new" && !options.selected) continue;
+        return { item, state: await checkUpdateAsync(item, scope) };
+      } catch (error) {
+        return { item, error };
+      }
+    }));
+    return { scope, results };
+  }));
+  for (const { scope, results } of scopeResults) {
+    if (!promptSelect) console.log(scope.label + ":");
+    let found = false;
+    for (const { item, state, error } of results) {
+      const label = `${item.kind}/${item.name}`;
+      const outputLabel = targets.length > 1 ? `[${scope.label}] ${label}` : label;
+      if (error) {
         found = true;
-        if (catalog.warning && item.kind !== "packages" && ["update available", "current"].includes(state.status)) {
-          console.log(`${label} — ${updating ? "skipped: " : ""}upstream unavailable`);
-          continue;
+        if (progress) {
+          progress.stop("Check finished with errors.");
+          fail(outputLabel, error);
+          progress.start("Checking for updates...");
+        } else {
+          fail(outputLabel, error);
         }
-        const status = state.status === "new" ? "not installed" : state.status;
-        if (updating && (status === "update available" || status === "incomplete update")) {
-          pending.push({ scope, item, state, label });
+        continue;
+      }
+      if (state.status === "new" && !options.selected) continue;
+      found = true;
+      if (catalog.warning && item.kind !== "packages" && ["update available", "current"].includes(state.status)) {
+        if (promptSelect) skipped.push(`${outputLabel} — upstream unavailable`);
+        else console.log(`${label} — ${updating ? "skipped: " : ""}upstream unavailable`);
+        continue;
+      }
+      const status = state.status === "new" ? "not installed" : state.status;
+      if (updating && (status === "update available" || status === "incomplete update")) {
+        pending.push({ scope, item, state, label });
+        if (!promptSelect) {
           const action = status === "incomplete update" ? "resume update" : "update";
           console.log(`${label} — ${action} → ${state.path}`);
-        } else {
-          console.log(`${label} — ${updating ? "skipped: " : ""}${status}`);
         }
-      } catch (error) {
-        found = true;
-        fail(targets.length > 1 ? `[${scope.label}] ${label}` : label, error);
+      } else if (promptSelect) {
+        if (status !== "current") skipped.push(`${outputLabel} — ${status}`);
+      } else {
+        console.log(`${label} — ${updating ? "skipped: " : ""}${status}`);
       }
     }
-    if (!found) console.log("No installed resources.");
+    if (!found && !promptSelect) console.log("No installed resources.");
   }
-  if (!pending.length) return;
+  progress?.stop(pending.length ? `Found ${pending.length} update${pending.length === 1 ? "" : "s"}.` : "Up to date.");
+  if (!pending.length) {
+    if (promptSelect) {
+      if (skipped.length) log.warn(`Skipped:\n${skipped.map(line => `  ${line}`).join("\n")}`);
+      outro("No updates available.");
+    }
+    return;
+  }
   let chosen = pending;
-  if (!options.yes) {
+  if (promptSelect) {
     chosen = await multiselect({
       message: "Select updates to apply (skills & packages selected by default)",
       options: pending.map(entry => ({
@@ -62,7 +95,7 @@ async function manageUpdates(options, scopes, interactive, catalog) {
     });
     if (isCancel(chosen)) return cancel("Cancelled.");
     if (!chosen.length) {
-      if (interactive) outro("No updates selected.");
+      outro("No updates selected.");
       return;
     }
   }
@@ -73,6 +106,9 @@ async function manageUpdates(options, scopes, interactive, catalog) {
     } catch (error) {
       fail(outputLabel, error);
     }
+  }
+  if (promptSelect && skipped.length) {
+    log.warn(`Skipped:\n${skipped.map(line => `  ${line}`).join("\n")}`);
   }
   if (interactive) outro("Restart Pi or run /reload to load updates.");
 }
