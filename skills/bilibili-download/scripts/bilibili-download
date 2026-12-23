@@ -16,42 +16,71 @@ import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from http.client import HTTPException
 from pathlib import Path
-from threading import Lock
-from urllib.error import HTTPError, URLError
+from tempfile import TemporaryDirectory
+from threading import Event, Lock
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 DEFAULT_OUTPUT_DIR = Path("/storage/disk1/videos/cooking")
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
-BV_RE = re.compile(r"(?:^|/)(BV[0-9A-Za-z]+)", re.IGNORECASE)
-AV_RE = re.compile(r"(?:^|/)(?:av)?(\d+)(?:[/?#]|$)", re.IGNORECASE)
-CONTENT_RANGE_RE = re.compile(r"bytes (\d+)-(\d+)/(\d+|\*)")
+VIDEO_ID = re.compile(r"(BV[0-9a-z]+)|av([0-9]+)", re.IGNORECASE | re.ASCII)
 
 
 class DownloadError(RuntimeError):
     pass
 
 
+def read_response(urls, headers, read, *, offset=0, timeout=30):
+    """Retry only the HTTP exchange, never local file operations."""
+    for attempt in range(max(3, len(urls))):
+        if attempt:
+            time.sleep(0.5 * attempt)
+        url = urls[(offset + attempt) % len(urls)]
+        try:
+            with urlopen(Request(url, headers=headers), timeout=timeout) as response:
+                return read(response)
+        except HTTPError as exc:
+            exc.close()
+            error = f"HTTP {exc.code}"
+            if 400 <= exc.code < 500 and attempt + 1 >= len(urls):
+                break
+        except (OSError, HTTPException, ValueError) as exc:
+            # Transport exceptions can contain signed URLs or request headers.
+            error = type(exc).__name__
+        except DownloadError as exc:
+            error = str(exc)
+    raise DownloadError(f"请求失败: {error}")
+
+
 def request_json(url: str, headers: dict[str, str]) -> dict:
-    request = Request(url, headers=headers)
-    try:
-        with urlopen(request, timeout=30) as response:
-            return json.load(response)
-    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as exc:
-        raise DownloadError(f"请求 Bilibili API 失败: {exc}") from exc
+    return read_response([url], headers, json.load)
 
 
 def identify_video(value: str) -> tuple[str, str]:
+    hosts = ("bilibili.com", "www.bilibili.com", "m.bilibili.com")
+    if value.partition("/")[0].lower() in hosts:
+        value = "//" + value
     parsed = urlparse(value)
-    text = parsed.path if parsed.scheme else value
-    bv = BV_RE.search(text)
-    if bv:
-        return "bvid", bv.group(1)
-    av = AV_RE.search(text)
-    if av:
-        return "aid", av.group(1)
-    raise DownloadError("无法从输入中识别 BV 号或 AV 号")
+    video = parsed.path
+    if parsed.scheme or parsed.netloc:
+        if (
+            parsed.scheme not in ("http", "https", "")
+            or parsed.hostname not in hosts
+            or not video.startswith("/video/")
+        ):
+            raise DownloadError("无法识别 Bilibili 视频链接")
+        video = video[len("/video/"):].rstrip("/")
+    elif video.isascii() and video.isdecimal():
+        return "aid", video
+    match = VIDEO_ID.fullmatch(video)
+    if not match:
+        raise DownloadError("无法从输入中识别 BV 号或 AV 号")
+    if match[1]:
+        return "bvid", match[1]
+    return "aid", match[2]
 
 
 def api_headers(page_url: str) -> dict[str, str]:
@@ -71,7 +100,7 @@ def get_pages(video_kind: str, video_id: str, page_url: str, cookie: str | None)
         headers["Cookie"] = cookie
     payload = request_json(url, headers)
     if payload.get("code") != 0 or not payload.get("data"):
-        raise DownloadError(f"获取分 P 信息失败: {payload.get('message', payload)}")
+        raise DownloadError(f"获取分 P 信息失败: {payload.get('message') or payload.get('code')}")
     return payload["data"]
 
 
@@ -91,14 +120,15 @@ def get_playurl(video_kind: str, video_id: str, cid: int, quality: int, page_url
         headers["Cookie"] = cookie
     payload = request_json(url, headers)
     if payload.get("code") != 0 or not payload.get("data"):
-        raise DownloadError(f"获取视频地址失败: {payload.get('message', payload)}")
+        raise DownloadError(f"获取视频地址失败: {payload.get('message') or payload.get('code')}")
     return payload["data"]
 
 
-def safe_filename(value: str, fallback: str) -> str:
+def safe_filename(value: str, fallback: str, max_bytes: int = 255) -> str:
     value = re.sub(r"[\\/:*?\"<>|\x00-\x1f]", "_", value).strip(" .")
     value = re.sub(r"\s+", " ", value)
-    return (value[:120] or fallback).strip(" .")
+    stem = (value[:120] or fallback).encode("utf-8")
+    return stem[:max_bytes].decode("utf-8", "ignore").rstrip(" .")
 
 
 def media_urls(playurl: dict) -> list[str]:
@@ -121,20 +151,17 @@ def probe_size(urls: list[str], page_url: str, cookie: str | None) -> int:
     headers = {"User-Agent": USER_AGENT, "Referer": page_url, "Range": "bytes=0-0"}
     if cookie:
         headers["Cookie"] = cookie
-    last_error: Exception | None = None
-    for url in urls:
-        try:
-            with urlopen(Request(url, headers=headers), timeout=30) as response:
-                content_range = response.headers.get("Content-Range", "")
-                match = CONTENT_RANGE_RE.fullmatch(content_range.strip())
-                if match and match.group(3) != "*":
-                    return int(match.group(3))
-                content_length = response.headers.get("Content-Length")
-                if response.status == 200 and content_length:
-                    return int(content_length)
-        except (HTTPError, URLError, TimeoutError) as exc:
-            last_error = exc
-    raise DownloadError(f"无法确定媒体大小: {last_error or 'CDN 未返回 Content-Range'}")
+
+    def read_size(response):
+        if response.status == 206:
+            match = re.fullmatch(r"bytes 0-0/([0-9]+)", response.headers.get("Content-Range", "").strip())
+            if match:
+                return int(match[1])
+        if response.status == 200 and response.headers.get("Content-Length"):
+            return int(response.headers["Content-Length"])
+        raise DownloadError("无法确定媒体大小")
+
+    return read_response(urls, headers, read_size)
 
 
 def download_parallel(
@@ -146,83 +173,101 @@ def download_parallel(
     workers: int,
     chunk_size: int,
     show_progress: bool,
+    force: bool = False,
 ) -> float:
     if size <= 0:
         raise DownloadError("媒体大小无效")
-    part = output.with_name(output.name + ".part")
     output.parent.mkdir(parents=True, exist_ok=True)
-    if part.exists():
-        part.unlink()
-
     chunks = [(start, min(start + chunk_size, size) - 1) for start in range(0, size, chunk_size)]
     progress_lock = Lock()
+    failed = Event()
     completed = 0
     started = time.perf_counter()
 
-    with part.open("wb") as handle:
-        handle.truncate(size)
-
-    def fetch_chunk(index: int, start: int, end: int) -> int:
+    def fetch_chunk(index: int, start: int, end: int) -> None:
         nonlocal completed
-        last_error: Exception | None = None
-        for attempt in range(3):
-            url = urls[(index + attempt) % len(urls)]
-            headers = {
-                "User-Agent": USER_AGENT,
-                "Referer": page_url,
-                "Accept": "*/*",
-                "Range": f"bytes={start}-{end}",
-            }
-            if cookie:
-                headers["Cookie"] = cookie
-            try:
-                with urlopen(Request(url, headers=headers), timeout=90) as response:
-                    if response.status != 206:
-                        raise DownloadError(f"CDN 对 Range 请求返回 HTTP {response.status}")
-                    content_range = response.headers.get("Content-Range", "")
-                    match = CONTENT_RANGE_RE.fullmatch(content_range.strip())
-                    if not match or int(match.group(1)) != start or int(match.group(2)) != end:
-                        raise DownloadError(f"CDN 返回了错误的 Content-Range: {content_range!r}")
-                    data = response.read(end - start + 1)
-                    if len(data) != end - start + 1:
-                        raise DownloadError(f"分片长度不符: 需要 {end - start + 1}，实际 {len(data)}")
-                with part.open("r+b") as handle:
-                    handle.seek(start)
-                    handle.write(data)
-                with progress_lock:
-                    completed += len(data)
-                    if show_progress:
-                        elapsed = max(time.perf_counter() - started, 1e-9)
-                        rate = completed / elapsed / 1024 / 1024
-                        print(
-                            f"\r下载中 {completed / size:6.1%}  {rate:,.2f} MiB/s  "
-                            f"({index + 1}/{len(chunks)} 分片)",
-                            end="",
-                            flush=True,
-                        )
-                return len(data)
-            except (HTTPError, URLError, TimeoutError, DownloadError) as exc:
-                last_error = exc
-                time.sleep(0.5 * (attempt + 1))
-        raise DownloadError(f"分片 {start}-{end} 下载失败: {last_error}")
+        if failed.is_set():
+            return
+        headers = {
+            "User-Agent": USER_AGENT,
+            "Referer": page_url,
+            "Range": f"bytes={start}-{end}",
+        }
+        if cookie:
+            headers["Cookie"] = cookie
 
-    try:
+        def read_chunk(response):
+            if response.status != 206:
+                raise DownloadError(f"CDN 对 Range 请求返回 HTTP {response.status}")
+            if response.headers.get("Content-Range", "").strip() != f"bytes {start}-{end}/{size}":
+                raise DownloadError("CDN 返回了错误的 Content-Range")
+            length = end - start + 1
+            data = response.read(length)
+            if len(data) != length:
+                raise DownloadError(f"分片长度不符: 需要 {length}，实际 {len(data)}")
+            return data
+
+        try:
+            data = read_response(urls, headers, read_chunk, offset=index, timeout=90)
+            with part.open("r+b") as handle:
+                handle.seek(start)
+                if handle.write(data) != len(data):
+                    raise DownloadError("分片写入不完整")
+        except (DownloadError, OSError):
+            failed.set()
+            raise
+        with progress_lock:
+            completed += len(data)
+            if show_progress:
+                elapsed = max(time.perf_counter() - started, 1e-9)
+                rate = completed / elapsed / 1024 / 1024
+                print(
+                    f"\r下载中 {completed / size:6.1%}  {rate:,.2f} MiB/s  "
+                    f"({index + 1}/{len(chunks)} 分片)",
+                    end="",
+                    flush=True,
+                )
+
+    with TemporaryDirectory(dir=output.parent) as staging:
+        part = Path(staging) / "video.part"
+        part.touch()
+        if not force and os.name != "nt":
+            # Fail before transferring media if no-clobber publication is unavailable.
+            try:
+                os.link(part, Path(staging) / "link-test")
+            except OSError as exc:
+                raise DownloadError("无法安全发布文件，请选择支持硬链接的输出目录") from exc
         with ThreadPoolExecutor(max_workers=max(1, min(workers, len(chunks)))) as pool:
             futures = [pool.submit(fetch_chunk, i, start, end) for i, (start, end) in enumerate(chunks)]
             for future in as_completed(futures):
                 future.result()
-    except Exception:
-        part.unlink(missing_ok=True)
-        raise
-
-    if show_progress:
-        print()
-    os.replace(part, output)
+        if show_progress:
+            print()
+        if completed != size or part.stat().st_size != size:
+            raise DownloadError("下载文件大小不符")
+        if force:
+            os.replace(part, output)
+        else:
+            # A hard link publishes the complete file only if the name is still free.
+            try:
+                if os.name == "nt":  # On Windows rename fails if the target already exists.
+                    os.rename(part, output)
+                else:
+                    os.link(part, output)
+            except FileExistsError as exc:
+                raise DownloadError(f"输出文件已存在（使用 --force 覆盖）: {output}") from exc
     return time.perf_counter() - started
 
 
+class ArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        if "--json" in sys.argv:
+            raise DownloadError("命令行参数无效，请查看 --help")
+        super().error(message)
+
+
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="下载可访问的 Bilibili 视频（并行 Range 请求）")
+    parser = ArgumentParser(description="下载可访问的 Bilibili 视频（并行 Range 请求）")
     parser.add_argument("url", help="Bilibili 视频 URL、BV 号或 AV 号")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR, help=f"输出目录（默认: {DEFAULT_OUTPUT_DIR}）")
     parser.add_argument("--output", type=Path, help="输出文件路径；指定后覆盖 --output-dir 和自动文件名")
@@ -237,14 +282,15 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
-    args = parse_args()
     started = time.perf_counter()
     try:
+        args = parse_args()
         if args.workers < 1 or args.chunk_size_mib < 1:
             raise DownloadError("--workers 和 --chunk-size-mib 必须为正数")
         video_kind, video_id = identify_video(args.url)
         parsed = urlparse(args.url)
-        page_url = args.url if parsed.scheme else f"https://www.bilibili.com/video/{video_id}/"
+        reference = f"av{video_id}" if video_kind == "aid" else video_id
+        page_url = f"https://www.bilibili.com/video/{reference}/"
         cookie = args.cookie
         pages = get_pages(video_kind, video_id, page_url, cookie)
         requested_page = args.page
@@ -271,13 +317,12 @@ def main() -> int:
         if size <= 0:
             size = probe_size(urls, page_url, cookie)
         actual_quality = int(playurl.get("quality") or args.quality)
-        filename = f"{video_id}_{requested_page:02d}_{safe_filename(title, video_id)}.mp4"
-        output = args.output or (args.output_dir / filename)
+        prefix = f"{video_id}_{requested_page:02d}_"
+        name = safe_filename(title, video_id, 255 - len(prefix) - len(".mp4"))
+        output = args.output or (args.output_dir / f"{prefix}{name}.mp4")
         if output.exists() and not args.force:
             raise DownloadError(f"输出文件已存在（使用 --force 覆盖）: {output}")
-        if args.as_json:
-            show_progress = False
-        else:
+        if not args.as_json:
             print(f"标题: {title}")
             print(f"清晰度: qn={actual_quality}，大小: {size / 1024 / 1024:.2f} MiB")
             print(f"并发: {args.workers}，分片: {args.chunk_size_mib} MiB")
@@ -291,6 +336,7 @@ def main() -> int:
             args.workers,
             args.chunk_size_mib * 1024 * 1024,
             show_progress=not args.as_json,
+            force=args.force,
         )
         total_seconds = time.perf_counter() - started
         result = {
@@ -312,11 +358,17 @@ def main() -> int:
             print(f"完成：{output}")
             print(f"下载耗时: {transfer_seconds:.3f} 秒；总耗时: {total_seconds:.3f} 秒；平均速度: {result['average_mib_per_second']:.3f} MiB/s")
         return 0
-    except DownloadError as exc:
-        if args.as_json:
-            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+    except (DownloadError, OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        if isinstance(exc, DownloadError):
+            error = str(exc)
+        elif isinstance(exc, OSError):
+            error = f"文件操作失败: {exc.strerror or type(exc).__name__}"
         else:
-            print(f"错误: {exc}", file=sys.stderr)
+            error = f"输入或 API 数据无效: {type(exc).__name__}"
+        if "--json" in sys.argv:
+            print(json.dumps({"ok": False, "error": error}, ensure_ascii=False))
+        else:
+            print(f"错误: {error}", file=sys.stderr)
         return 1
 
 
