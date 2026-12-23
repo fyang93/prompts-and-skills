@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -466,6 +466,107 @@ test("a quoted attachment download failure is isolated from the text request", a
       sourceMessageId: "om_image", error: "download_failed" }]);
     assert(!JSON.stringify(prepared).includes("secret SDK detail"));
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+const fileMessage: IncomingMessage = { id: "attachment", userId: "ou_1", chatId: "oc_1", text: "read",
+  resourceReferences: [{ key: "key", name: "a.pdf", type: "file", apiType: "file" }] };
+
+function stalledStream() {
+  let began!: () => void;
+  const reading = new Promise<void>(resolve => { began = resolve; });
+  // Even destroy() cannot resolve a pending next() inside Readable.from().
+  const stream = Readable.from((async function* () {
+    yield Buffer.from("partial");
+    began();
+    await new Promise<void>(() => {});
+  })());
+  return { stream, reading };
+}
+
+test("an idle resource stream times out, leaves no cache entry and allows retry", { timeout: 5000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "lark-stalled-"));
+  const fake = fakeSdk(), stalled = stalledStream();
+  const transport = new LarkTransport(config, undefined, fake.sdk, root);
+  const original = fake.messageResource.get;
+  fake.messageResource.get = async () => ({ headers: {}, getReadableStream: () => stalled.stream });
+  (t.mock.timers as any).enable({ apis: ["setTimeout"] });
+  try {
+    const pending = transport.prepareMessage(fileMessage);
+    await stalled.reading;
+    t.mock.timers.tick(30_000);
+    assert.equal((await pending).attachments?.[0].status, "failed");
+    assert(stalled.stream.destroyed);
+    assert.deepEqual(await readdir(root), []);
+    fake.messageResource.get = original;
+    assert.equal((await transport.prepareMessage(fileMessage)).attachments?.[0].status, "ready");
+  } finally { stalled.stream.destroy(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("/stop releases a stalled quote lookup and late SDK failures never retry", { timeout: 5000 }, async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "lark-quote-stop-"));
+  const cfg: BotConfigV2 = { ...config, version: 2, adminId: "ou_1", allowlist: [], pushTarget: null, commands: {} };
+  await writePrivateJson(join(stateDir, "config.json"), cfg);
+  const fake = fakeSdk(), transport = new LarkTransport(cfg, undefined, fake.sdk);
+  let began!: () => void, fail!: () => void, attempts = 0;
+  const started = new Promise<void>(resolve => { began = resolve; });
+  fake.api.get = () => new Promise((_, reject) => {
+    attempts++; fail = () => reject(Error("late failure")); began();
+  });
+  const prompts: string[] = [];
+  const bot = new BotController({ config: cfg, stateDir, transport,
+    workers: { async open() { return { async run(text) { prompts.push(text); }, async close() {} }; }, async close() {} } });
+  const message = { id: "quote", userId: "ou_1", chatId: "oc_1", text: "explain" };
+  try {
+    const starting = bot.start(); await fake.ready(); await starting;
+    await bot.receive({ ...message, parentMessageId: "parent" }); await started;
+    await bot.receive({ ...message, id: "stop", text: "/stop" });
+    await bot.receive({ ...message, id: "next", text: "next" });
+    await bot.drain();
+    assert.deepEqual(prompts, ["next"]);
+    fail();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(attempts, 1);
+  } finally { fail?.(); await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
+});
+
+test("/stop and terminal SDK errors abort stalled streams and unblock the controller", { timeout: 5000 }, async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "lark-disconnect-"));
+  const cfg: BotConfigV2 = { ...config, version: 2, adminId: "ou_1", allowlist: [], pushTarget: null, commands: {} };
+  await writePrivateJson(join(stateDir, "config.json"), cfg);
+  const cache = join(stateDir, "attachments");
+  const fake = fakeSdk(), transport = new LarkTransport(cfg, undefined, fake.sdk, cache);
+  let stalled = stalledStream(), stops = 0;
+  fake.messageResource.get = async () => ({ headers: {}, getReadableStream: () => stalled.stream });
+  const prompts: string[] = [];
+  const bot = new BotController({ config: cfg, stateDir, transport, onStopped: () => { stops++; },
+    workers: { async open() { return { async run(text) { prompts.push(text); }, async close() {} }; }, async close() {} } });
+  try {
+    const starting = bot.start(); await fake.ready(); await starting;
+    await bot.receive(fileMessage);
+    await stalled.reading;
+    await bot.receive({ ...fileMessage, id: "stop", text: "/stop" });
+    await bot.receive({ ...fileMessage, id: "next", text: "next", resourceReferences: undefined });
+    await bot.drain();
+    assert(stalled.stream.destroyed);
+    assert.deepEqual(prompts, ["next"]);
+    assert.deepEqual(await readdir(cache), []);
+    stalled = stalledStream();
+    await bot.receive({ ...fileMessage, id: "again" });
+    await stalled.reading;
+    fake.reconnecting();
+    assert.equal(bot.status.active, true);
+    fake.error();
+    fake.error(); fake.reconnected();
+    assert.equal(bot.status.active, false);
+    assert.equal(bot.status.connection, "stopped");
+    await bot.stop();
+    assert(stalled.stream.destroyed);
+    assert.deepEqual(await readdir(cache), []);
+    assert.equal(stops, 1);
+    assert.deepEqual(fake.calls.reply.map(call => call.path.message_id), ["stop", "again"]);
+    assert.match(fake.calls.reply[1].data.content, /未执行/);
+    assert.deepEqual(fake.calls.close, [{ force: true }]);
+  } finally { stalled.stream.destroy(); await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 
 test("rejects a pending start on SDK failure or explicit stop and cleans up", async () => {

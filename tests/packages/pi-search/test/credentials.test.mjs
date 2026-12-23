@@ -17,6 +17,27 @@ test("local status follows credential precedence; anonymous routes ignore keys",
     assert.deepEqual(credential(id, config, pi, env), { label: "Key free" });
 });
 
+test("DeepSeek defers dynamic keys to Pi only at request time", async (t) => {
+  const env = process.env;
+  process.env = { ...env, DEEPSEEK_API_KEY: "" };
+  t.after(() => { process.env = env; });
+  const get = t.mock.fn(async () => "resolved-key");
+  const modelRegistry = { getApiKeyForProvider: get };
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json({ results: [] }));
+  for (const stored of [() => undefined, () => ({ type: "api_key", key: "!command" })]) {
+    const status = credential("deepseek", {}, stored);
+    assert.match(status.label, /Pi/);
+    assert.equal(status.key, undefined);
+    await lookup("deepseek", "query", 1, {}, { stored, modelRegistry });
+    assert.equal(request.mock.calls.at(-1).arguments[1].headers.authorization, "Bearer resolved-key");
+  }
+  await lookup("deepseek", "query", 1, { apiKeys: { deepseek: "direct" } }, { modelRegistry });
+  assert.equal(request.mock.calls.at(-1).arguments[1].headers.authorization, "Bearer direct");
+  assert.deepEqual(get.mock.calls.map((call) => call.arguments), [["deepseek"], ["deepseek"]]);
+  await assert.rejects(lookup("deepseek", "query", 1, {}, {}), /Missing key/);
+  assert.equal(request.mock.callCount(), 3);
+});
+
 test("Credits uses one official Responses request and never Codex auth", async (t) => {
   const url = "https://example.org/release";
   const mock = t.mock.method(globalThis, "fetch", async () =>

@@ -43,5 +43,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: npm ci --prefix packages
+      - run: echo "$GITHUB_WORKSPACE/packages/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: pi --version
       - run: node --test tests/skills/agent-delegation/*.test.mts
       - run: python3 -m unittest discover -s tests

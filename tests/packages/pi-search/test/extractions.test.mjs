@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
 import { EventEmitter } from "node:events";
 import https from "node:https";
 import { extractionFiles } from "../../../../packages/pi-search/src/extractions.mjs";
@@ -121,6 +123,42 @@ test("file failure does not lose evidence or trigger a different reader", async 
   const view = await readPage({ url }, config, null, async () => "success ".repeat(100), files);
   assert.match(view, /success/);
   assert.equal(fileOf(view), undefined);
+});
+
+test("a repeated session start discards files and cached pages even without shutdown", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-search-test-"));
+  const env = process.env;
+  process.env = { ...env, HOME: home, PI_CODING_AGENT_DIR: home, TMPDIR: home };
+  t.after(() => {
+    process.env = env;
+    rmSync(home, { recursive: true, force: true });
+  });
+  const { default: register } = await import("../../../../packages/pi-search/index.ts");
+  const events = {}, tools = {};
+  register({
+    on(name, fn) { events[name] = fn; },
+    registerTool(tool) { tools[tool.name] = tool; },
+    registerCommand() {},
+  });
+  const get = t.mock.method(https, "get", (_, options, respond) => {
+    const response = Readable.from([Buffer.from("body text")]);
+    response.statusCode = 200;
+    response.headers = { "content-type": "text/plain" };
+    respond(response);
+    return response;
+  });
+  const spill = async () => fileOf((await tools.read_page.execute("", { url, limit: 4 })).content[0].text);
+  await events.session_start();
+  const first = await spill();
+  assert.ok(existsSync(first));
+  await events.session_start();
+  assert.ok(!existsSync(dirname(first)));
+  const next = await spill();
+  assert.notEqual(dirname(next), dirname(first));
+  assert.ok(existsSync(next));
+  assert.equal(get.mock.callCount(), 2);
+  await events.session_shutdown();
+  assert.ok(!existsSync(dirname(next)));
 });
 
 test("concurrent files stay bounded and isolated, and closing one session leaves others intact", async (t) => {

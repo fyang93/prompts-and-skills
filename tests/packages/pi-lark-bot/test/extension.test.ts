@@ -461,6 +461,31 @@ test("local commands only inspect access and push target; no approval or target 
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
+test("terminal transport loss releases ownership and automatically starts a fresh listener", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "lark-disconnect-"));
+  const h = harness(cwd);
+  let disconnect!: () => void;
+  const start = t.mock.method(LarkTransport.prototype, "start", async (_receive: unknown, onDisconnect: () => void) => {
+    disconnect = onDisconnect;
+  });
+  try {
+    const dir = await prepareState(cwd, ".pi");
+    await writePrivateJson(join(dir, "config.json"), linked);
+    await h.handlers.get("session_start")({}, h.ctx);
+    const endpoint = join(dir, "push-endpoint.json");
+    const first = await readPrivateJson(endpoint) as { ownerToken: string };
+    disconnect();
+    await waitForAsync(async () => (await inspectLock(dir)).state === "none" && !(await readdir(dir)).includes("push-endpoint.json"));
+    assert.equal(h.statuses.at(-1), undefined);
+    await waitForAsync(async () => start.mock.callCount() === 2 && !!(await inspectLock(dir)).peer);
+    assert.notEqual((await readPrivateJson(endpoint) as { ownerToken: string }).ownerToken, first.ownerToken);
+    assert.equal(h.statuses.at(-1), "🐤 Feishu");
+  } finally {
+    await h.handlers.get("session_shutdown")({}, h.ctx);
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
 test("self-stopped listener releases lock and push endpoint; repair allows restart and takeover", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "lark-self-stop-"));
   let starts = 0;

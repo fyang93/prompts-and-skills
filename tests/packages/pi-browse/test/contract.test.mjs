@@ -101,6 +101,16 @@ test("only explicitly staged single files can be sent to the page",async t=>{
   symlinkSync(root+"/file",root+"/link");
   assert.equal(staged("file",root),"YWJj");
   for(const name of ["link","../file",root+"/file",".secret"]) assert.throws(()=>staged(name,root));
+
+  // Simulate swapping in a different regular file after the path check.
+  const {default:fs}=await import("node:fs");
+  const {syncBuiltinESMExports}=await import("node:module");
+  const open=fs.openSync;
+  writeFileSync(root+"/other","private");
+  const mock=t.mock.method(fs,"openSync",(file,flags)=>open(file===root+"/file"?root+"/other":file,flags));
+  syncBuiltinESMExports();
+  try { assert.throws(()=>staged("file",root),/changed/); }
+  finally { mock.mock.restore(); syncBuiltinESMExports(); }
 });
 
 test("lost single actions share the tab gate with batches, not their progress slots",async()=>{

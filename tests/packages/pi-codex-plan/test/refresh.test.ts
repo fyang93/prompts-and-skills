@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import timers from "node:timers";
 import extension from "../../../../packages/pi-codex-plan/src/index.ts";
+import { sharedRefresh } from "../../../../packages/pi-codex-plan/src/shared.ts";
 import { formatResetWindow } from "../../../../packages/pi-codex-plan/src/quota.ts";
 
 async function setup(t: TestContext) {
@@ -56,6 +58,7 @@ async function setup(t: TestContext) {
 		let widget: string[] | undefined;
 		let tick: () => void;
 		const notifications: string[] = [];
+		const levels: string[] = [];
 		let closed = false;
 		let staleReads = 0;
 		const ui = {
@@ -68,7 +71,10 @@ async function setup(t: TestContext) {
 				return choice;
 			},
 			editor: async () => paste,
-			notify: (message: string) => notifications.push(message),
+			notify: (message: string, level: string) => {
+				notifications.push(message);
+				levels.push(level);
+			},
 		};
 		const ctx = {
 			hasUI: true,
@@ -92,7 +98,7 @@ async function setup(t: TestContext) {
 			completions: () => commands.get("codex").getArgumentCompletions("").map((item: { value: string }) => item.value),
 			widget: () => widget,
 			request: (provider: string, api: string) => handlers.get("before_provider_request")({ payload: { stream: true } }, { model: { provider, api } }),
-			notifications,
+			notifications, levels,
 			start: async () => { await handlers.get("session_start")({}, ctx); tick = poll; await settle(); },
 			turn: async () => { handlers.get("agent_end")({}, ctx); await settle(); },
 			tick: async () => { tick(); await settle(); },
@@ -305,6 +311,60 @@ test("spent grants stay hidden across sessions and quota resets without rechecki
 	assert.equal(chrome.calls, 1);
 });
 
+for (const failure of ["disconnect", "server error", "invalid response"]) {
+	test(`lost redemption result (${failure}) warns and rechecks without repeating the POST`, async t => {
+		const app = await setup(t);
+		const s = app.session();
+		t.mock.method(s.ui, "select", async (_title: string, options: string[]) => options.at(-1));
+		const attempts: RequestInit[] = [];
+		let lists = 0, usages = 0;
+		app.respond((url, init) => {
+			if (url.endsWith("/consume")) {
+				attempts.push(init!);
+				if (failure === "disconnect") throw Error("connection lost");
+				if (failure === "server error") return new Response("", { status: 503 });
+				return Response.json({ code: "unexpected" });
+			}
+			if (url.endsWith("/rate-limit-reset-credits")) {
+				lists++;
+				return Response.json({ credits: Array.from({ length: attempts.length ? 1 : 2 }, (_, id) => ({ id: String(id), status: "available" })) });
+			}
+			if (url.endsWith("/wham/usage")) {
+				usages++;
+				return Response.json({ rate_limit: { primary_window: { used_percent: 2, limit_window_seconds: 18_000 } } });
+			}
+			return Response.json({ events: [] });
+		});
+		await s.command("reset");
+		assert.equal(s.levels.at(-1), "warning");
+		assert.match(s.notifications.join(" "), /unknown/i);
+		assert.doesNotMatch(s.notifications.join(" "), /Reset applied/i);
+		assert.deepEqual([attempts.length, lists, usages], [1, 2, 1]);
+		assert.equal(attempts[0].method, "POST");
+		assert.equal(attempts[0].redirect, "error");
+		assert.match(s.widget()![0], /2%.*1 reset/);
+	});
+}
+
+test("a confirmed redemption and a failed follow-up check are reported separately", async t => {
+	const app = await setup(t);
+	const s = app.session();
+	t.mock.method(s.ui, "select", async (_title: string, options: string[]) => options.at(-1));
+	let posts = 0;
+	app.respond(url => {
+		if (url.endsWith("/consume")) {
+			posts++;
+			return Response.json({ code: "reset" });
+		}
+		return posts ? new Response("", { status: 500 }) : Response.json({ credits: [{ id: "one", status: "available" }] });
+	});
+	await s.command("reset");
+	assert.equal(posts, 1);
+	assert.match(s.notifications[0], /Reset applied/);
+	assert.equal(s.levels.at(-1), "warning");
+	assert.match(s.notifications.at(-1)!, /Could not verify/);
+});
+
 test("/codex detects a top-up and resumes automatic balance checks", async t => {
 	const { app, first, chrome, spent } = await spentSession(t);
 	chrome.set(spent + "\nNov 10, 2026 Available $5.00 / $5.00 -");
@@ -431,6 +491,112 @@ test("/codex always queries the backend, and a crashed session's lock is taken o
 	assert.match(second.widget()![0], /50%/);
 });
 
+test("a live refresh still owns its lock after 30 seconds", async t => {
+	const app = await setup(t);
+	const a = sharedRefresh<{ count: number }>("slow");
+	const b = sharedRefresh<{ count: number }>("slow");
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	let calls = 0;
+	const fetcher = async () => {
+		calls++;
+		started.resolve();
+		await release.promise;
+		return { view: { count: calls } };
+	};
+	const first = a.refresh("acct", 60_000, fetcher);
+	await started.promise;
+	app.advance(35_000);
+	const second = b.refresh("acct", 60_000, fetcher);
+	await new Promise(resolve => setTimeout(resolve, 50));
+	release.resolve();
+	const results = await Promise.all([first, second]);
+	assert.equal(calls, 1);
+	assert.deepEqual(results.map(r => r.view?.count), [1, 1]);
+});
+
+test("a displaced refresher cannot publish a stale snapshot or release a replacement lock", async t => {
+	const app = await setup(t);
+	const lock = join(app.dir, "slow.lock");
+	const replacement = String(app.now() + 1);
+	await sharedRefresh("slow").refresh("acct", 0, async () => {
+		await rm(lock, { recursive: true });
+		await writeFile(lock, replacement);
+		return { view: {} };
+	});
+	assert.equal(await readFile(lock, "utf8"), replacement);
+	assert.deepEqual((await readdir(app.dir)).sort(), ["auth.json", "slow.lock"]);
+});
+
+for (const legacy of [false, true]) {
+	test(`delayed stale-lock cleanup cannot remove the winning refresher (legacy: ${legacy})`, async t => {
+		const app = await setup(t);
+		const lock = join(app.dir, "race.lock");
+		const stale = app.now() - 90_000;
+		// Even a still-live PID cannot keep an abandoned lease alive.
+		if (legacy) await writeFile(lock, `${stale}:${process.pid}:legacy`);
+		else {
+			await mkdir(lock);
+			await writeFile(join(lock, `${stale}-${process.pid}-00000000-0000-4000-8000-000000000000`), "");
+		}
+		const resume = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		let paused = false, resumed = false, calls = 0;
+		t.mock.method(fs, "unlink", async (path: string) => {
+			if (paused) return unlink(path);
+			paused = true;
+			await resume.promise;
+			try { await unlink(path); } finally { resumed = true; }
+		});
+		const run = () => sharedRefresh("race").refresh("acct", 60_000, async () => {
+			calls++;
+			await finish.promise;
+			return { view: { calls } };
+		});
+		const first = run();
+		try {
+			await t.waitFor(() => assert.ok(paused));
+			const second = run();
+			await t.waitFor(() => assert.equal(calls, 1));
+			const winner = await readdir(lock);
+			assert.equal(winner.length, 1);
+			resume.resolve();
+			await t.waitFor(() => assert.ok(resumed));
+			assert.deepEqual(await readdir(lock), winner);
+			finish.resolve();
+			assert.deepEqual((await Promise.all([first, second])).map(r => r.fetched), [false, true]);
+			assert.equal(calls, 1);
+		} finally {
+			resume.resolve();
+			finish.resolve();
+		}
+	});
+}
+
+test("a slow fetch renews its lease and retries a transient release failure", async t => {
+	const app = await setup(t);
+	const lock = join(app.dir, "slow.lock");
+	let renew!: () => void;
+	t.mock.method(timers, "setInterval", (callback: () => void) => {
+		renew = callback;
+		return { unref() {} };
+	});
+	let attempts = 0;
+	t.mock.method(fs, "unlink", async (path: string) => {
+		if (++attempts === 1) throw Error("temporarily busy");
+		await unlink(path);
+	});
+	await sharedRefresh("slow").refresh("acct", 0, async () => {
+		const before = await readdir(lock);
+		app.advance(30_000);
+		renew();
+		await t.waitFor(async () => assert.notDeepEqual(await readdir(lock), before));
+		return { view: {} };
+	});
+	assert.equal(attempts, 2);
+	assert.deepEqual((await readdir(app.dir)).sort(), ["auth.json", "slow.json"]);
+});
+
 test("logging out hides the line and reports it", async (t) => {
 	const app = await setup(t);
 	const first = app.session();
@@ -459,24 +625,107 @@ test("a 403 response shows unavailable instead of login expired", async (t) => {
 	assert.equal(s.widget()![0], "Codex │ unavailable");
 });
 
-test("a 401 response retries once when a newer token is available", async (t) => {
+for (const chrome of [false, true]) {
+	test(`/codex warns on failed usage even with cached data (Chrome: ${chrome})`, async t => {
+		const app = await setup(t);
+		const s = app.session();
+		await s.command();
+		s.notifications.length = 0;
+		if (chrome) await writeFile(join(app.dir, "codex-plan-chrome"), "browse:0000000000000000");
+		app.respond(() => new Response("", { status: 500 }));
+		await s.command();
+		await t.waitFor(() => assert.ok(s.notifications.length));
+		assert.equal(s.levels.at(-1), "warning");
+		assert.match(s.notifications[0], /limits.*unavailable/i);
+		assert.doesNotMatch(s.notifications.join(" "), /limits refreshed|0 banked/i);
+	});
+}
+
+test("failed card lookup is neither zero nor the previous count", async t => {
 	const app = await setup(t);
-	let calls = 0;
-	app.setProviderAuth(async () => ({ auth: { apiKey: calls++ === 0 ? "stale-token" : "fresh-token" } }));
+	let failed = false;
+	app.respond(url => url.endsWith("/wham/usage") ? Response.json({ plan_type: "pro" })
+		: failed ? new Response("", { status: 500 }) : Response.json({ credits: [{ status: "available" }] }));
+	const s = app.session();
+	await s.command();
+	assert.match(s.widget()![0], /1 reset/);
+	failed = true;
+	await s.command();
+	assert.equal(s.levels.at(-1), "warning");
+	assert.match(s.notifications.at(-1)!, /reset.*unavailable/i);
+	assert.doesNotMatch(s.notifications.at(-1)!, /[01] banked/);
+	assert.doesNotMatch(s.widget()![0], /1 reset/);
+});
+
+for (const both of [true, false]) {
+	test(`a 401 retries quota and cards with the new token and shares that snapshot (both rejected: ${both})`, async t => {
+		const app = await setup(t);
+		let calls = 0;
+		app.setProviderAuth(async () => ({ auth: { apiKey: calls++ === 0 ? "stale-token" : "fresh-token" } }));
+		const expiry = app.now() + 3 * 86_400_000;
+		app.respond((url, init) => {
+			if (url.startsWith("https://aihot.news/")) return Response.json({ events: [] });
+			const usage = url.endsWith("/wham/usage");
+			const fresh = new Headers(init?.headers).get("Authorization") === "Bearer fresh-token";
+			if (!fresh && (both || !usage)) return new Response("expired", { status: 401 });
+			return Response.json(usage
+				? { rate_limit: { primary_window: { used_percent: fresh ? 12 : 99, limit_window_seconds: 18_000 } } }
+				: { credits: [{ status: "available", expires_at: new Date(expiry).toISOString() }] });
+		});
+		const first = app.session();
+		await first.command();
+		assert.match(first.widget()![0], /12%.*1 reset/);
+		const saved = JSON.parse(await readFile(join(app.dir, "codex-plan-usage.json"), "utf8"));
+		assert.equal(saved.view.resetExpiresAt, expiry);
+		const second = app.session();
+		await second.start();
+		assert.equal(second.widget()![0], first.widget()![0]);
+		assert.equal(app.refreshes(), 2);
+	});
+}
+
+function mockRefreshDeadline(t: TestContext) {
+	const deadline = new AbortController();
+	const timeout = AbortSignal.timeout;
+	t.mock.method(AbortSignal, "timeout", (ms: number) => ms === 24_000 ? deadline.signal : timeout(ms));
+	return deadline;
+}
+
+test("the same deadline covers the quota retry and both card requests", async t => {
+	const app = await setup(t);
+	const deadline = mockRefreshDeadline(t);
+	let token = 0;
+	app.setProviderAuth(async () => ({ auth: { apiKey: String(++token) } }));
+	const signals: AbortSignal[] = [];
 	app.respond((url, init) => {
-		if (url.startsWith("https://aihot.news/")) return new Response(JSON.stringify({ schemaVersion: 1, events: [] }));
-		if (url.endsWith("/wham/usage")) {
-			const auth = (init?.headers as Record<string, string>)?.Authorization;
-			return auth === "Bearer fresh-token"
-				? new Response(JSON.stringify({ plan_type: "pro", rate_limit: { primary_window: { used_percent: 12, limit_window_seconds: 18_000, reset_after_seconds: 3600 } } }))
-				: new Response("expired", { status: 401 });
-		}
-		return new Response(JSON.stringify({ credits: [] }));
+		if (url.startsWith("https://aihot.news/")) return Response.json({ events: [] });
+		signals.push(init!.signal!);
+		if (signals.length === 4) deadline.abort();
+		return new Response("", { status: 401 });
 	});
 	const s = app.session();
-	await s.start();
-	assert.match(s.widget()![0], /12%/);
-	assert.doesNotMatch(s.widget()![0], /login expired/);
+	await s.command();
+	assert.equal(signals.length, 4);
+	assert.ok(signals.every(signal => signal.aborted));
+	assert.equal(s.levels.at(-1), "warning");
+	assert.match(s.notifications.at(-1)!, /login expired/);
+});
+
+test("a stuck credential recheck cannot hold the shared lock past the deadline", async t => {
+	const app = await setup(t);
+	const deadline = mockRefreshDeadline(t);
+	let authCalls = 0;
+	app.setProviderAuth(async () => {
+		if (++authCalls === 1) return { auth: { apiKey: "stale" } };
+		queueMicrotask(() => deadline.abort());
+		return new Promise<never>(() => {});
+	});
+	app.respond(() => new Response("", { status: 401 }));
+	const s = app.session();
+	await s.command();
+	assert.equal(authCalls, 2);
+	assert.equal(s.levels.at(-1), "warning");
+	assert.ok(!(await readdir(app.dir)).includes("codex-plan-usage.lock"));
 });
 
 test("a 401 response shows login expired", async (t) => {

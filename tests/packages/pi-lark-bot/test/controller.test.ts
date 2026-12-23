@@ -469,6 +469,44 @@ test("worker startup failures still get a reply without a preparation bubble", a
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test("terminal disconnect reports queued work in its own chat without replaying uncertain handoffs", { timeout: 5000 }, async () => {
+  const { dir, config } = await fixture("lark-disconnect-queue-");
+  const entered = deferred(), queued = deferred(), closed = deferred();
+  const calls: string[] = [];
+  let disconnect!: () => void;
+  const transport = Object.assign(new FakeTransport(), {
+    async start(_receive: unknown, lost?: () => void) { disconnect = lost!; },
+  });
+  const make = () => new BotController({ config, stateDir: dir, transport,
+    onStatus() { if (bot.status.queued === 3) queued.resolve(); },
+    workers: {
+      async open() { return { async run(text) {
+        calls.push(text);
+        if (text === "uncertain") { entered.resolve(); await closed.promise; throw Error("lost ack"); }
+      }, async close() {} }; },
+      async reset() { calls.push("reset"); },
+      async close() { closed.resolve(); },
+    },
+  });
+  let bot = make();
+  const messages = [msg("uncertain"), msg("waiting"), { ...msg("new"), text: "/new" }];
+  try {
+    await bot.start();
+    await bot.receive(messages[0]!); await entered.promise;
+    await bot.receive(msg("denied", "ou_guest"));
+    await bot.receive(messages[1]!); await bot.receive(messages[2]!); await queued.promise;
+    disconnect();
+    await bot.stop();
+    assert.deepEqual(transport.sends.map(s => [s.chat, s.reply]), [["chat_ou_a", "waiting"], ["chat_ou_a", "new"]]);
+    assert(transport.sends.every(s => /未执行/.test(s.text)));
+    bot = make(); await bot.start();
+    for (const message of messages) await bot.receive(message);
+    await bot.receive(msg("fresh")); await bot.drain();
+    assert.deepEqual(calls, ["uncertain", "fresh"]);
+    assert.equal(transport.sends.length, 2);
+  } finally { closed.resolve(); await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test("stop closes workers, skips queued work and is idempotent", async () => {
   const { dir, config } = await fixture("lark-controller-");
   const gate = deferred(); const began = deferred(); let closes = 0; let runs = 0;

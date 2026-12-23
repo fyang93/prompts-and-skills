@@ -259,10 +259,30 @@ test("eval pins the main world and never retries a lost or ambiguous result",asy
   }
 });
 
+test("trusted upload accepts only absolute native snapshots with the exact staged filename", async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis,"chrome");
+  t.after(()=>{if(original) Object.defineProperty(globalThis,"chrome",original);else delete globalThis.chrome;});
+  globalThis.chrome={extension:{isAllowedFileSchemeAccess:async()=>false}};
+  const debug=debugging({onDetach:{addListener(){}},onEvent:{addListener(){}}});
+  const value="报告 1.txt";
+  const run=(file,name=value)=>debug.run(1,"owner","https://example.test",
+    {op:"upload",trusted:true,file,value:name},async()=>{},async()=>"ok");
+  const root="C:\\Users\\王 五\\.upload-Ab1234\\";
+  for (const path of [root+value, "/private/.upload-Ab1234/"+value])
+    await assert.rejects(run(path),/does not allow/);
+  for (const path of [root+"wrong.txt", root+"..\\"+value, root.replace("Ab1234","short")+value,
+    root.slice(2)+value, root.replace("C:\\","C:")+value, root.replace("Users","..")+value,
+    root.replace("Users","mixed/path")+value, "\\\\server\\share\\.upload-Ab1234\\"+value,
+    "/private/../.upload-Ab1234/"+value, "//host/.upload-Ab1234/"+value])
+    await assert.rejects(run(path),/Missing native/);
+  for (const name of ["x:stream","NUL.txt","file.","..\\file","file/other",".hidden"])
+    await assert.rejects(run(root+name,name),/Missing native/);
+});
+
 test("trusted file selection fails closed on missing permission, wrong world, replacement or lost reply",async t=>{
   const original = Object.getOwnPropertyDescriptor(globalThis,"chrome");
   t.after(()=>{if(original) Object.defineProperty(globalThis,"chrome",original);else delete globalThis.chrome;});
-  for (const fault of ["permission","foreign","replacement","lost"]) {
+  for (const fault of ["permission","foreign","replacement","lost","windows"]) {
     globalThis.chrome={runtime:{id:"test"},extension:{isAllowedFileSchemeAccess:async()=>fault!=="permission"}};
     const contexts=new Set(),calls=[];
     const debug=debugging({
@@ -281,11 +301,21 @@ test("trusted file selection fails closed on missing permission, wrong world, re
         }
         if(method==="DOM.setFileInputFiles"){
           assert.equal(params.objectId,"file-input");
+          if (fault==="windows") {
+            assert.deepEqual(params.files,[cmd.file]);
+            return;
+          }
           throw Error("sensitive native /path/to/file");
         }
       }
     });
     const cmd={op:"upload",trusted:true,file:"/private/.upload-Ab1234/demo.txt",value:"demo.txt"};
+    if (fault==="windows") {
+      cmd.file="C:\\用户\\王 五\\.upload-Ab1234\\demo.txt";
+      assert.equal(await debug.run(1,"owner","https://example.test",cmd,async()=>{},async phase=>phase??"ok"),"confirm");
+      assert.equal(calls.filter(m=>m==="DOM.setFileInputFiles").length,1);
+      continue;
+    }
     await assert.rejects(debug.run(1,"owner","https://example.test",cmd,async()=>{},async phase=>{
       if(fault==="replacement"&&phase==="verifyUpload") throw Error("changed");
       return "ok";

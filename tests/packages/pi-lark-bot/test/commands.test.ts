@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { BotController } from "../../../../packages/pi-lark-bot/src/controller.ts";
 import { updateConfig, writePrivateJson } from "../../../../packages/pi-lark-bot/src/storage.ts";
-import type { BotConfigV2, BotTransport, IncomingMessage, ModelSpec, WorkerFactory } from "../../../../packages/pi-lark-bot/src/types.ts";
+import type { BotConfigV2, BotTransport, IncomingMessage, ModelSpec, WorkerEvent, WorkerFactory } from "../../../../packages/pi-lark-bot/src/types.ts";
 
 async function fixture(prefix: string, allowlist: string[]) {
   const stateDir = await mkdtemp(join(tmpdir(), prefix));
@@ -62,6 +62,85 @@ test("/new and /model are scoped to the sender's DM or the current group", async
     assert.deepEqual(models, [{ key: "ou_alice", model: "openai/fast" }]);
     assert(transport.sent.includes("已开启新的 Pi 会话。"));
     assert(transport.sent.some((text) => text.includes("当前模型：openai/fast") && text.includes("openai/default")));
+  } finally { await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
+});
+
+test("failed resets and model changes reply in-chat and leave the worker and picker live", async () => {
+  const { stateDir, config } = await fixture("lark-command-fail-", ["ou_user"]);
+  const replies: Array<{ chat: string; text: string; replyTo?: string }> = [], updates: string[] = [];
+  const transport = Object.assign(new Transport(), {
+    async send(chat: string, text: string, replyTo?: string) {
+      replies.push({ chat, text, replyTo });
+      return "progress";
+    },
+    async update(_id: string, text: string) { updates.push(text); },
+    async sendCard() { return "picker"; },
+    async updateCard() { updates.push("selected"); },
+  });
+  let emit!: (event: WorkerEvent) => void;
+  let fail = true;
+  const errors: unknown[] = [];
+  const bot = new BotController({ config, stateDir, transport, onError: error => errors.push(error),
+    availableModels: [{ provider: "p", id: "fast" }],
+    workers: {
+      async open() { return { async run(_text, send) { emit = send; }, async close() {} }; },
+      async reset() { throw new Error("private reset error"); },
+      async setModel() { if (fail) throw new Error("private model error"); },
+      async close() {},
+    },
+  });
+  const click = () => bot.handleModelCardAction("picker", "chat_ou_user", "ou_user", { action: "set_model", key: "p/fast" });
+  try {
+    await bot.start();
+    await bot.receive(message("work", "hello"));
+    await bot.receive(message("list", "/model"));
+    await bot.receive(message("reset", "/new"));
+    await bot.receive(message("change", "/model p/fast"));
+    await bot.drain();
+    await click();
+    assert.deepEqual(replies.map(r => r.replyTo), ["reset", "change", "picker"]);
+    assert(replies.every(r => r.chat === "chat_ou_user" && /失败/.test(r.text) && !r.text.includes("private")));
+    assert.equal(errors.length, 3);
+    emit({ type: "done", text: "still running" });
+    await bot.drain();
+    assert.deepEqual(updates, ["still running"]);
+    fail = false;
+    await click();
+    emit({ type: "done", text: "obsolete" });
+    await bot.drain();
+    assert.deepEqual(updates, ["still running", "selected"]);
+  } finally { await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
+});
+
+test("a failed /new or /model after pane closure drops the channel but keeps the picker retryable", async () => {
+  const { stateDir, config } = await fixture("lark-closed-channel-", ["ou_user"]);
+  let connected = false, interrupts = 0, selected = false;
+  const transport = Object.assign(new Transport(), {
+    async sendCard() { return "picker"; }, async updateCard() { selected = true; },
+  });
+  const failAfterClose = async () => { connected = false; throw Error("history write failed"); };
+  const bot = new BotController({ config, stateDir, transport, availableModels: [{ provider: "p", id: "fast" }],
+    workers: {
+      async open() {
+        connected = true;
+        return { isConnected: () => connected, async run() {}, async interrupt() { interrupts++; }, async close() {} };
+      },
+      reset: failAfterClose, async setModel() { if (connected) await failAfterClose(); }, async close() {},
+    },
+  });
+  try {
+    await bot.start();
+    for (const command of ["/new", "/model p/fast"]) {
+      await bot.receive(message("work" + command, "hello"));
+      await bot.receive(message("picker" + command, "/model"));
+      await bot.receive(message(command, command)); await bot.drain();
+      assert.match(transport.sent.at(-1)!, /失败/);
+      await bot.receive(message("stop" + command, "/stop")); await bot.drain();
+      assert.equal(interrupts, 0);
+      assert.equal(transport.sent.at(-1), "当前没有会话。");
+    }
+    await bot.handleModelCardAction("picker", "chat_ou_user", "ou_user", { action: "set_model", key: "p/fast" });
+    assert(selected);
   } finally { await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
 

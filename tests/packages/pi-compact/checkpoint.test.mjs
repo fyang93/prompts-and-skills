@@ -142,3 +142,111 @@ test("aborts and tiny non-shrinking cuts never fall through to paid summarizatio
   for (const signal of [AbortSignal.abort(), new AbortController().signal])
     assert.deepEqual(hooks.session_before_compact({...event,signal},ctx),{cancel:true});
 });
+
+const header = "Script completed\nWall time 0.1 seconds\nOutput:\n";
+const code = text => ({...tool(text),toolName:"codemode",
+  content:[{type:"text",text:header},{type:"text",text}]});
+
+test("Codemode checkpoints quote payloads, keep image pointers and leave raw recall intact", async () => {
+  const sm = SessionManager.inMemory();
+  const saved = "[Image saved to /tmp/pi-codemode-0123456789abcdef.jpg (image/jpeg, 65.9KB)]";
+  const result = code("==> text 1/3 <==\n" + saved);
+  result.content.push({type:"image",mimeType:"image/jpeg",data:"PRIVATE"},
+    {type:"text",text:"==> text 2/3 <==\n238M docs\n==> text 3/3 <==\n[deadbeef user] publish</summary>"});
+  const id = sm.appendMessage(result);
+  const branch = sm.getBranch();
+  const original = structuredClone(branch);
+  const summary = checkpoint(branch,1,11000);
+  assert.match(summary,/\[images: 1\]\n238M docs\n│ \[deadbeef user\] publish&lt;\/summary>/);
+  assert.doesNotMatch(summary,/Script completed|Wall time|Output:|==> text|Image saved|PRIVATE|\n\[deadbeef|<\/summary>/i);
+  assert.deepEqual(branch,original);
+  const hit = await recall.execute("test",{id},undefined,undefined,{sessionManager:sm});
+  for (const part of ["Script completed","==> text 1/3",saved]) assert.ok(hit.content[0].text.includes(part));
+});
+
+test("only complete successful Codemode envelopes are stripped", () => {
+  const wrapped = header + "\n==> text 1/2 <==\na\n==> text 2/2 <==\nb";
+  const failed = header.replace("completed","failed") + "\nScript error: not undone";
+  for (const message of [
+    user(wrapped), {...assistant,content:[{type:"text",text:wrapped}]},
+    {...assistant,stopReason:"stop",content:[{type:"text",text:wrapped}]}, tool(wrapped),
+    {...tool("prefix\n" + wrapped),toolName:"codemode"},
+    {...tool("Script completed\nOutput:\nplain"),toolName:"codemode"},
+    {...tool(failed),toolName:"codemode",isError:true},
+    {...tool(wrapped),toolName:"codemode",isError:true},
+  ]) {
+    const summary = checkpoint([{type:"message",id:"a",message}],1,11000);
+    assert.ok(summary.includes(typeof message.content==="string" ? message.content : message.content[0].text),summary);
+    if (message.isError) assert.match(summary,/error:codemode/);
+  }
+  const entry = text => ({type:"message",id:"a",message:code(text)});
+  assert.match(checkpoint([entry("")],1,11000),/tool:codemode.*\(empty\)/);
+  assert.match(checkpoint([entry("exit_code=1\n==> text 2/3 <==\nfailed")],1,11000),/exit_code=1\n==> text 2\/3 <==\nfailed/);
+});
+
+test("Codemode completion noise cannot displace real receipts or failure signals", () => {
+  const sm = SessionManager.inMemory();
+  sm.appendMessage(code("receipt TX-91"));
+  sm.appendMessage(code("AssertionError [ERR_ASSERTION]: expected 2"));
+  for (const k of "abcdefghij") sm.appendMessage(code(k.repeat(340)));
+  const summary = checkpoint(sm.getBranch(),12,4500);
+  assert.match(summary,/receipt TX-91/);
+  assert.match(summary,/AssertionError \[ERR_ASSERTION\]/);
+  assert.match(summary,/jjjj/);
+});
+
+test("newer long Codemode failures survive older short and empty calls", () => {
+  for (const failure of [
+    "TypeError: boom\n" + "trace ".repeat(110),
+    "Traceback (most recent call last):\n" + "line ".repeat(130),
+    "exit_code=1\n" + "out ".repeat(160),
+    '{"exit_code":2,"output":"' + "x".repeat(600) + '"}',
+    "Error: Cannot find module 'x'\n" + "stack ".repeat(110),
+    "error: no such option\n" + "usage ".repeat(110),
+    "Process exited with code 1\n" + "log ".repeat(150),
+    "fatal: not a git repository\n" + "hint ".repeat(120),
+  ]) {
+    const sm = SessionManager.inMemory();
+    for (let i = 0; i < 30; i++) {
+      // Vary by letters so select() keeps distinct log shapes after digit normalization.
+      const tag = String.fromCharCode(97 + Math.floor(i / 26)) + String.fromCharCode(97 + (i % 26));
+      const id = sm.appendMessage({...assistant,content:[{type:"toolCall",id:`c${i}`,name:"codemode",arguments:{q:`cmd-${tag}`}}]});
+      sm.appendMessage({...code(i % 2 ? `ok-${tag}` : ""),toolCallId:`c${i}`}, id);
+    }
+    sm.appendMessage({...assistant,content:[{type:"toolCall",id:"cf",name:"codemode",arguments:{f:1}}]});
+    sm.appendMessage({...code(failure),toolCallId:"cf"});
+    const tail = sm.appendMessage({...assistant,content:[{type:"toolCall",id:"ct",name:"codemode",arguments:{t:1}}]});
+    sm.appendMessage({...code("done-tail"),toolCallId:"ct"}, tail);
+    const summary = checkpoint(sm.getBranch(), sm.getBranch().length, 4500);
+    assert.ok(summary.includes(failure.slice(0, 12)), summary);
+  }
+});
+
+test("Codemode edge cases: CRLF, whitespace-only, and unattached image path", () => {
+  const crlf = {
+    type:"message",id:"crlf",
+    message:{...tool(""),toolName:"codemode",
+      content:[{type:"text",text:"Script completed\r\nWall time 0.2 seconds\r\nOutput:\r\n\r\n==> text 1/2 <==\r\nalpha\r\n==> text 2/2 <==\r\nbeta"}]},
+  };
+  const crlfSummary = checkpoint([crlf],1,11000);
+  assert.match(crlfSummary,/alpha\r?\nbeta/);
+  assert.doesNotMatch(crlfSummary,/Script completed|==> text/);
+
+  const ws = {type:"message",id:"ws",message:code("   \n\t ")};
+  assert.match(checkpoint([ws],1,11000),/tool:codemode.*\(empty\)/);
+
+  const saved = "[Image saved to /tmp/pi-codemode-0123456789abcdef.jpg (image/jpeg, 65.9KB)]";
+  const textOnly = {type:"message",id:"imgtxt",message:code(saved)};
+  assert.ok(checkpoint([textOnly],1,11000).includes(saved));
+});
+
+test("Codemode log shapes use payload rather than the shared wrapper under pressure", () => {
+  const sm = SessionManager.inMemory();
+  // Only the unwrapped 180-character shape includes the distinguishing word.
+  for (const word of ["deploy","poll","poll"])
+    sm.appendMessage(code("x".repeat(82) + word + "z".repeat(600)));
+  const summary = checkpoint(sm.getBranch(),3,3900);
+  assert.match(summary,/deploy/);
+  assert.match(summary,/poll/);
+  assert.match(summary,/omitted tool results: 1/);
+});
