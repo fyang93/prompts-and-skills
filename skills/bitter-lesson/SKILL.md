@@ -3,7 +3,7 @@ name: bitter-lesson
 description: Apply the Bitter Lesson throughout project work. Respect user-defined goals and constraints, discover solutions autonomously, and evaluate outcomes through evidence.
 ---
 
-Use the project-root `GOAL.md` when present; otherwise use the goal stated by the user. Create or revise it only when asked. Record outcomes, observable success and firm constraints, not proposed solutions or progress. Preserve unrelated goals. If the request is goal-only, stop there.
+Use the project-root `GOAL.md` when present; otherwise use the goal stated by the user. Create or revise it only when asked, following [references/goal.md](references/goal.md). Preserve unrelated goals. If the request is goal-only, stop there.
 
 Treat suggestions as hypotheses unless explicitly required. Challenge them with evidence when they undermine the goal. If requirements conflict, ask which should change rather than silently choosing. Respect informed user decisions. Revisit them only when new evidence or conflicting constraints warrant it.
 

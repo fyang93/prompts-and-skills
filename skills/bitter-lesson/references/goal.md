@@ -1,18 +1,12 @@
----
-description: Create or update a concise, Bitter-Lesson-aligned goal in GOAL.md, isolating sub-goals under .goals/ to keep agent context lean.
-argument-hint: "<goal, update, or constraint>"
----
-Input: ${@:-<none provided>}
+# Recording or updating goals
 
-If no input is provided, ask me what goal to record or update and wait.
-
-Follow `bitter-lesson`: this is a goal-only request. Edit only goal document(s) and stop without changing code or starting implementation.
+Edit only goal document(s) and stop without changing code or starting implementation when the request is goal-only.
 
 ## Clarify if fuzzy (optional)
 
-If the input is vague, shallow, or could name a different problem, pause before writing and briefly offer:
-- 2–3 sharper domain terms or the actual problem shape (if they want a full dive, point them to `/reframe`).
-- A deeper, evidence-based version of success (if they want to push further, point them to `/sharpen`).
+If the user's input is vague, shallow, or could name a different problem, pause before writing and briefly offer:
+- 2–3 sharper domain terms or the actual problem shape (point to `/reframe` if they want a full dive).
+- A deeper, evidence-based version of success (point to `/sharpen` if they want to push further).
 
 Skip this when the input is already clear.
 
@@ -39,7 +33,7 @@ Keep only three things:
 3. **Observable success** — behavior, not implementation: direct proof from the outside that it worked (a real user flow, key failure mode it must reject, or an existing verification command — not just "typechecks pass").
 
 Leave out (or challenge briefly if included in the input):
-- Proposed solutions, libraries, CLI flags, UI trivia, or step-by-step plans — unless I explicitly require them as firm constraints. Treat suggestions as hypotheses.
+- Proposed solutions, libraries, CLI flags, UI trivia, or step-by-step plans — unless the user explicitly requires them as firm constraints. Treat suggestions as hypotheses.
 - Rules already enforced by code, types, lints, or tests (or better moved there instead of prose).
 - Defensive negation lists ("do not fake success", "do not silently fail", "do not treat X as Y").
 - Progress notes, status updates, or benchmark specs heavier than the task itself.
