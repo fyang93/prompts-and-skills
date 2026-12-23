@@ -8,14 +8,19 @@ export function requireData(ok: unknown): asserts ok {
   if (!ok) throw new Error('session_unconfirmed');
 }
 
-export function bounded(path: string) {
+export function bounded(path: string, limit = 64 * 1024 * 1024, maxBytes?: number) {
   requireData(realpathSync(path) === path);
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const a = fstatSync(fd);
-    const limit = 8 * 1024 * 1024;
-    requireData(a.isFile() && a.size > 0 && a.size <= limit);
-    const bytes = Buffer.alloc(a.size);
+    requireData(a.isFile() && a.size > 0);
+    if (maxBytes !== undefined) {
+      requireData(Number.isSafeInteger(maxBytes) && maxBytes > 0 && maxBytes <= limit && a.size >= maxBytes);
+    } else {
+      requireData(a.size <= limit);
+    }
+    const length = maxBytes !== undefined ? maxBytes : a.size;
+    const bytes = Buffer.alloc(length);
     requireData(readSync(fd, bytes, 0, bytes.length, 0) === bytes.length);
     const b = lstatSync(path);
     requireData(a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.ctimeMs === b.ctimeMs && a.mtimeMs === b.mtimeMs);
@@ -47,15 +52,18 @@ function matches(input: string, expected: Task) {
 export function claudeLinks(previous: string | null = null) {
   const pendingTools = new Map<string, string>();
   const seen = new Set<string>();
-  function append(r: { uuid: string; type: string; parentUuid: string | null;
-    sourceToolAssistantUUID?: string; message?: { content?: unknown } }) {
+  function append(r: { uuid: string; type: string; subtype?: string; parentUuid: string | null;
+    logicalParentUuid?: string | null; sourceToolAssistantUUID?: string; message?: { content?: unknown } }) {
     requireData(typeof r.uuid === 'string' && r.uuid && !seen.has(r.uuid));
     seen.add(r.uuid);
     // Parallel results may be siblings: each references its own tool call
     // rather than the last JSONL row. Never accept an arbitrary branch.
     const results = r.type === 'user' && Array.isArray(r.message?.content)
       ? r.message.content.filter((p: { type: string }) => p.type === 'tool_result') : [];
-    if (r.parentUuid !== previous) {
+    // Compaction resets parentUuid to null while recording logicalParentUuid.
+    const compacted = r.type === 'system' && r.subtype === 'compact_boundary' &&
+      r.parentUuid === null && typeof r.logicalParentUuid === 'string' && r.logicalParentUuid === previous;
+    if (r.parentUuid !== previous && !compacted) {
       requireData(results.length && r.sourceToolAssistantUUID === r.parentUuid &&
         results.every((p: { tool_use_id: string }) => pendingTools.get(p.tool_use_id) === r.parentUuid));
     }
@@ -74,10 +82,50 @@ export function claudeLinks(previous: string | null = null) {
   return { append, settled: () => !pendingTools.size };
 }
 
-export function claude(raw: string, id: string, task: Task) {
+export type ClaudeTurnResult = { text: string; hasTurnDuration: boolean; backgroundPending: boolean };
+export type ClaudeTurnOptions = { requireTurnDuration?: boolean; allowBackgroundPending?: boolean };
+
+function taskNotificationId(content: unknown): string | undefined {
+  const raw = typeof content === 'string' ? content :
+    Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' && typeof content[0].text === 'string'
+      ? content[0].text : undefined;
+  if (!raw) return undefined;
+  // Require the notification envelope rather than matching an incidental snippet.
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('<task-notification>') || !trimmed.endsWith('</task-notification>')) return undefined;
+  const match = trimmed.match(/<task-id>([^<\s]+)<\/task-id>/);
+  return match?.[1];
+}
+
+function attachmentNotificationId(r: { attachment?: { type?: string; prompt?: unknown; content?: unknown } }): string | undefined {
+  if (r.attachment?.type !== 'queued_command') return undefined;
+  return taskNotificationId(r.attachment.prompt ?? r.attachment.content);
+}
+
+function extractBackgroundTaskId(toolResult: unknown, bodyContent: unknown): string | undefined {
+  if (toolResult && typeof toolResult === 'object') {
+    const obj = toolResult as Record<string, unknown>;
+    if (typeof obj.backgroundTaskId === 'string' && obj.backgroundTaskId) return obj.backgroundTaskId;
+    if (typeof obj.agentId === 'string' && obj.agentId) return obj.agentId;
+  }
+  const content = typeof bodyContent === 'string' ? bodyContent :
+    Array.isArray(bodyContent) ? bodyContent.map((c: { text?: string }) => c.text ?? '').join('') : '';
+  return content.match(/running in background with ID:\s*([A-Za-z0-9_-]+)/i)?.[1]
+    ?? content.match(/(?:agentId|task[_-]?id|background task id)["']?\s*[:=]\s*["']?([A-Za-z0-9_-]+)/i)?.[1];
+}
+
+export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeTurnOptions = {}): ClaudeTurnResult {
   let started = false;
   const links = claudeLinks();
   let finalId: string | undefined;
+  let hasTurnDuration = false;
+  let justCompacted = false;
+  let backgroundAgentCount = 0;
+  let sawBgLaunchWithoutId = false;
+  const bgToolIds = new Set<string>();
+  const pendingTaskStopIds = new Map<string, string>();
+  const bgTaskIds = new Set<string>();
+  const knownBgTaskIds = new Set<string>();
   const parts: { type: string; text: string }[] = [];
   for (const r of records(raw)) {
     if (!['user', 'assistant', 'attachment', 'progress', 'system'].includes(r.type)) continue;
@@ -94,16 +142,99 @@ export function claude(raw: string, id: string, task: Task) {
       if (r.apiErrorStatus === 429) throw new Error('claude_rate_limited');
       throw new Error('session_unconfirmed');
     }
+    if (r.type === 'system') {
+      if (r.subtype === 'compact_boundary') {
+        justCompacted = true;
+        continue;
+      }
+      if (r.subtype === 'turn_duration') {
+        // Real Claude Code omits pendingBackgroundAgentCount when it returns to 0.
+        backgroundAgentCount =
+          typeof r.pendingBackgroundAgentCount === 'number' && Number.isSafeInteger(r.pendingBackgroundAgentCount) && r.pendingBackgroundAgentCount >= 0
+            ? r.pendingBackgroundAgentCount : 0;
+        if (parts.length) hasTurnDuration = true;
+      }
+      justCompacted = false;
+      continue;
+    }
+    if (r.type === 'attachment') {
+      const attId = started ? attachmentNotificationId(r) : undefined;
+      if (attId && (bgTaskIds.has(attId) || knownBgTaskIds.has(attId) || sawBgLaunchWithoutId || backgroundAgentCount > 0)) {
+        const wasPending = bgTaskIds.delete(attId);
+        if (!wasPending && !knownBgTaskIds.has(attId) && backgroundAgentCount > 0) backgroundAgentCount--;
+        if (bgTaskIds.size === 0 && backgroundAgentCount === 0) sawBgLaunchWithoutId = false;
+        parts.length = 0;
+        finalId = undefined;
+        hasTurnDuration = false;
+      }
+      justCompacted = false;
+      continue;
+    }
     if (r.type === 'user') {
       const body = r.message.content;
+      if (typeof r.pendingBackgroundAgentCount === 'number' && Number.isSafeInteger(r.pendingBackgroundAgentCount) && r.pendingBackgroundAgentCount >= 0) {
+        backgroundAgentCount = r.pendingBackgroundAgentCount;
+      }
+      // Accept compaction summary only immediately after a verified compact_boundary.
+      if (justCompacted && r.isCompactSummary === true) {
+        justCompacted = false;
+        continue;
+      }
+      justCompacted = false;
+      // Only a verified notification matching a known background task may reset the turn.
+      const notifiedId = started ? taskNotificationId(body) : undefined;
+      if (notifiedId && (bgTaskIds.has(notifiedId) || knownBgTaskIds.has(notifiedId) || sawBgLaunchWithoutId)) {
+        const wasPending = bgTaskIds.delete(notifiedId);
+        if (wasPending && backgroundAgentCount > 0) backgroundAgentCount--;
+        if (bgTaskIds.size === 0 && backgroundAgentCount === 0) sawBgLaunchWithoutId = false;
+        parts.length = 0;
+        finalId = undefined;
+        hasTurnDuration = false;
+        continue;
+      }
+      // Mid-turn injected meta records are allowed only before the final reply.
+      if (started && !parts.length && r.isMeta === true) continue;
       if (parts.length && (typeof body === 'string' || Array.isArray(body) && body.some(p => p.type === 'text'))) break;
       if (!started) {
         requireData(matches(Array.isArray(body) && body.length === 1 ? text(body) : body, task));
         started = true;
-      } else requireData(!parts.length && Array.isArray(body) && body.every(p => p.type === 'tool_result'));
+      } else {
+        requireData(!parts.length && Array.isArray(body) && body.every(p => p.type === 'tool_result'));
+        const toolUseAsync = !!(r.toolUseResult && typeof r.toolUseResult === 'object' && (r.toolUseResult.isAsync === true || typeof r.toolUseResult.backgroundTaskId === 'string'));
+        for (const p of body) {
+          if (pendingTaskStopIds.has(p.tool_use_id)) {
+            const stopId = pendingTaskStopIds.get(p.tool_use_id)!;
+            pendingTaskStopIds.delete(p.tool_use_id);
+            if (p.is_error !== true) bgTaskIds.delete(stopId);
+            continue;
+          }
+          if (p.is_error === true) continue;
+          if (bgToolIds.has(p.tool_use_id) || toolUseAsync) {
+            const tid = extractBackgroundTaskId(r.toolUseResult, p.content);
+            if (tid) {
+              bgTaskIds.add(tid);
+              knownBgTaskIds.add(tid);
+            } else {
+              sawBgLaunchWithoutId = true;
+            }
+          }
+        }
+      }
     } else if (r.type === 'assistant') {
+      justCompacted = false;
       const { role, id: messageId, content, stop_reason } = r.message;
       requireData(started && role === 'assistant');
+      if (Array.isArray(content)) {
+        for (const p of content) {
+          if (p.type === 'tool_use' && p.name === 'TaskStop' && typeof p.id === 'string' && typeof p.input?.task_id === 'string') {
+            pendingTaskStopIds.set(p.id, p.input.task_id);
+          }
+          const isBg = p.input?.run_in_background === true || p.input?.run_in_background === 'true';
+          if (p.type === 'tool_use' && isBg && typeof p.id === 'string') {
+            bgToolIds.add(p.id);
+          }
+        }
+      }
       if (stop_reason !== 'end_turn') {
         requireData(!parts.length && (!stop_reason || stop_reason === 'tool_use'));
         continue;
@@ -115,9 +246,18 @@ export function claude(raw: string, id: string, task: Task) {
         content.every(p => ['thinking', 'redacted_thinking', 'text'].includes(p.type)));
       finalId = messageId;
       parts.push(...content);
+      // A subsequent chunk invalidates any earlier turn_duration marker.
+      hasTurnDuration = false;
     }
   }
-  return text(parts);
+  const backgroundPending = backgroundAgentCount > 0 || bgTaskIds.size > 0 || sawBgLaunchWithoutId;
+  if (options.requireTurnDuration) requireData(hasTurnDuration);
+  if (backgroundPending && !options.allowBackgroundPending) throw new Error('session_unconfirmed');
+  return { text: text(parts), hasTurnDuration, backgroundPending };
+}
+
+export function claude(raw: string, id: string, task: Task) {
+  return claudeTurn(raw, id, task).text;
 }
 
 export function codex(raw: string, id: string, task: Task, model?: string) {

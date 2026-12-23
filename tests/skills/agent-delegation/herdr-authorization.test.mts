@@ -123,8 +123,20 @@ test('project config overrides global, global is fallback, first model is defaul
   assert.throws(() => authorize('pi', 'p/a', parent), /model_not_allowed/);
   assert.throws(() => once('agy', 'other'), /model_not_allowed/);
 
-  // Model allowlist does not authorize cross-harness.
+  // Configured harness is pre-authorized for non-delegated sessions without --user-requested.
+  assert.equal(authorize('agy', 'g1', parent).model, 'g1');
+  assert.equal(authorize('agy', undefined, parent).model, 'g1');
+  assert.equal(authorize('agy', undefined, parent).grant.issue, undefined);
+
+  // Delegated children still cannot cross-harness delegate even for configured harnesses.
+  const childWithToken = { ...parent, tokens: { hd_parent: 'outer' } };
+  assert.throws(() => authorize('agy', 'g1', childWithToken), /user_request_required/);
+  assert.throws(() => once('agy', 'g1', childWithToken), /user_request_unconfirmed/);
+
+  // Revoking temporarily disables even a configured harness for the current session.
+  assert.deepEqual(revokeGrant('agy', parent), { status: 'none', kind: 'agy' });
   assert.throws(() => authorize('agy', 'g1', parent), /user_request_required/);
+  assert.equal(once('agy', 'g1').grant.issue, true);
 
   // Empty project harness entry inherits global model allowlist.
   writeFileSync(local, JSON.stringify({ harnesses: { pi: {} } }));

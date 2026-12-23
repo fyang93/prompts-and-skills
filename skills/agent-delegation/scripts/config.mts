@@ -117,6 +117,9 @@ export function authorize(kind: string, requested: string | undefined, parent: R
   const cross = caller !== kind;
   if (!cross && explicitTask !== undefined) throw Error('invalid_user_request');
 
+  const { harnesses } = configuration();
+  const configured = Object.hasOwn(harnesses, kind);
+
   let issue = false;
   let gen: number | undefined;
   if (cross) {
@@ -125,13 +128,13 @@ export function authorize(kind: string, requested: string | undefined, parent: R
     if (!canAttest(parent)) throw Error(denied);
     const saved = readGrant(grantKey(parent, kind));
     gen = saved.gen;
-    if (!saved.active) {
+    const preauthorized = configured && saved.gen === 0;
+    if (!saved.active && !preauthorized) {
       if (!explicit) throw Error(denied);
       issue = true;
     }
   }
 
-  const { harnesses } = configuration();
   const allowed = harnesses[kind]?.models;
   if (requested !== undefined && (!model.test(requested) || (allowed && !allowed.includes(requested)))) {
     throw Error('model_not_allowed');
@@ -167,9 +170,10 @@ export function resourceHelp(resources: Resources, parent?: RequestPane, tern = 
     ? 'Tern shortcut: Pi → Pi. Other workflows: references/tern.md or tern COMMAND --help.'
     : 'Herdr: defaults to caller’s harness. Only beyond this shortcut: herdr --skill.'];
   if (!tern && (!parent || canAttest(parent))) lines.push(
-    'For a different harness explicitly requested by the user (valid for this session until revoked):',
+    'Configured harnesses in agent-delegation.json are pre-authorized for cross-harness dispatch in non-delegated sessions.',
+    'For an unconfigured harness explicitly requested by the user (valid for this session until revoked):',
     '  run --user-requested --kind <pi|' + [...nativeTargets].join('|') + '> --task TEXT',
-    'Reuse the same target without --user-requested. Revoke: revoke --kind NAME.');
+    'Reuse the same target without --user-requested. Revoke for this session: revoke --kind NAME.');
   const configured = Object.entries(resources).filter(([kind, { models }]) => models?.length && (!tern || kind === 'pi'));
   for (const [kind, { models }] of configured) {
     lines.push(kind + ' allowed models (first is default; select with --model ID): ' + models!.join(', '));

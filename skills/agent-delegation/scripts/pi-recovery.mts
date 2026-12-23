@@ -10,8 +10,8 @@ export type PiTab = {
   tab: string | number; id: string; socket: string; pid: number; pane: string; name: string;
   shell?: number; terminal?: string;
 };
-export type Pointer = Binding & { pi: PiTab } & ({ cleanup: 'pending' } |
-  { cleanup: 'closed' | 'unconfirmed' | 'kept'; end: number; answerHash?: string; reason?: string });
+export type Pointer = Binding & { pi: PiTab } & ({ cleanup: 'pending'; end?: number; answerHash?: string; delivered?: boolean } |
+  { cleanup: 'closed' | 'unconfirmed' | 'kept'; end: number; answerHash?: string; reason?: string; delivered?: boolean });
 let state: ReturnType<typeof parentState>;
 
 export function bindParent(session?: string, pane = process.env.HERDR_PANE_ID) {
@@ -49,20 +49,31 @@ export function pointer(receipt: string) {
 export async function replay(receipt: string, direct = false) {
   const deadline = Date.now() + 120000;
   let saved = read(digest(receipt));
+  let proofSeenAt = 0;
   while (saved.cleanup === 'pending') {
+    if (saved.answerHash && saved.end !== undefined) {
+      proofSeenAt ||= Date.now();
+      if (Date.now() - proofSeenAt >= 15000) break;
+    }
     if (Date.now() >= deadline) throw Error('timeout');
     await sleep(100);
     saved = read(digest(receipt));
   }
   const { end: expectedEnd, answerHash } = saved;
   const cleanup = saved.cleanup === 'closed' ? (direct ? 'closed' : 'recovered') : saved.cleanup;
-  if (!answerHash) return { status: 'unconfirmed', reason: saved.reason ?? 'pi_turn_unconfirmed', pane: saved.target.pane, receipt, cleanup };
+  if (!answerHash || expectedEnd === undefined) {
+    return { status: 'unconfirmed', reason: saved.cleanup === 'pending' ? 'pi_turn_unconfirmed' : (saved.reason ?? 'pi_turn_unconfirmed'), pane: saved.target.pane, receipt, cleanup };
+  }
   const [, , anchor, , id] = receipt.split('.');
   const model = id ? Buffer.from(id, 'base64url').toString() : undefined;
   const result = await piReply(saved.path, anchor, async end => {
     if (end !== expectedEnd) throw Error('session_changed');
   }, model);
   if (digest(result) !== answerHash) throw Error('session_changed');
+  if (saved.cleanup === 'pending' || saved.cleanup === 'kept' || saved.cleanup === 'unconfirmed') {
+    const fresh = read(digest(receipt));
+    if (!fresh.delivered) remember({ ...fresh, delivered: true });
+  }
   if (cleanup === 'unconfirmed') return { status: 'unconfirmed', reason: 'close_unconfirmed',
     pane: saved.target.pane, receipt, cleanup, result };
   return { status: 'result_candidate', ...(saved.reason && { reason: saved.reason }), pane: saved.target.pane, receipt, cleanup, result };

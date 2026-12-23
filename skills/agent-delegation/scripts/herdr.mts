@@ -29,9 +29,17 @@ function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 export async function herdr<T = unknown>(...args: string[]): Promise<T> {
+  return herdrWithTimeout<T>(args);
+}
+export async function herdrWithTimeout<T = unknown>(args: string[], timeoutMs?: number): Promise<T> {
   try {
+    const observe = (args[0] === 'pane' && (args[1] === 'get' || args[1] === 'process-info')) ||
+      (args[0] === 'agent' && args[1] === 'get');
+    const timeout = timeoutMs !== undefined
+      ? Math.max(100, timeoutMs)
+      : args[1] === 'wait' ? Number(args.at(-1)) + 5000 : observe ? 5000 : 125000;
     const { stdout: raw } = await exec('herdr', args, {
-      encoding: 'utf8', env, timeout: args[1] === 'wait' ? Number(args.at(-1)) + 5000 : 125000,
+      encoding: 'utf8', env, timeout,
     });
     if (args[0] === 'pane' && ['run', 'close', 'report-metadata', 'report-agent'].includes(args[1]) && !raw.trim()) return undefined as T;
     const reply = JSON.parse(raw);
@@ -103,6 +111,7 @@ export async function openTab(parent: Pane, title: string, focus?: Awaited<Retur
     const { pane: now } = await herdr<{ pane: Pane & { agent?: string; cwd: string; focused?: boolean } }>('pane', 'get', pane);
     const { process_info: info } = await inspect();
     check(root.terminal_id && now.terminal_id === root.terminal_id && now.tab_id === tab.tab_id &&
+      now.workspace_id === tab.workspace_id &&
       now.cwd === root.cwd && !now.agent && !now.focused && info.shell_pid > 0 &&
       info.foreground_process_group_id === info.shell_pid, 'close_unconfirmed');
     focus?.check(pane);
@@ -131,7 +140,8 @@ export const herdrTerminal: PiTerminal = {
   },
   async start({ pane, name, tab, terminal }, args) {
     const { pane: current } = await herdr<{ pane: Pane & { focused: boolean } }>('pane', 'get', pane);
-    check(current.tab_id === tab && current.terminal_id === terminal && !current.focused, 'user_active');
+    check(current.tab_id === tab && current.workspace_id === env.HERDR_WORKSPACE_ID &&
+      current.terminal_id === terminal && !current.focused, 'user_active');
     await herdr('pane', 'report-metadata', pane, '--source', 'agent-delegation',
       '--agent', 'pi', '--display-agent', 'pi', '--token', 'hd_parent=' + env.HERDR_PANE_ID);
     const { agent } = await herdr<{ agent: Agent }>('agent', 'start', name, '--kind', 'pi', '--pane', pane, '--', ...args);

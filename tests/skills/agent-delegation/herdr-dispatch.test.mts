@@ -21,11 +21,12 @@ case "$1 $2" in
       if [ -f visited ]; then focused=true; fi
       live=''
       if [ -f running ]; then live=',"agent":"claude"'; fi
-      result='{"pane":{"tab_id":"tab","terminal_id":"term","cwd":"'"$PWD"'","focused":'"$focused$live"'}}'
+      result='{"pane":{"tab_id":"tab","workspace_id":"w","terminal_id":"term","cwd":"'"$PWD"'","focused":'"$focused$live"'}}'
     else
       result=$(cat parent)
     fi ;;
   "tab create")
+    rm -f running
     result='{"tab":{"tab_id":"tab","workspace_id":"w","pane_count":1,"focused":false},
              "root_pane":{"pane_id":"child","terminal_id":"term","tab_id":"tab","workspace_id":"w","focused":false,"cwd":"'"$PWD"'"}}' ;;
   "pane process-info")
@@ -100,7 +101,7 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
     assert.equal((await run(kind)).reason, 'user_request_required');
     const result = await run(kind, '--user-requested');
     assert.equal(result.reason, 'agent_blocked');
-    assert.equal(result.cleanup, 'closed');
+    assert.equal(result.cleanup, 'kept');
     // Session grant persists after first authorized submission.
     assert.equal((await run(kind)).reason, 'agent_blocked');
   }
@@ -142,8 +143,18 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
 
   writeFileSync(files[0], '{"harnesses":{"pi":{},"claude":{},"agy":{}}}');
   writeFileSync(path, turn('one', '只请 Claude 审查'));
+  // Earlier revoke in this same session still blocks until re-authorized.
   assert.equal((await run('claude')).reason, 'user_request_required');
   assert.equal((await run('agy')).reason, 'user_request_required');
+  // A fresh session gets pre-authorized directly from config without --user-requested.
+  const freshPath = join(cwd, 'turn-configured.jsonl');
+  writeFileSync(freshPath, turn('fresh'));
+  const origParent = JSON.parse(readFileSync(join(cwd, 'parent'), 'utf8'));
+  const freshParent = { pane: { ...origParent.pane, agent_session: { ...origParent.pane.agent_session, value: freshPath } } };
+  writeFileSync(join(cwd, 'parent'), JSON.stringify(freshParent));
+  assert.equal((await run('claude')).reason, 'agent_blocked');
+  assert.equal((await run('agy')).reason, 'agent_blocked');
+  writeFileSync(join(cwd, 'parent'), JSON.stringify(origParent));
   assert.equal((await run('agy', '--user-requested')).reason, 'agent_blocked');
   assert.equal((await run('claude', '--user-requested')).reason, 'agent_blocked');
   const child = JSON.parse(readFileSync(join(cwd, 'parent'), 'utf8'));

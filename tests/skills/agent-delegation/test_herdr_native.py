@@ -471,7 +471,7 @@ class NativeTests(unittest.TestCase):
     def test_client_exits_after_proof(self):
         scripts = shutil.copytree(self.hd.parent, self.root / "after-proof")
         native = scripts / "native.mts"
-        line = "pointer.proof = { ...ref, answerHash: digest(result) };"
+        line = "pendingSince = 0;\n            saveProof(ref, turn.text, Buffer.byteLength(raw, 'utf8'));"
         self.assertIn(line, native.read_text())
         native.write_text(native.read_text().replace(line, line + """
           (await import('node:fs')).writeFileSync('verified', pane);

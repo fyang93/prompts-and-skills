@@ -10,6 +10,7 @@ import type { Grant } from './config.mts';
 import { digest, guardPane, sessionMarker } from './state.mts';
 import { forget, pointer, remember, replay, type Pointer, type PiTab } from './pi-recovery.mts';
 import { failedTurnEnd, piAnchor, piReply, piSize } from './pi-reply.mts';
+import { publishWake, wakeSession } from './wake.mts';
 
 export type PiTerminal = {
   open(session: string, title: string, name: string, id: string, socket: string, args: string[]): Promise<PiTab>;
@@ -190,8 +191,9 @@ export async function submit(host: PiTerminal, job: Submission, session: string,
     submitted = true;
     if (previous) forget(previous.receipt);
     client.setTimeout(0);
-    void finish(host, pending, connection, !!job.keep);
-    return { status: 'submitted', receipt, pane };
+    const wake = wakeSession(process.env, grant.cross !== true);
+    void finish(host, pending, connection, !!job.keep, wake);
+    return { status: 'submitted', receipt, pane, wake: !!wake };
   } catch (error) {
     if (!attempted || !pending) throw error;
     // Pi may already be running. Do not retry, delete the only receipt or
@@ -208,7 +210,7 @@ export async function submit(host: PiTerminal, job: Submission, session: string,
   }
 }
 
-async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<ReturnType<typeof channel>>, keep: boolean) {
+async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<ReturnType<typeof channel>>, keep: boolean, wake?: string) {
   const { path, pi: target, target: { anchor, model } } = bound;
   let end = 0, answerHash: string | undefined;
   let reason: string | undefined;
@@ -221,6 +223,8 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
     try {
       const result = await piReply(path, anchor, async size => { end = size; }, model);
       answerHash = digest(result);
+      // Persist verified proof before attempting cleanup.
+      remember({ ...bound, end, answerHash, cleanup: 'pending' });
     } catch { end = await failedTurnEnd(path, anchor); }
     if (keep) cleanup = 'kept';
     else {
@@ -245,6 +249,15 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
     }
   } finally {
     connection.client.destroy();
-    remember({ ...bound, end, answerHash, cleanup, reason });
+    let delivered = false;
+    try { delivered = !!pointer(bound.receipt).delivered; } catch { /* Missing receipt means already consumed. */ }
+    remember({ ...bound, end, answerHash, cleanup, reason, ...(delivered && { delivered }) });
+    if (wake) {
+      await sleep(5000);
+      try {
+        const latest = pointer(bound.receipt);
+        if (!latest.delivered) publishWake(bound.receipt, answerHash ? 'result' : 'unconfirmed', wake);
+      } catch { /* Already consumed and forgotten by foreground. */ }
+    }
   }
 }

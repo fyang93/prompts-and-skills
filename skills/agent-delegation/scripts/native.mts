@@ -2,29 +2,41 @@
 // interactive agent. Terminal text is never evidence of a reply or a session.
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { digest, parentState, sessionMarker } from './state.mts';
 import { confirmGrant, nativeSeconds, type Dispatch as Delivery } from './config.mts';
-import { herdr, openTab, watchFocus, type Pane } from './herdr.mts';
+import { herdr, herdrWithTimeout, openTab, watchFocus, type Pane } from './herdr.mts';
 import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
-import { agy, bounded, claude, codex, opencode, requireData } from './transcripts.mts';
+import { agy, bounded, claudeTurn, codex, opencode, requireData, type ClaudeTurnOptions } from './transcripts.mts';
+import { publishWake, wakeSession } from './wake.mts';
 
 const exec = promisify(execFile);
 const safeFailures = new Set(['user_active', 'focus_unavailable', 'agent_blocked', 'agent_not_ready', 'native_timeout', 'session_changed',
-  'authorization_changed', 'authorization_spent', 'native_session_required', 'timeout', 'claude_auth_failed', 'claude_rate_limited']);
+  'authorization_changed', 'authorization_spent', 'native_session_required', 'timeout', 'claude_auth_failed', 'claude_rate_limited',
+  'reply_unverified', 'still_active', 'background_pending']);
+const fatalObserveErrors = new Set(['claude_auth_failed', 'claude_rate_limited', 'session_changed']);
+export const nativeTimings = {
+  observeMs: 5000,
+  cleanupWaitMs: 10000,
+  proofWaitMs: 15000,
+  wakeDelayMs: 5000,
+  startupMs: 30000,
+  idleVerifyMs: 5000,
+};
 type Job = Delivery & { title?: string; keep?: boolean };
 type Source = { session: string; path?: string };
-type Proof = Source & { answerHash: string };
+type Proof = Source & { answerHash: string; end?: number };
 type Pointer = {
   receipt: string; kind: string; model?: string; task: { hash: string; length: number };
   target: { pane: string }; deadline: number; cleanup: 'pending' | 'closed' | 'kept' | 'unconfirmed';
+  accepted?: boolean; wake?: boolean; delivered?: boolean;
   proof?: Proof; error?: string;
 };
-type Dispatch = { job: Job; receipt: string; parentSession?: string };
+type Dispatch = { job: Job; receipt: string; parentSession?: string; wake?: string };
 type Tab = Awaited<ReturnType<typeof openTab>>;
 type Focus = Awaited<ReturnType<typeof watchFocus>>;
 type Agent = RequestPane & { agent: string; agent_status: string; cwd: string };
@@ -73,25 +85,32 @@ function source(kind: string, agent: Agent, assigned: string, start: number): So
   return { session: id };
 }
 
-async function readTurn({ kind, task, model }: Pointer, { session, path }: Source) {
+async function readTurn({ kind, task, model }: Pointer, { session, path }: Source, options?: ClaudeTurnOptions, maxBytes?: number) {
   if (kind === 'opencode') {
     requireData(/^ses_[\w-]+$/.test(session));
     // export is read-only, not a prompt or a second agent.
     const { stdout } = await exec(kind, ['export', session, '--pure'], { timeout: 15000, maxBuffer: 8 * 1024 * 1024 });
-    return opencode(stdout, session, task, model);
+    return { text: opencode(stdout, session, task, model), end: undefined as number | undefined };
   }
   requireData(path && uuid.test(session));
-  const raw = bounded(path);
-  if (kind === 'agy') return agy(raw, task, model);
-  if (kind === 'claude') return claude(raw, session, task);
+  const raw = bounded(path, 64 * 1024 * 1024, maxBytes);
+  const end = Buffer.byteLength(raw, 'utf8');
+  if (kind === 'agy') return { text: agy(raw, task, model), end };
+  if (kind === 'claude') return { text: claudeTurn(raw, session, task, options).text, end };
   requireData(kind === 'codex');
-  return codex(raw, session, task, model);
+  return { text: codex(raw, session, task, model), end };
 }
 
 async function readProof(pointer: Pointer, proof: Proof) {
-  const result = await readTurn(pointer, proof);
+  const { text: result } = await readTurn(pointer, proof, { allowBackgroundPending: true }, proof.end);
   requireData(digest(result) === proof.answerHash);
   return result;
+}
+
+function fileSize(path?: string) {
+  if (!path) return -1;
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  return stat?.isFile() ? stat.size : -1;
 }
 
 // Herdr's agent.start rejects multiline arguments and can save the entire
@@ -128,13 +147,15 @@ async function launchNative(tab: Tab, focus: Focus, job: Job, assigned: string) 
 }
 
 // Pin the shell, then the exact process group started by the one-shot script.
-function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string) {
+function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string, workspace?: string) {
   let session: string | undefined;
   let visited = false;
-  return async (pid?: number, cleanup = false) => {
-    const { pane: current } = await herdr<{ pane: Pane & { cwd: string; agent?: string; focused?: boolean } }>('pane', 'get', pane);
-    const { process_info: info } = await herdr<{ process_info: Info }>('pane', 'process-info', '--pane', pane);
-    if (current.tab_id !== tab || !terminal || current.terminal_id !== terminal ||
+  return async (pid?: number, cleanup = false, timeoutMs?: number) => {
+    const callHerdr = <T>(...args: string[]) => herdrWithTimeout<T>(args, timeoutMs);
+    const { pane: current } = await callHerdr<{ pane: Pane & { cwd: string; agent?: string; focused?: boolean } }>('pane', 'get', pane);
+    const { process_info: info } = await callHerdr<{ process_info: Info }>('pane', 'process-info', '--pane', pane);
+    if (current.tab_id !== tab || (workspace && current.workspace_id !== workspace) ||
+        !terminal || current.terminal_id !== terminal ||
         current.cwd !== process.cwd() || shell <= 0 || info.shell_pid !== shell) throw Error('session_changed');
     visited ||= current.focused !== false;
     if (!pid || cleanup) {
@@ -147,7 +168,7 @@ function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string) 
     }
     if (!pid || info.foreground_process_group_id !== pid) throw Error('session_changed');
     if (!current.agent && !cleanup) return;
-    const { agent } = await herdr<{ agent: Agent }>('agent', 'get', pane);
+    const { agent } = await callHerdr<{ agent: Agent }>('agent', 'get', pane);
     if (agent.pane_id !== pane || agent.agent !== kind || agent.cwd !== process.cwd() ||
         !info.foreground_processes.some(p => p.name === kind) ||
         (session && agent.agent_session?.value !== session)) throw Error('session_changed');
@@ -171,13 +192,25 @@ export async function supervise(parent: Pane) {
   // A TUI launched with an initial prompt may report unknown until the first
   // reply. Give it the normal startup window even with a short caller budget.
   const start = Date.now(), deadline = start + Math.max(30, nativeSeconds) * 1000;
+  const activeWake = request.wake && wakeSession(process.env, parent.agent_session?.agent === 'pi') === request.wake
+    ? request.wake : undefined;
   const pointer: Pointer = { receipt, kind, model, deadline, cleanup: 'pending',
-    target: { pane: '' }, task: { hash: digest(task), length: task.length } };
+    target: { pane: '' }, task: { hash: digest(task), length: task.length }, wake: !!activeWake };
   state.write(key, pointer);
   let focus: Focus | undefined, pid: number | undefined;
   const assigned = randomUUID();
   let verify: ReturnType<typeof owner> | undefined;
+  const claudeTranscript = kind === 'claude'
+    ? join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects', process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), assigned + '.jsonl')
+    : undefined;
+  const saveProof = (ref: Source, text: string, end?: number, error?: string) => {
+    sessionMarker('delegated', ref.session).claim();
+    pointer.proof = { ...ref, answerHash: digest(text), end };
+    if (error) pointer.error = error;
+    state.write(key, pointer);
+  };
   let opening = false;
+  let keepOnBackground = false;
   try {
     await confirmGrant(job, herdr);
     focus = await watchFocus();
@@ -185,13 +218,18 @@ export async function supervise(parent: Pane) {
     const tab = await openTab(parent, job.title ?? kind + ' task ' + key.slice(0, 8), focus);
     const { pane } = tab;
     pointer.target.pane = pane;
-    verify = owner(tab, focus, kind);
+    state.write(key, pointer);
+    verify = owner(tab, focus, kind, parent.workspace_id);
     await herdr('pane', 'report-metadata', pane, '--source', 'agent-delegation',
       '--agent', kind, '--display-agent', kind, '--token', 'hd_parent=' + job.grant.pane);
     await verify();
     pid = await launchNative(tab, focus, job, assigned);
     let accepted = false;
     let settled = 0, failures = 0;
+    let lastObserve = 0;
+    let lastSize = -1;
+    let lastGrowthAt = start;
+    let pendingSince = 0;
     for (;;) {
       let current;
       try {
@@ -201,40 +239,104 @@ export async function supervise(parent: Pane) {
         // Retry observation, never submission. A transient lookup failure
         // isn't evidence that an active turn failed.
         if (!(error instanceof Error && ['timeout', 'herdr_failed'].includes(error.message)) || ++failures > 3) throw error;
-        await sleep(400);
+        await sleep(Math.min(400 * failures, 2000));
         continue;
       }
       if (!current) {
-        if (accepted || Date.now() > start + 30000) throw Error('agent_not_ready');
+        if (accepted || Date.now() > start + nativeTimings.startupMs) throw Error('agent_not_ready');
         await sleep(100);
         continue;
       }
       if (!accepted) {
         if (current.agent_session) sessionMarker('delegated', sessionBinding(current).id).claim();
         accepted = true;
+        pointer.accepted = true;
         state.write(key, pointer);
       }
       if (current.agent_status === 'blocked') throw Error('agent_blocked');
-      // The synchronous wait budget is not a license to kill active work.
-      if (Date.now() > pointer.deadline) {
+      const now = Date.now();
+      if (claudeTranscript) {
+        const size = fileSize(claudeTranscript);
+        if (size > lastSize) {
+          lastSize = size;
+          lastGrowthAt = now;
+        }
+      }
+      // The synchronous wait budget is not a license to kill active work,
+      // but stagnant working/unknown states must converge.
+      if (pendingSince && now - pendingSince >= nativeSeconds * 1000 && kind === 'claude' && claudeTranscript) {
+        try {
+          const ref = source(kind, current, assigned, start);
+          const raw = bounded(ref.path!);
+          const turn = claudeTurn(raw, ref.session, pointer.task, { requireTurnDuration: true, allowBackgroundPending: true });
+          if (turn.backgroundPending) {
+            keepOnBackground = true;
+            saveProof(ref, turn.text, Buffer.byteLength(raw, 'utf8'), 'background_pending');
+          } else {
+            saveProof(ref, turn.text, Buffer.byteLength(raw, 'utf8'));
+          }
+          break;
+        } catch (error) {
+          if (error instanceof Error && fatalObserveErrors.has(error.message)) throw error;
+        }
+        throw Error('native_timeout');
+      }
+      if (now > pointer.deadline) {
         if (!current.agent_session && current.agent_status !== 'working') throw Error('native_timeout');
-        pointer.deadline = Date.now() + nativeSeconds * 1000;
+        if (claudeTranscript && ['unknown', 'working'].includes(current.agent_status) && now - lastGrowthAt >= nativeSeconds * 1000) {
+          throw Error('native_timeout');
+        }
+        pointer.deadline = now + nativeSeconds * 1000;
         state.write(key, pointer);
       }
       if (['idle', 'done'].includes(current.agent_status)) {
-        settled ||= Date.now();
+        settled ||= now;
         try {
           const ref = source(kind, current, assigned, start);
-          const result = await readTurn(pointer, ref);
-          sessionMarker('delegated', ref.session).claim();
-          pointer.proof = { ...ref, answerHash: digest(result) };
+          if (kind === 'claude') {
+            const raw = bounded(ref.path!);
+            const turn = claudeTurn(raw, ref.session, pointer.task, { allowBackgroundPending: true });
+            if (turn.backgroundPending) {
+              // Track background pending window independently from initial startup deadline.
+              pendingSince ||= now;
+              settled = 0;
+              await sleep(400);
+              continue;
+            }
+            pendingSince = 0;
+            saveProof(ref, turn.text, Buffer.byteLength(raw, 'utf8'));
+          } else {
+            const { text: result, end } = await readTurn(pointer, ref);
+            saveProof(ref, result, end);
+          }
           break;
         } catch (error) {
-          // Session hooks and final JSONL flushes can arrive after the UI becomes idle.
-          if (Date.now() - settled > 5000) throw error;
+          const missingTranscript = kind === 'claude' && claudeTranscript && !existsSync(claudeTranscript);
+          if (missingTranscript && now - start <= nativeTimings.startupMs) {
+            settled = 0;
+          } else if (now - settled > nativeTimings.idleVerifyMs) {
+            if (!(error instanceof Error && safeFailures.has(error.message))) {
+              throw Error('reply_unverified');
+            }
+            throw error;
+          }
         }
       } else {
         settled = 0;
+        pendingSince = 0;
+        // Periodically verify Claude's transcript even if Herdr status is stuck
+        // at working/unknown, requiring both end_turn and turn_duration.
+        if (kind === 'claude' && now - lastObserve >= nativeTimings.observeMs) {
+          lastObserve = now;
+          try {
+            const ref = source(kind, current, assigned, start);
+            const { text: result, end } = await readTurn(pointer, ref, { requireTurnDuration: true });
+            saveProof(ref, result, end);
+            break;
+          } catch (error) {
+            if (error instanceof Error && fatalObserveErrors.has(error.message)) throw error;
+          }
+        }
       }
       await sleep(400);
     }
@@ -242,23 +344,46 @@ export async function supervise(parent: Pane) {
     pointer.error = error instanceof Error && safeFailures.has(error.message) ? error.message : 'native_turn_unconfirmed';
   } finally {
     pointer.cleanup = opening ? 'unconfirmed' : 'closed';
+    const cleanupDeadline = Date.now() + nativeTimings.cleanupWaitMs;
+    const remaining = () => Math.max(0, cleanupDeadline - Date.now());
     // Retry transient Herdr/exit races, rechecking ownership before every
-    // attempt. An unrelated replacement must never be closed.
+    // attempt. An unrelated or still-live unverified client must never be closed.
     for (const delay of [0, 200, 800, 2000]) {
       if (!verify || pointer.cleanup !== 'unconfirmed') break;
-      if (delay) await sleep(delay);
+      const waitMs = Math.min(delay, remaining());
+      if (waitMs > 0) await sleep(waitMs);
+      if (remaining() === 0) {
+        pointer.cleanup = pid ? 'kept' : 'unconfirmed';
+        pointer.error ??= 'still_active';
+        break;
+      }
       try {
-        let current = await verify(pid, true);
-        // The user may have typed into the same client during final flush.
-        while (pointer.proof && !job.keep && current?.agent_status === 'working') {
-          await sleep(400);
-          current = await verify(pid, true);
+        let current = await verify(pid, true, remaining());
+        // Never close a live client without a verified proof.
+        if (current && !pointer.proof) {
+          pointer.cleanup = 'kept';
+          break;
         }
-        if (current && job.keep && pid) pointer.cleanup = 'kept';
-        else if (!current || !pointer.proof || ['idle', 'done'].includes(current.agent_status)) {
+        // The user may have typed into the same client during final flush.
+        while (pointer.proof && !job.keep && !keepOnBackground && current && ['working', 'unknown'].includes(current.agent_status)) {
+          if (remaining() === 0) {
+            pointer.cleanup = 'kept';
+            pointer.error ??= 'still_active';
+            break;
+          }
+          await sleep(Math.min(400, remaining()));
+          current = await verify(pid, true, remaining());
+        }
+        if (pointer.cleanup === 'kept') break;
+        if (current && (job.keep || keepOnBackground) && pid) {
+          pointer.cleanup = 'kept';
+        } else if (!current || (pointer.proof && ['idle', 'done'].includes(current.agent_status))) {
           focus!.check(pointer.target.pane);
-          await herdr('pane', 'close', pointer.target.pane);
+          await herdrWithTimeout(['pane', 'close', pointer.target.pane], remaining());
           pointer.cleanup = 'closed';
+        } else {
+          pointer.cleanup = 'kept';
+          pointer.error ??= 'still_active';
         }
       } catch (error) {
         if (error instanceof Error && ['user_active', 'focus_unavailable'].includes(error.message)) {
@@ -266,19 +391,39 @@ export async function supervise(parent: Pane) {
           pointer.error ??= error.message;
           break;
         }
-        const live = await herdr<{ panes: { pane_id: string }[] }>('pane', 'list').catch(() => undefined);
-        if (live && !live.panes.some(p => p.pane_id === pointer.target.pane)) pointer.cleanup = 'closed';
+        if (remaining() > 0) {
+          const live = await herdrWithTimeout<{ panes: { pane_id: string }[] }>(['pane', 'list'], remaining()).catch(() => undefined);
+          if (live && !live.panes.some(p => p.pane_id === pointer.target.pane)) pointer.cleanup = 'closed';
+        }
       }
     }
     focus?.stop();
+    const latestBeforeWrite: Pointer | undefined = state.read(key);
+    if (latestBeforeWrite?.delivered) pointer.delivered = true;
     state.write(key, pointer);
+    if (activeWake) {
+      await sleep(nativeTimings.wakeDelayMs);
+      const latest: Pointer | undefined = state.read(key);
+      if (latest && !latest.delivered) {
+        publishWake(receipt, pointer.proof ? 'result' : 'unconfirmed', activeWake);
+      }
+    }
   }
 }
 
-export async function nativeResult(receipt: string, parentSession?: string, submit?: Job, background = false) {
+function announceReceipt(receipt: string, pane: string) {
+  try {
+    process.stderr.write(`receipt=${receipt} pane=${pane}\n`);
+  } catch { /* Never fail delivery if stderr pipe is closed. */ }
+}
+
+export async function nativeResult(receipt: string, parentSession?: string, submit?: Job, background = false, parentIsPi = true) {
   const state = parentState(process.env.HERDR_PANE_ID, parentSession);
   const key = digest(receipt);
+  const wake = submit ? wakeSession(process.env, parentIsPi) : undefined;
   let exited = false;
+  let announced = false;
+  let proofSeenAt = 0;
   if (submit) {
     const child = spawn(join(import.meta.dirname, 'delegate'), ['internal-native'], {
       detached: true, stdio: ['pipe', 'ignore', 'ignore'],
@@ -286,7 +431,7 @@ export async function nativeResult(receipt: string, parentSession?: string, subm
     child.on('error', () => { exited = true; });
     child.on('exit', () => { exited = true; });
     child.stdin.on('error', () => {});
-    child.stdin.end(JSON.stringify({ job: submit, receipt, parentSession } satisfies Dispatch));
+    child.stdin.end(JSON.stringify({ job: submit, receipt, parentSession, wake } satisfies Dispatch));
     child.unref();
   }
   const start = Date.now();
@@ -297,18 +442,44 @@ export async function nativeResult(receipt: string, parentSession?: string, subm
     } else {
       requireData(saved.receipt === receipt && nativeTargets.has(saved.kind));
       const common = { receipt, pane: saved.target.pane, kind: saved.kind };
-      if (background && common.pane && !saved.error) return { ...common, status: 'submitted' as const };
+      if (submit && common.pane && !announced) {
+        announced = true;
+        announceReceipt(receipt, common.pane);
+      }
+      if (background && saved.accepted && !saved.error) {
+        return { ...common, status: 'submitted' as const, wake: !!saved.wake };
+      }
       if (saved.cleanup !== 'pending') {
         if (!saved.proof) return { ...common, status: 'unconfirmed' as const,
           reason: saved.error || 'native_turn_unconfirmed', cleanup: saved.cleanup };
-        if (saved.cleanup === 'unconfirmed') return { ...common, status: 'unconfirmed' as const,
-          reason: 'close_unconfirmed', cleanup: saved.cleanup, session: saved.proof.session,
-          candidate: await readProof(saved, saved.proof) };
+        if (saved.cleanup === 'unconfirmed') {
+          const candidate = await readProof(saved, saved.proof);
+          const fresh: Pointer | undefined = state.read(key);
+          if (fresh && !fresh.delivered) state.write(key, { ...fresh, delivered: true });
+          return { ...common, status: 'unconfirmed' as const,
+            reason: 'close_unconfirmed', cleanup: saved.cleanup, session: saved.proof.session,
+            candidate };
+        }
         return { ...common, status: 'result_candidate' as const, session: saved.proof.session,
           reason: saved.error, cleanup: saved.cleanup, result: await readProof(saved, saved.proof) };
       }
+      // A persisted proof must always be recoverable even after deadline/exit.
+      if (saved.proof) {
+        proofSeenAt ||= Date.now();
+        if (exited || Date.now() - proofSeenAt >= nativeTimings.proofWaitMs) {
+          const result = await readProof(saved, saved.proof);
+          const fresh: Pointer | undefined = state.read(key);
+          if (fresh && !fresh.delivered) state.write(key, { ...fresh, delivered: true });
+          return { ...common, status: 'result_candidate' as const, session: saved.proof.session,
+            reason: saved.error, cleanup: 'pending' as const, result };
+        }
+        await sleep(100);
+        continue;
+      }
       if (exited || Date.now() > saved.deadline + 15000) throw Error('native_timeout');
-      if (common.pane && Date.now() - start >= nativeSeconds * 1000) return { ...common, status: 'submitted' as const };
+      if (saved.accepted && Date.now() - start >= nativeSeconds * 1000) {
+        return { ...common, status: 'submitted' as const, wake: !!saved.wake };
+      }
     }
     await sleep(100);
   }

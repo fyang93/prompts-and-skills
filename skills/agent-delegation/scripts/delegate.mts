@@ -18,7 +18,9 @@ batch [--label TITLE] TASK ...  (parallel; label all or none)
 ask RECEIPT --task TEXT | close RECEIPT  (kept Pi)
 pending | collect RECEIPT... [--keep]  (same parent + directory)
 revoke --kind NAME  (clear session cross-harness grant)
---async: collect later. --keep: only on explicit request. Public titles; no secrets.
+--async: returns submitted (with wake: true|false). If wake is true, wait for event then run pending/collect; otherwise collect later.
+Do not set a short timeout on synchronous run (stderr prints receipt= once the pane opens).
+--keep: only on explicit request. Public titles; no secrets.
 Verify replies. Never resend uncertain work or approve prompts.`;
 const consumed: string[] = [];
 
@@ -97,9 +99,14 @@ async function main() {
   }
   async function handoff(grant: Grant) {
     const sent = await dispatch(original, grant);
-    const result = (item: { status: string; receipt: string }) => {
+    const result = (item: { status: string; receipt: string; pane?: string }) => {
       if (item.status !== 'submitted') process.exitCode = 1;
-      else if (!values.async) return collectPi(item.receipt, !!values.keep, false, true);
+      else {
+        if (item.pane) {
+          try { process.stderr.write(`receipt=${item.receipt} pane=${item.pane}\n`); } catch {}
+        }
+        if (!values.async) return collectPi(item.receipt, !!values.keep, false, true);
+      }
       return item;
     };
     return Array.isArray(sent) ? Promise.all(sent.map(result)) : result(sent);
@@ -132,7 +139,7 @@ async function main() {
       const model = id ? Buffer.from(id, 'base64url').toString() : undefined;
       if (type !== 'pi') {
         check(!inTern, 'not_wrapped');
-        return nativeJob(receipt, session);
+        return nativeJob(receipt, session, undefined, undefined, parentKind(parent) === 'pi');
       }
       if (command !== 'ask') return collectPi(receipt, !!values.keep, command === 'close');
       const task = promptFor(values.task!);
@@ -159,6 +166,7 @@ async function main() {
   const prompts = tasks.map(promptFor);
   const { model, grant } = authorize(kind, values.model, parent, explicit ? prompts[0] : undefined);
   check(kind === 'pi' || (!native.length && values.name === undefined), 'invalid_native_options');
+  const isPiParent = parentKind(parent) === 'pi';
   if (kind === 'pi') {
     if (!worker) return handoff(grant);
     const args = await piArgs(native, model);
@@ -168,16 +176,16 @@ async function main() {
   }
   check(!inTern && !worker, 'not_wrapped');
   const jobs = prompts.map((task, i) => nativeJob('native.' + kind + '.' + randomBytes(16).toString('hex'), session,
-    { kind, model, task, grant, keep: values.keep, title: titles?.[i] }, values.async));
+    { kind, model, task, grant, keep: values.keep, title: titles?.[i] }, values.async, isPiParent));
   return batch ? Promise.all(jobs) : jobs[0];
 }
 
 async function nativeJob(receipt: string, session?: string,
-  job?: Parameters<typeof import('./native.mts').nativeResult>[2], background?: boolean) {
+  job?: Parameters<typeof import('./native.mts').nativeResult>[2], background?: boolean, parentIsPi = true) {
   try {
     const { nativeResult } = await import('./native.mts');
-    const answer = await nativeResult(receipt, session, job, background);
-    if (answer.status !== 'submitted' && answer.cleanup !== 'unconfirmed') consumed.push(receipt);
+    const answer = await nativeResult(receipt, session, job, background, parentIsPi);
+    if (answer.status !== 'submitted' && answer.cleanup !== 'unconfirmed' && answer.cleanup !== 'pending') consumed.push(receipt);
     if (answer.status === 'unconfirmed') process.exitCode = 1;
     return answer;
   } catch (error) { return failure(error, { receipt }); }
@@ -210,6 +218,7 @@ const output = await main().catch(error => failure(error, {}));
 if (output !== undefined) {
   const line = typeof output === 'string' ? output : JSON.stringify(output);
   process.stdout.on('error', () => { process.exitCode = 1; });
+  process.stderr.on('error', () => {});
   const delivered = await new Promise<boolean>(resolve =>
     process.stdout.write(line + '\n', error => resolve(!error)));
   if (delivered) for (const receipt of consumed) forget(receipt);
