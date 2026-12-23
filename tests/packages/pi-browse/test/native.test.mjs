@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
@@ -198,6 +198,45 @@ test("automatic setup is isolated, stable, idempotent and removable", async t =>
   const unsafe = spawnSync(process.execPath,[install],{...opts,env:{HOME:home,PI_BROWSE_DIR:home+"/other"}});
   assert.notEqual(unsafe.status,0);
   assert.equal(lstatSync(manifest,{throwIfNoEntry:false}),undefined);
+});
+
+test("--sync upgrades once, waits when busy, and never downgrades", {timeout: 8000}, async t => {
+  const {home,dir,start} = setup(t);
+  const env = {HOME:home, PI_BROWSE_DIR:dir, PI_BROWSE_USER_DATA_DIR:join(home,"profile")};
+  const port = await start();
+  const marker = join(dir, "installed.json");
+  const deployed = JSON.parse(readFileSync(marker));
+  const old = "0.1.0-123456789abc";
+  const newer = "0.10.0-0123456789ab";
+  async function run(live, action) {
+    const child = spawn(process.execPath,[install,"--sync"],{env});
+    const closed = once(child,"close");
+    async function status(version) {
+      const cmd = await port.next();
+      assert.equal(cmd.payload.op,"status");
+      port.reply({id:cmd.id,value:version});
+    }
+    await status(live);
+    if (action) {
+      const cmd = await port.next();
+      assert.deepEqual(cmd.payload,{op:"reload",session:"installer",from:live});
+      if (action === "busy") port.reply({id:cmd.id,error:"Browser busy; reload refused."});
+      else {
+        port.reply({id:cmd.id,value:"Reload requested"});
+        await status(deployed.version);
+      }
+    }
+    assert.equal((await closed)[0], action === "busy" ? 75 : 0);
+  }
+  writeFileSync(marker,JSON.stringify({...deployed,version:old}));
+  await run(old,"busy");
+  assert.equal(JSON.parse(readFileSync(marker)).version,deployed.version);
+  await run(old,"upgrade");
+  await run(deployed.version);
+  await run(newer);
+  writeFileSync(marker,JSON.stringify({...deployed,version:newer}));
+  await run(old);
+  assert.equal(JSON.parse(readFileSync(marker)).version,newer);
 });
 
 test("--reload refuses mismatched files and never retries a rejected maintenance request", {timeout:8000}, async t => {

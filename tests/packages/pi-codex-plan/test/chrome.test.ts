@@ -3,7 +3,15 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile, mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromeProfile, connectCredits, disconnectCredits, refreshCredits } from "../../../../packages/pi-codex-plan/src/chrome.ts";
+import { browserWarning, chromeProfile, connectCredits, disconnectCredits, refreshCredits } from "../../../../packages/pi-codex-plan/src/chrome.ts";
+
+test("browser diagnostics distinguish failure stages without printing raw errors", () => {
+	const messages = ["Browser client unavailable", "Chrome not connected", "Unknown browse operation.",
+		"Platform sign-in required", "Platform organization mismatch", "sensitive string"]
+		.map(message => browserWarning(Error(message)));
+	assert.equal(new Set(messages).size, messages.length);
+	assert.doesNotMatch(messages.join(" "), /sensitive string/);
+});
 
 test("only verified opt-in uses Pi Browse; failures, other accounts and disconnect hide balances", async t => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-plan-"));
@@ -38,4 +46,12 @@ test("only verified opt-in uses Pi Browse; failures, other accounts and disconne
 	await disconnectCredits();
 	assert.equal(await chromeProfile(),"");
 	assert.deepEqual(await read(), benefit);
+
+	const project = join(dir, "project/.pi/git/github.com/norepfy/pi-browse");
+	const entry = join(project,"src/index.ts");
+	await mkdir(join(project,"native"), {recursive:true});
+	await writeFile(join(project,"native/client.mjs"), await readFile(join(native,"client.mjs")));
+	await connectCredits("acct",benefit,signal,entry);
+	assert.equal((await refreshCredits("acct",benefit,signal,undefined,entry)).verified,true);
+	await disconnectCredits();
 });
