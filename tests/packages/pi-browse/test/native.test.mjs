@@ -7,6 +7,7 @@ import { Readable } from "node:stream";
 import test from "node:test";
 import { MissingReply, request } from "../../../../packages/pi-browse/native/client.mjs";
 import { frame, frames, replyLimit, requestLimit } from "../../../../packages/pi-browse/native/frames.mjs";
+import { defaultDir, pipeName, pipePattern } from "../../../../packages/pi-browse/native/paths.mjs";
 
 const origin = "chrome-extension://aoebkilgolidopblipfbddagbhnbnjlc/";
 const install = join(import.meta.dirname, "../../../../packages/pi-browse/native/install.mjs");
@@ -265,4 +266,17 @@ test("--reload refuses mismatched files and never retries a rejected maintenance
   const {appendFileSync} = await import("node:fs");
   appendFileSync(join(dir,"chrome","worker.js"),"\n");
   assert.match(await attempt("",true),/Deployment missing or changed/);
+});
+
+test("Windows default paths and named pipe naming are deterministic and scoped", () => {
+  assert.match(
+    defaultDir("win32", { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" }),
+    /Users[\\/]alice[\\/]AppData[\\/]Local[\\/]pi-browse$/,
+  );
+  const pipeA = pipeName("C:\\Users\\alice\\AppData\\Local\\pi-browse", "012345abcdef");
+  const pipeB = pipeName("c:\\users\\alice\\appdata\\local\\pi-browse", "012345abcdef");
+  const pipeC = pipeName("C:\\Users\\bob\\AppData\\Local\\pi-browse", "012345abcdef");
+  assert.equal(pipeA, pipeB);
+  assert.notEqual(pipeA, pipeC);
+  assert.match(pipeA, pipePattern);
 });
