@@ -8,6 +8,14 @@ If no input is provided, ask me what goal to record or update and wait.
 
 Follow `bitter-lesson`: this is a goal-only request. Edit only goal document(s) and stop without changing code or starting implementation.
 
+## Clarify if fuzzy (optional)
+
+If the input is vague, shallow, or could name a different problem, pause before writing and briefly offer:
+- 2–3 sharper domain terms or the actual problem shape (if they want a full dive, point them to `/reframe`).
+- A deeper, evidence-based version of success (if they want to push further, point them to `/sharpen`).
+
+Skip this when the input is already clear.
+
 ## Structure & context isolation
 
 Keep agent context lean (same principle as `audit-agent-context`):
