@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
-import { resources } from "../../cli/catalog.mjs";
+import { discoverResources, resources } from "../../cli/catalog.mjs";
 
 test("the catalog keeps category order and lists each category by display name", () => {
   const expected = ["skills", "prompts", "packages"].flatMap(kind =>
@@ -66,4 +66,23 @@ test("npm ships the CLI and complete skill and prompt files, not working files o
   const assets = tracked.filter(path => !path.startsWith("skills/herdr-delegation/"));
   assert.deepEqual(paths.filter(path => /^(skills|prompts)\//.test(path)).sort(), assets.sort());
   assert.ok(!paths.some(path => /^(\.pi|packages|tests)\//.test(path)));
+});
+
+test("skills and prompts are discovered from the filesystem with frontmatter fallback", t => {
+  const root = mkdtempSync(join(tmpdir(), "pibuff-discover-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "skills/fresh-skill"), { recursive: true });
+  writeFileSync(join(root, "skills/fresh-skill/SKILL.md"), "---\nname: fresh-skill\ndescription: \"Do something new\"\n---\n");
+  mkdirSync(join(root, "skills/not-a-skill/scripts"), { recursive: true });
+  mkdirSync(join(root, "prompts/nested"), { recursive: true });
+  writeFileSync(join(root, "prompts/nested/custom.md"), "---\ndescription: 'A custom prompt'\n---\nBody\n");
+  writeFileSync(join(root, "prompts/plain.md"), "No frontmatter\n");
+  writeFileSync(join(root, ".gitmodules"), "");
+
+  const found = discoverResources(root).map(({ kind, name, description }) => ({ kind, name, description }));
+  assert.deepEqual(found, [
+    { kind: "skills", name: "fresh-skill", description: "Do something new" },
+    { kind: "prompts", name: "custom", description: "A custom prompt" },
+    { kind: "prompts", name: "plain", description: "plain" },
+  ]);
 });
