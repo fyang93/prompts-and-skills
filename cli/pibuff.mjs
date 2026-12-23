@@ -7,31 +7,48 @@ import { choose } from "./ui.mjs";
 import { checkUpdateAsync, update } from "./updates.mjs";
 import { formatHelp, parseOptions } from "./options.mjs";
 
-async function manageUpdates(options, scopes, interactive, catalog) {
+function createOutput(interactive) {
+  let grouped = false;
+  const breakGroup = fn => (...args) => { grouped = false; return fn(...args); };
+  return {
+    intro: breakGroup(message => interactive && intro(message)),
+    outro: breakGroup(message => interactive && outro(message)),
+    cancel: breakGroup(message => interactive && cancel(message)),
+    write(message) {
+      if (interactive) log.message(message, { spacing: grouped ? 0 : 1 });
+      else console.log(message);
+      grouped = true;
+    },
+    warn: breakGroup(message => interactive ? log.warn(message) : console.warn(message)),
+    error: breakGroup(message => interactive ? log.error(message, { output: process.stderr }) : console.error(message)),
+    spinner(message) {
+      grouped = false;
+      if (!interactive) return null;
+      const s = spinner();
+      s.start(message);
+      return {
+        start: breakGroup(text => s.start(text)),
+        stop: breakGroup(text => s.stop(text)),
+        error: breakGroup(text => s.error(text)),
+      };
+    },
+  };
+}
+
+async function manageUpdates(options, scopes, interactive, catalog, out) {
   const updating = options.command === "update";
   const promptSelect = updating && interactive && !options.yes;
   if (!interactive && updating && !options.yes) {
     throw new Error("Without a terminal, specify --yes for update.");
   }
   const targets = options.scope ? [options.scope] : scopes;
-  if (interactive) intro("pibuff — Give your Pi a buff.");
-  const progress = promptSelect ? spinner() : null;
-  progress?.start("Checking for updates...");
+  out.intro("pibuff — Give your Pi a buff.");
+  const progress = promptSelect ? out.spinner("Checking for updates...") : null;
   const pending = [];
   const skipped = [];
-  let grouped = false;
-  function print(message) {
-    if (interactive) log.message(message, { spacing: grouped ? 0 : 1 });
-    else console.log(message);
-    grouped = true;
-  }
   function fail(label, error) {
     process.exitCode = 1;
-    const message = `${label} — failed: ${error.message}`;
-    if (interactive) {
-      log.error(message, { output: process.stderr });
-      grouped = false;
-    } else console.error(message);
+    out.error(`${label} — failed: ${error.message}`);
   }
   const scopeResults = await Promise.all(targets.map(async scope => {
     const items = options.selected ?? [...catalog.resources, ...removedResources(catalog.resources, scope)];
@@ -45,7 +62,7 @@ async function manageUpdates(options, scopes, interactive, catalog) {
     return { scope, results };
   }));
   for (const { scope, results } of scopeResults) {
-    if (!promptSelect) print(scope.label + ":");
+    if (!promptSelect) out.write(scope.label + ":");
     let found = false;
     for (const { item, state, error } of results) {
       const label = `${item.kind}/${item.name}`;
@@ -65,7 +82,7 @@ async function manageUpdates(options, scopes, interactive, catalog) {
       found = true;
       if (catalog.warning && item.kind !== "packages" && ["update available", "current"].includes(state.status)) {
         if (promptSelect) skipped.push(`${outputLabel} — upstream unavailable`);
-        else print(`${label} — ${updating ? "skipped: " : ""}upstream unavailable`);
+        else out.write(`${label} — ${updating ? "skipped: " : ""}upstream unavailable`);
         continue;
       }
       const status = state.status === "new" ? "not installed" : state.status;
@@ -73,21 +90,21 @@ async function manageUpdates(options, scopes, interactive, catalog) {
         pending.push({ scope, item, state, label });
         if (!promptSelect) {
           const action = status === "incomplete update" ? "resume update" : "update";
-          print(`${label} — ${action} → ${state.path}`);
+          out.write(`${label} — ${action} → ${state.path}`);
         }
       } else if (promptSelect) {
         if (status !== "current") skipped.push(`${outputLabel} — ${status}`);
       } else {
-        print(`${label} — ${updating ? "skipped: " : ""}${status}`);
+        out.write(`${label} — ${updating ? "skipped: " : ""}${status}`);
       }
     }
-    if (!found && !promptSelect) print("No installed resources.");
+    if (!found && !promptSelect) out.write("No installed resources.");
   }
   progress?.stop(pending.length ? `Found ${pending.length} update${pending.length === 1 ? "" : "s"}.` : "Up to date.");
   if (!pending.length) {
     if (promptSelect) {
-      if (skipped.length) log.warn(`Skipped:\n${skipped.map(line => `  ${line}`).join("\n")}`);
-      outro("No updates available.");
+      if (skipped.length) out.warn(`Skipped:\n${skipped.map(line => `  ${line}`).join("\n")}`);
+      out.outro("No updates available.");
     }
     return;
   }
@@ -103,24 +120,24 @@ async function manageUpdates(options, scopes, interactive, catalog) {
       initialValues: pending.filter(entry => entry.item.kind !== "prompts"),
       required: false,
     });
-    if (isCancel(chosen)) return cancel("Cancelled.");
+    if (isCancel(chosen)) return out.cancel("Cancelled.");
     if (!chosen.length) {
-      outro("No updates selected.");
+      out.outro("No updates selected.");
       return;
     }
   }
   for (const { scope, item, state, label } of chosen) {
     const outputLabel = targets.length > 1 ? `[${scope.label}] ${label}` : label;
     try {
-      print(`${outputLabel} — ${update(item, scope, state)}`);
+      out.write(`${outputLabel} — ${update(item, scope, state)}`);
     } catch (error) {
       fail(outputLabel, error);
     }
   }
   if (promptSelect && skipped.length) {
-    log.warn(`Skipped:\n${skipped.map(line => `  ${line}`).join("\n")}`);
+    out.warn(`Skipped:\n${skipped.map(line => `  ${line}`).join("\n")}`);
   }
-  if (interactive) outro("Restart Pi or run /reload to load updates.");
+  out.outro("Restart Pi or run /reload to load updates.");
 }
 
 async function main() {
@@ -130,38 +147,38 @@ async function main() {
   if (args.help) return console.log(formatHelp(catalog.resources));
 
   const interactive = process.stdin.isTTY && process.stdout.isTTY;
+  const out = createOutput(interactive);
   const scopes = installationScopes();
   const options = { ...args, scope: scopes.find(scope => scope.label === args.scope) };
-  if (options.command) return manageUpdates(options, scopes, interactive, catalog);
+  if (options.command) return manageUpdates(options, scopes, interactive, catalog, out);
   if (!interactive && !(options.selected && options.scope && options.yes)) {
     throw new Error("Without a terminal, specify resources, --project or --global, and --yes. See --help.");
   }
   const plan = interactive ? await choose(catalog.resources, scopes, options) : options;
   if (!plan) return;
-  if (!interactive) console.log(plan.scope.label + ":");
+  if (!interactive) out.write(plan.scope.label + ":");
 
   let failed = 0;
   const { selected, remove = [], scope } = plan;
   for (const item of [...selected, ...remove]) {
     const removing = remove.includes(item);
     const label = `${item.kind}/${item.name}`;
-    const progress = interactive ? spinner() : null;
-    progress?.start(`${removing ? "Uninstalling" : "Installing"} ${label}`);
+    const progress = out.spinner(`${removing ? "Uninstalling" : "Installing"} ${label}`);
     try {
       const result = await (removing ? uninstall : install)(item, scope);
       const message = `${label} — ${result}`;
       if (progress) progress.stop(message);
-      else console.log(message);
+      else out.write(message);
     } catch (error) {
       failed++;
       if (progress) {
         progress.error(`${label} — failed`);
-        log.error(error.message);
-      } else console.error(`${label} — failed: ${error.message}`);
+        out.error(error.message);
+      } else out.error(`${label} — failed: ${error.message}`);
     }
   }
   if (failed) process.exitCode = 1;
-  if (interactive) outro(failed ? `${failed} failed. Review the errors above.` : "Done! Restart Pi or run /reload.");
+  out.outro(failed ? `${failed} failed. Review the errors above.` : "Done! Restart Pi or run /reload.");
 }
 
 main().catch(error => {
