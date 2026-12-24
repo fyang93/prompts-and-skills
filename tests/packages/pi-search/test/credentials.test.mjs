@@ -2,12 +2,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { credential, lookup } from "../../../../packages/pi-search/src/search.mjs";
 
+test.beforeEach((t) => {
+  const env = process.env;
+  process.env = { ...env, DEEPSEEK_API_KEY: "", OPENAI_API_KEY: "" };
+  t.after(() => { process.env = env; });
+});
+
 test("local status follows credential precedence; anonymous routes ignore keys", () => {
   const env = { EXA_API_KEY: "env-secret", OPENAI_API_KEY: "api-secret" };
   const pi = () => ({ type: "api_key", key: "stored-secret" });
   const config = { apiKeys: { exa: "json-secret" } };
-  assert.equal(credential("exa-lite", config, pi, env).key, "json-secret");
-  assert.equal(credential("exa-lite", {}, pi, env).key, "env-secret");
+  assert.equal(credential("exa-lite", config, pi, env).key, "env-secret");
+  assert.equal(credential("exa-lite", config, pi, {}).key, "json-secret");
   assert.equal(credential("openai", {}, pi, {}).key, "stored-secret");
   assert.equal(credential("openai", {}, () => ({ type: "oauth" }), {}).key, undefined);
   assert.equal(credential("codex", {}, pi, env).label, "Not signed in");
@@ -17,10 +23,23 @@ test("local status follows credential precedence; anonymous routes ignore keys",
     assert.deepEqual(credential(id, config, pi, env), { label: "Key free" });
 });
 
+test("menu and request agree on env, then JSON, then Pi", async (t) => {
+  const stored = () => ({ type: "api_key", key: "pi-key" });
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json({ results: [] }));
+  const json = { apiKeys: { deepseek: "json-key" } };
+  for (const [env, config, source, expected] of [
+    [" env-key ", json, "env", "env-key"],
+    [" ", json, "JSON", "json-key"],
+    ["", {}, "Pi", "pi-key"],
+  ]) {
+    process.env.DEEPSEEK_API_KEY = env;
+    assert.equal(credential("deepseek", config, stored).label, "Key set in " + source);
+    await lookup("deepseek", "query", 1, config, { stored });
+    assert.ok(request.mock.calls.at(-1).arguments[1].headers.authorization === "Bearer " + expected);
+  }
+});
+
 test("DeepSeek defers dynamic keys to Pi only at request time", async (t) => {
-  const env = process.env;
-  process.env = { ...env, DEEPSEEK_API_KEY: "" };
-  t.after(() => { process.env = env; });
   const get = t.mock.fn(async () => "resolved-key");
   const modelRegistry = { getApiKeyForProvider: get };
   const request = t.mock.method(globalThis, "fetch", async () => Response.json({ results: [] }));

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import fs, { mkdtemp, rm } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BotController, ProgressMessage, splitText } from "../../../../packages/pi-lark-bot/src/controller.ts";
@@ -65,6 +66,59 @@ test("rejected IDs stay silent after grants, replays and a listener restart", as
     await bot.receive(msg("fresh", old.userId)); await bot.drain();
     assert.deepEqual(received, ["fresh"]);
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("slow denial writes are batched before /stop without reordering grants or replaying IDs", async (t) => {
+  const { dir, config } = await fixture("lark-denials-", { allowlist: ["ou_a", "ou_guest"] });
+  const path = join(dir, "rejected.json");
+  const old = Array.from({ length: 10_000 }, (_, i) => `old-${i}`);
+  await writePrivateJson(path, { appId: config.appId, ids: old });
+  const rename = fs.rename;
+  let writes = 0, writesAtStop = 0, persistedAtStop: string[] = [];
+  const mock = t.mock.method(fs, "rename", async (...args: Parameters<typeof rename>) => {
+    if (args[1] === path) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      writes++;
+    }
+    return rename(...args);
+  });
+  syncBuiltinESMExports();
+  const transport = new FakeTransport(), calls: string[] = [];
+  const make = () => new BotController({ config, stateDir: dir, transport, workers: {
+    async open() { return {
+      async run(text) { calls.push(text); },
+      async interrupt() {
+        writesAtStop = writes;
+        calls.push("stop");
+        persistedAtStop = JSON.parse(await fs.readFile(path, "utf8")).ids;
+      },
+      async close() {},
+    }; }, async close() {},
+  } });
+  let bot = make();
+  const denied = Array.from({ length: 50 }, (_, i) => msg(`denied-${i}`, "ou_guest"));
+  const stop = { ...msg("stop"), text: "/stop" };
+  try {
+    await bot.start();
+    await bot.receive(msg("active")); await bot.drain();
+    await bot.receive({ ...management("revoke", "撤销 @user 的授权"), mentionedUsers: ["ou_guest"] });
+    for (const message of denied) await bot.receive(message);
+    await bot.receive(stop); await bot.receive(stop);
+    await bot.receive({ ...management("grant", "授权 @user 使用你"), mentionedUsers: ["ou_guest"] });
+    await bot.receive(denied[0]!); await bot.receive(msg("fresh", "ou_guest"));
+    await bot.drain();
+    assert(writesAtStop > 0 && writesAtStop <= 2, `/stop waited for ${writesAtStop} denial writes`);
+    assert.deepEqual(persistedAtStop, [...old.slice(50), ...denied.map(m => m.id)]);
+    await bot.stop();
+    bot = make(); await bot.start();
+    for (const message of [...denied, stop, msg("fresh", "ou_guest")]) await bot.receive(message);
+    await bot.drain();
+    assert.deepEqual(calls, ["active", "stop", "fresh"]);
+    assert.equal(transport.sends.filter(s => s.reply === "stop").length, 1);
+  } finally {
+    mock.mock.restore(); syncBuiltinESMExports();
+    await bot.stop(); await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("slow control replies do not block grants, another chat or /stop", { timeout: 5000 }, async () => {
@@ -278,6 +332,41 @@ test("only the admin can grant and revoke persistent user access across DMs and 
     assert.equal(calls.length, 4);
   } finally { await bot.stop(); await restored.stop(); await rm(dir, { recursive: true, force: true }); }
 });
+
+for (const stage of ["prepare", "open"]) for (const group of [false, true]) {
+  test(`revoking ${group ? "group" : "personal"} access during ${stage} prevents handoff`, { timeout: 5000 }, async () => {
+    const { dir, config } = await fixture("lark-revoke-", {
+      allowlist: group ? [] : ["ou_a"], groups: group ? ["oc_room"] : [],
+    });
+    const entered = deferred(), release = deferred();
+    const pause = async () => { entered.resolve(); await release.promise; };
+    const transport = Object.assign(new FakeTransport(), {
+      async prepareMessage(message: IncomingMessage) {
+        if (stage === "prepare") await pause();
+        // A quote's author must never replace the sender for authorization.
+        return { ...message, userId: "ou_admin", quotedText: "quoted" };
+      },
+    });
+    const calls: string[] = [];
+    const bot = new BotController({ config, stateDir: dir, transport, workers: {
+      async open() {
+        calls.push("open");
+        if (stage === "open") await pause();
+        return { async run() { calls.push("run"); }, async close() {} };
+      }, async close() {},
+    } });
+    try {
+      await bot.start();
+      await bot.receive({ ...msg("job"), parentMessageId: "quote",
+        ...group && { chatType: "group", chatId: "oc_room", mentionedBot: true } });
+      await entered.promise;
+      await writePrivateJson(join(dir, "config.json"), { ...config, allowlist: [], groups: [] });
+      release.resolve(); await bot.drain();
+      assert.deepEqual(calls, stage === "prepare" ? [] : ["open"]);
+      assert.deepEqual(transport.sends, []);
+    } finally { release.resolve(); await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+  });
+}
 
 test("quoted files are prepared only after authorization and their cache paths reach the worker", async () => {
   const { dir, config } = await fixture("lark-prepared-file-");

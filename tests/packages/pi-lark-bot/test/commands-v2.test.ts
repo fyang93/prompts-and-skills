@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -295,6 +295,32 @@ test("unbound v2 config does not start a listener; commands redact secrets and e
     const largeReply = transport.sends.find((send) => send.replyTo === "large")!.text;
     assert(largeReply.includes("输出超过上限"));
     assert(largeReply.length < 1000);
+  } finally { await bot.stop(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("/stop cancels only the configured command running in its own chat", { timeout: 5000 }, async () => {
+  const { root, project, stateDir, log } = await projectWith(makeConfig());
+  const gate = join(root, "release");
+  const config = makeConfig({ commands: { wait: { argv: commandArgv(log, "wait-file", gate) } } });
+  await writePrivateJson(join(stateDir, "config.json"), config);
+  const transport = new FakeTransport();
+  const bot = new BotController({ config, stateDir, transport, workers: new FakeWorkers(), projectDir: project });
+  try {
+    await bot.start();
+    await bot.receive(msg("alice", "/wait"));
+    await bot.receive(msg("admin", "/wait", { userId: "ou_admin", chatId: "chat_admin" }));
+    const deadline = Date.now() + 3000;
+    while ((await invocations(log)).length < 2 && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+    assert.equal((await invocations(log)).length, 2);
+    await bot.receive(msg("stop", "/stop"));
+    const reply = (id: string) => transport.sends.find(s => s.replyTo === id)?.text ?? "";
+    while (!reply("stop") && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+    await writeFile(gate, "");
+    await bot.drain();
+    assert.match(reply("stop"), /命令.*\/wait/);
+    assert.doesNotMatch(reply("stop"), /Pi|没有会话/);
+    assert.match(reply("alice"), /已停止/);
+    assert.equal(reply("admin"), "done");
   } finally { await bot.stop(); await rm(root, { recursive: true, force: true }); }
 });
 

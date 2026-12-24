@@ -34,6 +34,50 @@ test("scopes persist, including disabled-all; malformed settings cannot enable d
   }
 });
 
+test("four queries keep complete citations ahead of long titles and snippets", async () => {
+  const query = ["a", "b", "c", "d"];
+  const rows = (q) => [q, q + "-next"].map((name) => ({
+    ...hit(name), title: "long ".repeat(40), snippet: "summary ".repeat(100),
+  }));
+  const output = await search({ query }, { ...config, maxChars: 500 }, null, null, async (_, q) => rows(q));
+  assert.ok(output.length <= 500);
+  assert.deepEqual(output.split("\n").filter((line) => /^(#|https:)/.test(line)),
+    query.flatMap((q, i) => ["#" + (i + 1), ...rows(q).map((r) => r.url)]));
+});
+
+test("overlong URLs are omitted intact without hiding later hits or triggering another source", async () => {
+  const calls = [];
+  const output = await search({ query: ["a", "b"] }, { ...config, maxChars: 500 }, null, null, async (id, q) => {
+    calls.push(id);
+    const long = { title: "oversized", url: "https://example.org/" + "x".repeat(500) };
+    return q === "a" ? [long, hit("ok")] : [long];
+  });
+  assert.deepEqual(calls, ["keenable", "keenable"]);
+  assert.match(output, /^#1\n\[keenable\] ok\nhttps:\/\/example\.org\/ok\nsummary\n#2\n.*URL.*maxChars/);
+  assert.doesNotMatch(output, /oversized|org\/x/);
+  assert.ok(output.length <= 500);
+});
+
+test("a URL that just fits can stand alone without a label", async () => {
+  const url = "https://example.org/".padEnd(500, "x");
+  const result = await search({ query: "a" }, { ...config, maxChars: 500 }, null, null, async () => [{ url }]);
+  assert.equal(result, url);
+});
+
+test("tight title and snippet budgets never split numeric amounts", async () => {
+  const row = { url: "https://example.org/fees", title: "Fees", snippet: "" };
+  const room = 124 - ("#1\n[keenable] \n" + row.url).length;
+  for (const field of ["title", "snippet"]) {
+    const width = field === "title" ? room : room - row.title.length - 1;
+    const value = "x".repeat(width - 5) + " -12,345.67%";
+    const output = await search({ query: ["a", "b", "c", "d"] }, { ...config, maxChars: 500 },
+      null, null, async () => [{ ...row, [field]: value }]);
+    assert.match(output, /xxx …/);
+    assert.doesNotMatch(output, /-1/);
+    assert.ok(output.length <= 500);
+  }
+});
+
 test("parallel batches overlap across queries and sources; a failure preserves its sibling", async () => {
   const calls = [];
   const { promise, resolve } = Promise.withResolvers();
@@ -135,6 +179,9 @@ test("parallel merging deduplicates and respects total limit", async () => {
 });
 
 test("anonymous providers never silently substitute credentials; MCP parses event streams", async (t) => {
+  const env = process.env;
+  process.env = { ...env, EXA_API_KEY: "SECRET", KEENABLE_API_KEY: "SECRET", PARALLEL_API_KEY: "SECRET" };
+  t.after(() => { process.env = env; });
   t.mock.method(globalThis, "fetch", async (url, opts) => {
     assert.doesNotMatch(JSON.stringify(opts), /SECRET/);
     if (url.includes("keenable")) {

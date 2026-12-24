@@ -1,5 +1,5 @@
 // Harmless fixed-argv fixture for offline configured-command tests.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 
 const [logPath, mode, ...args] = process.argv.slice(2);
 if (!logPath) process.stderr.write("missing log path\n"), process.exit(96);
@@ -44,6 +44,10 @@ if (mode === "echo") {
   process.stdout.write("x".repeat(Number(args[0] ?? 1000)));
 } else if (mode === "sleep") {
   setTimeout(() => process.stdout.write("late\n"), Number(args[0] ?? 10_000));
+} else if (mode === "wait-file") {
+  const timer = setInterval(() => {
+    if (existsSync(args[0])) { clearInterval(timer); process.stdout.write("done\n"); }
+  }, 10);
 } else if (mode === "pid-sleep") {
   setTimeout(() => {}, 60_000);
 } else {

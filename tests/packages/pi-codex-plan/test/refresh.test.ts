@@ -311,6 +311,64 @@ test("spent grants stay hidden across sessions and quota resets without rechecki
 	assert.equal(chrome.calls, 1);
 });
 
+function providerToken(account: string) {
+	const payload = { "https://api.openai.com/auth": { chatgpt_account_id: account } };
+	return `h.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.s`;
+}
+
+for (const change of [
+	"switch before", "logout before", "switch after", "provider switch after",
+	"switch during verification", "different usage", "token renewal",
+]) {
+	test(`reset identity: ${change}`, async t => {
+		const app = await setup(t);
+		const s = app.session();
+		const login = (accountId?: string) => writeFile(join(app.dir, "auth.json"), JSON.stringify(
+			accountId ? { "openai-codex": { accountId, access: "replacement" } } : {},
+		));
+		// A cached provider token must not override a change in the login file.
+		if (change === "switch before") app.setProviderAuth(async () => ({ auth: { apiKey: providerToken("acct") } }));
+		let confirmation = "";
+		t.mock.method(s.ui, "select", async (title: string, options: string[]) => {
+			if (!options.includes("Confirm")) return options[0];
+			assert.equal(options[0], "Cancel");
+			confirmation = title;
+			if (change === "switch before") await login("other");
+			if (change === "logout before") await login();
+			if (change === "token renewal") await login("acct");
+			return "Confirm";
+		});
+		let posts = 0, renewed = false;
+		app.respond(async (url, init) => {
+			if (url.endsWith("/consume")) {
+				posts++;
+				renewed = new Headers(init?.headers).get("Authorization") === "Bearer replacement";
+				if (change === "switch after") await login("other");
+				if (change === "provider switch after") app.setProviderAuth(async () => ({ auth: { apiKey: providerToken("other") } }));
+				return Response.json({ code: "reset" });
+			}
+			if (url.endsWith("/wham/usage")) {
+				if (change === "switch during verification") await login("other");
+				return Response.json({ account_id: change === "different usage" ? "other" : undefined });
+			}
+			return Response.json({ credits: [{ id: "card", status: "available" }] });
+		});
+		await s.command("reset");
+		const before = change.endsWith("before");
+		assert.equal(posts, before ? 0 : 1);
+		if (change === "token renewal") {
+			assert.ok(renewed);
+			assert.equal(s.notifications.at(-1), "Reset applied.");
+		} else {
+			assert.equal(s.levels.at(-1), "warning");
+			assert.match(s.notifications.at(-1)!, before ? /cancel.*\/codex reset/i : /verify.*original account/i);
+			assert.doesNotMatch(s.notifications.join(" "), /Reset applied/i);
+		}
+		assert.match(confirmation, /account #[a-f0-9]+/i);
+		assert.doesNotMatch([confirmation, ...s.notifications].join(" "), /acct|test-token|replacement/);
+	});
+}
+
 for (const failure of ["disconnect", "server error", "invalid response"]) {
 	test(`lost redemption result (${failure}) warns and rechecks without repeating the POST`, async t => {
 		const app = await setup(t);
@@ -404,12 +462,37 @@ test("a failed Check balance hides a cached zero and retries next turn", async t
 	assert.match(first.widget()![0], /\$1\/\$100/);
 });
 
+test("fast requires explicit opt-in before changing requests or settings, but turns off immediately", async t => {
+	const app = await setup(t);
+	const s = app.session();
+	const path = join(app.dir, "codex-plan-settings.json");
+	const request = () => s.request("openai-codex", "openai-codex-responses");
+	let prompts = 0;
+	t.mock.method(s.ui, "select", async (title: string, options: string[]) => {
+		assert.match(title, /global/i);
+		assert.match(title, /cost more/i);
+		assert.equal(options[0], "Cancel");
+		assert.equal(request(), undefined);
+		await assert.rejects(readFile(path), { code: "ENOENT" });
+		return options[prompts++];
+	});
+	await s.command("fast");
+	assert.equal(request(), undefined);
+	await assert.rejects(readFile(path), { code: "ENOENT" });
+	await s.command("fast");
+	assert.equal(request().service_tier, "priority");
+	await s.command("fast");
+	assert.equal(request(), undefined);
+	assert.equal(prompts, 2);
+});
+
 test("fast toggles the animated title and priority tier without fetching quota", async (t) => {
 	const app = await setup(t);
 	const s = app.session();
 	await s.start();
 	const standard = s.widget()![0];
 	assert.equal(app.animations(), 0);
+	s.choose("Confirm");
 	await s.command("fast");
 	const animated = s.widget()![0];
 	assert.match(animated, /\x1b\[38;2;/);
@@ -427,6 +510,7 @@ test("fast mode persists across new sessions, including when disabled", async (t
 	const app = await setup(t);
 	const first = app.session();
 	await first.start();
+	first.choose("Confirm");
 	await first.command("fast");
 	assert.deepEqual(JSON.parse(await readFile(join(app.dir, "codex-plan-settings.json"), "utf8")), { fast: true });
 	const second = app.session();
@@ -738,7 +822,7 @@ test("a 401 response shows login expired", async (t) => {
 
 test("near-expiry OAuth tokens are refreshed through pi before querying", async (t) => {
 	const app = await setup(t);
-	const fresh = `h.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fresh-acct" } })).toString("base64url")}.s`;
+	const fresh = providerToken("fresh-acct");
 	const seen: Array<{ authorization?: string; account?: string }> = [];
 	app.respond((url, init) => {
 		if (!url.startsWith("https://chatgpt.com/")) return new Response("", { status: 304 });

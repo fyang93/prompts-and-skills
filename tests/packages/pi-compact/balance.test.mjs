@@ -12,6 +12,43 @@ function action(sm, name, id, args, result) {
   sm.appendMessage({role:"toolResult",toolName:name,toolCallId:id,isError:false,content:[text(result)]});
 }
 
+test("Lark requests retain the whole correction on automatic cut and reload; other custom messages stay untrusted",async()=>{
+  const {prepareCompaction,DEFAULT_COMPACTION_SETTINGS:settings,shouldCompact} =
+    await import(new URL("./core/compaction/compaction.js",import.meta.resolve("@earendil-works/pi-coding-agent")));
+  const hooks=()=>{
+    const handlers={};
+    register({on(name,fn){handlers[name]=fn;},registerTool(){}});
+    return handlers;
+  };
+  const task='[Lark sender: {"userId":"a","chatType":"p2p","chatId":"chat"}]\n请发布 R-51。'+
+    data.slice(0,550)+"更正：只做本地预览，禁止发布。"+data.slice(550,1150)+"\nQuote:\n请发布。";
+  for(const kind of ["user","lark_input"]) {
+    const sm=SessionManager.inMemory();
+    const ask=kind==="user"?sm.appendMessage({role:kind,content:task}):sm.appendCustomMessageEntry(kind,task,true);
+    const wake=sm.appendCustomMessageEntry("pi-wake","[Lark sender: {}] reminder",false);
+    for(let i=0;i<12;i++) action(sm,"read","r"+i,{path:"file"+i},"info"+i+"x".repeat(18000));
+    const branchEntries=sm.getBranch(), preparation=prepareCompaction(branchEntries,settings);
+    assert.ok(shouldCompact(preparation.tokensBefore,65536,settings));
+    const {compaction:c}=hooks().session_before_compact({branchEntries,preparation,reason:"threshold",
+      signal:new AbortController().signal},{model:{contextWindow:65536}});
+    assert.ok(c.summary.includes(task),kind);
+    assert.ok(c.summary.includes("["+ask+" "+kind+"]") && c.summary.includes("["+wake+" custom]"));
+    assert.equal(c.details.firstUser,ask);
+    sm.appendCompaction(c.summary,c.firstKeptEntryId,c.tokensBefore,c.details,true);
+    const fresh=SessionManager.inMemory(process.cwd(),undefined,structuredClone([sm.getHeader(),...sm.getEntries()]));
+    async function summary() {
+      const {messages}=fresh.buildSessionProjection();
+      const refreshed=await hooks().context({messages},{sessionManager:fresh});
+      return (refreshed?.messages??messages).find(m=>m.role==="compactionSummary").summary;
+    }
+    assert.ok((await summary()).includes(task));
+    fresh.appendContextEdit(ask,{content:"另行决定"});
+    assert.ok((await summary()).includes("另行决定") && !(await summary()).includes("请发布"));
+    const tight=checkpoint(branchEntries,branchEntries.length,600,"请发布");
+    assert.ok(!tight.includes("请发布") && tight.includes("["+ask+" "+kind+"] …"));
+  }
+});
+
 test("many previous turns preserve both ends of the latest completed reply",()=>{
   const sm=SessionManager.inMemory();
   for(let i=0;i<300;i++) sm.appendMessage({role:"user",content:data.slice(i,i+40)});

@@ -15,7 +15,7 @@ function fixture(debuggerApi) {
       onRemoved: on("closed"), onReplaced: on("replaced"),
     },
     webNavigation: {
-      getFrame: async () => frame,
+      getFrame: async () => frame, onBeforeNavigate: on("before"),
       onCommitted: on("commit"), onHistoryStateUpdated: on("route"), onReferenceFragmentUpdated: on("hash"),
     },
     webRequest: { onBeforeRequest: on("start"), onCompleted: on("done"), onErrorOccurred: on("failed") },
@@ -44,6 +44,58 @@ test("open creates a background tab unless explicitly asked to activate it", asy
   }
   assert.deepEqual(created, [false, true, false].map(active => ({ url: tab.url, active })));
 });
+
+for (const scenario of [
+  "direct", "302", "takeover", "takeover then 302", "unexplained URL", "reload",
+  "address bar 302", "route", "missing start", "unreported replacement", "disconnect", "draft",
+]) {
+  test("open only owns the original navigation: " + scenario, async () => {
+    const { api, run, call, events, frame } = fixture();
+    const live = await api.tabs.get();
+    const original = live.url, destination = "https://other.test/done";
+    const main = { tabId: live.id, frameId: 0 };
+    const start = url => events.before({ ...main, url });
+    const commit = (url, ...transitionQualifiers) => {
+      live.url = frame.url = url;
+      events.commit({ ...main, url, documentId: frame.documentId, transitionQualifiers });
+    };
+    api.tabs.create = async () => {
+      // The initial navigation can start before Chrome returns the new tab ID.
+      if (scenario !== "missing start") start(original);
+      return { ...live, status: "loading", pendingUrl: original };
+    };
+    let removed = false;
+    api.tabs.get = async () => {
+      if (removed) return null;
+      if (live.status === "complete") return live;
+      switch (scenario) {
+        case "302": commit(destination, "server_redirect"); break;
+        case "takeover": start(destination); commit(destination); break;
+        case "takeover then 302": start("https://other.test/start"); commit(destination, "server_redirect"); break;
+        case "address bar 302": commit(destination, "from_address_bar", "server_redirect"); break;
+        case "unexplained URL": commit(destination); break;
+        case "reload": commit(original); start(original); frame.documentId = "doc2"; commit(original); break;
+        case "route": commit(original); events.route(main); break;
+        case "unreported replacement": commit(original); frame.documentId = "doc2"; break;
+        case "disconnect": commit(original); run.disconnect(); break;
+        default: commit(original);
+      }
+      live.status = "complete";
+      return live;
+    };
+    api.tabs.remove = async id => { assert.equal(id, live.id); removed = true; };
+    const exec = api.scripting.executeScript;
+    api.scripting.executeScript = async options => options.args ? exec(options)
+      : [{ documentId: frame.documentId, result: scenario !== "draft" }];
+    const [tab, url] = (await run({ session: "a", op: "open", value: original })).split(" ");
+    assert.equal(url, live.url);
+    assert.equal(await call("see", tab), "ok");
+    const closable = scenario === "direct" || scenario === "302";
+    if (closable) assert.equal(await call("close", tab), "Closed.");
+    else await assert.rejects(call("close", tab), scenario === "draft" ? /draft/ : /opened by/);
+    assert.equal(removed, closable);
+  });
+}
 
 test("handle pressure cannot evict an unverified action",async()=>{
   const {key,call}=fixture();
