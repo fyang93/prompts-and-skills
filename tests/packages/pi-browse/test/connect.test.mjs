@@ -38,7 +38,7 @@ test("MV3 reconnects without reusing the old port's responses or actions", async
     if (payload === "old") return waiting.promise;
     if (payload === "fail") throw Error("failure");
     return payload;
-  });
+  }, {closeIdle:async () => {}});
   chrome.runtime.onStartup.fire();
   chrome.runtime.onInstalled.fire();
   assert.equal(ports.length, 1);
@@ -80,7 +80,9 @@ test("reload is local, conditional, idle-only and rejects new work until replace
     },
     alarms:{onAlarm:event(), create(){}},
   };
-  connect(Object.assign(async () => { calls++; return wait.promise; }, {assertReloadable(){}}));
+  const cleanup = Promise.withResolvers();
+  connect(Object.assign(async () => { calls++; return wait.promise; }, {assertReloadable(){}}),
+    {closeIdle:() => cleanup.promise});
   const reload = {op:"reload",session:"installer",from};
   const send = (id,payload) => port.onMessage.fire({id,payload,deadline:Date.now()+5000});
   await send(0,{op:"status"});
@@ -94,8 +96,12 @@ test("reload is local, conditional, idle-only and rejects new work until replace
   await send(3,{...reload,from:"older"});
   await send(4,{...reload,session:"agent"});
   assert.equal(reloads,0);
-  await send(5,reload);
+  const reloading = send(5,reload);
   await send(6,reload);
+  assert.match(port.replies.at(-1).error,/in progress/);
+  assert.equal(reloads,0);
+  cleanup.resolve();
+  await reloading;
   await send(7,{op:"click"});
   assert.equal(reloads,1);
   assert.equal(calls,1);
