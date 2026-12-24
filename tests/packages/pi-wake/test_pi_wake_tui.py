@@ -69,7 +69,7 @@ class WakeTerminalTests(unittest.TestCase):
         birth = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19]
         marker.write_text(json.dumps(dict(source="old", kind="watch_lost", pid=os.getpid(),
                                           time=1, count=1, started=1000, birth=birth, boot="old-boot")))
-        self.wait_for("🕐 1 pending")
+        self.wait_for("⌛ 1 pending")
         self.assertFalse(marker.exists())
         self.assertTrue((root / "inbox" / session / marker.name).is_file())
 
@@ -79,12 +79,12 @@ class WakeTerminalTests(unittest.TestCase):
         with subprocess.Popen([str(CLI), "watch", "--label", "lost_task", "--", "sh", "-c", "read line"],
                               env=self.env, stdin=subprocess.PIPE) as task:
             try:
-                self.wait_for("🕐 1 running")
+                self.wait_for("⌛ 1 running")
                 task.kill()
                 task.wait(timeout=3)
             finally:
                 task.stdin.close()
-        self.wait_for("🕐 1 pending")
+        self.wait_for("⌛ 1 pending")
         root = Path(self.env["XDG_CACHE_HOME"], "pi-wake")
         event, = (root / "inbox" / self.env["PI_WAKE_SESSION_ID"]).glob("*.json")
         self.assertEqual(json.loads(event.read_text())["kind"], "watch_lost")
@@ -149,7 +149,7 @@ class WakeTerminalTests(unittest.TestCase):
         os.write(self.master, b"unsent draft")
         self.wait_for("unsent draft")
         self.wake("emit", "--source", "build", "--kind", "finished")
-        self.wait_for("🕐 1 pending")
+        self.wait_for("⌛ 1 pending")
         self.wake("after", "0.1", "--label", "check")
         self.wait_for("check due · 1 pending")
         events = Path(self.env["XDG_CACHE_HOME"], "pi-wake/inbox", self.env["PI_WAKE_SESSION_ID"])
