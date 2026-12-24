@@ -4,7 +4,7 @@ import { digest, parentState } from './state.mts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { piReply } from './pi-reply.mts';
 import { foregroundMs } from './config.mts';
-import { wakeSession } from './wake.mts';
+import { wakeSession, withdrawWake } from './wake.mts';
 
 export type Target = { name: string; anchor: string; pane: string; model?: string };
 export type Binding = { target: Target; receipt: string; path: string };
@@ -82,10 +82,6 @@ export async function replay(receipt: string, direct = false) {
     if (end !== expectedEnd) throw Error('session_changed');
   }, model);
   if (digest(result) !== answerHash) throw Error('session_changed');
-  if (saved.cleanup === 'pending' || saved.cleanup === 'kept' || saved.cleanup === 'unconfirmed') {
-    const fresh = read(digest(receipt));
-    if (!fresh.delivered) remember({ ...fresh, delivered: true });
-  }
   if (cleanup === 'unconfirmed') return { status: 'unconfirmed', reason: 'close_unconfirmed',
     pane: saved.target.pane, receipt, cleanup, result };
   return { status: 'result_candidate', ...(saved.reason && { reason: saved.reason }), pane: saved.target.pane, receipt, cleanup, result };
@@ -93,4 +89,16 @@ export async function replay(receipt: string, direct = false) {
 
 export function forget(receipt: string) {
   try { state.remove(digest(receipt)); } catch { /* An undelivered pointer is safe to replay. */ }
+  if (wake) withdrawWake(receipt);
+}
+
+// Pi and native receipts share the parent's store. Only acknowledge after stdout succeeds.
+export function acknowledge(receipt: string, retain: boolean) {
+  if (!retain) return forget(receipt);
+  try {
+    const key = digest(receipt);
+    const saved = state.read(key);
+    if (saved?.receipt === receipt && !saved.delivered) state.write(key, { ...saved, delivered: true });
+  } catch { /* A concurrent collector may already have retired it. */ }
+  if (wake) withdrawWake(receipt);
 }

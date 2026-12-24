@@ -12,7 +12,7 @@ import { confirmGrant, foregroundMs, type Dispatch as Delivery } from './config.
 import { ensureIntegration, herdr, herdrWithTimeout, openTab, watchFocus, type Pane } from './herdr.mts';
 import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
 import { agy, bounded, claudeTurn, codex, opencode, requireData, type ClaudeTurnOptions } from './transcripts.mts';
-import { publishWake, wakeSession } from './wake.mts';
+import { wakeIfPending, wakeSession } from './wake.mts';
 
 const exec = promisify(execFile);
 const safeFailures = new Set(['user_active', 'focus_unavailable', 'agent_blocked', 'agent_not_ready', 'native_timeout', 'session_changed',
@@ -397,10 +397,7 @@ export async function supervise(parent: Pane) {
     state.write(key, pointer);
     if (activeWake) {
       await sleep(nativeTimings.wakeDelayMs);
-      const latest: Pointer | undefined = state.read(key);
-      if (latest && !latest.delivered) {
-        publishWake(receipt, pointer.proof ? 'result' : 'unconfirmed', activeWake);
-      }
+      wakeIfPending(receipt, pointer.proof ? 'result' : 'unconfirmed', activeWake, () => state.read(key));
     }
   }
 }
@@ -448,8 +445,6 @@ export async function nativeResult(receipt: string, parentSession?: string, subm
           reason: saved.error || 'native_turn_unconfirmed', cleanup: saved.cleanup };
         if (saved.cleanup === 'unconfirmed') {
           const candidate = await readProof(saved, saved.proof);
-          const fresh: Pointer | undefined = state.read(key);
-          if (fresh && !fresh.delivered) state.write(key, { ...fresh, delivered: true });
           return { ...common, status: 'unconfirmed' as const,
             reason: 'close_unconfirmed', cleanup: saved.cleanup, session: saved.proof.session,
             candidate };
@@ -462,8 +457,6 @@ export async function nativeResult(receipt: string, parentSession?: string, subm
         proofSeenAt ||= Date.now();
         if (exited || Date.now() - proofSeenAt >= nativeTimings.proofWaitMs) {
           const result = await readProof(saved, saved.proof);
-          const fresh: Pointer | undefined = state.read(key);
-          if (fresh && !fresh.delivered) state.write(key, { ...fresh, delivered: true });
           return { ...common, status: 'result_candidate' as const, session: saved.proof.session,
             reason: saved.error, cleanup: 'pending' as const, result };
         }

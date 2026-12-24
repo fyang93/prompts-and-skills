@@ -113,10 +113,15 @@ def gate(tmp, env, mode="--suite"):
         else:
             raise RuntimeError("Herdr unavailable")
         require(not initial["panes"], "not an empty isolated Herdr session")
-        root = call("workspace", "create", "--cwd", str(ROOT))["root_pane"]
-        call("tab", "create", "--workspace", root["workspace_id"], "--no-focus", "--cwd", str(ROOT))
-        before = inventory(snapshot())
-        require(len(before["tabs"]) == len(before["panes"]) == 2, "missing sentinel")
+        workspace = call("workspace", "create", "--cwd", str(ROOT))["root_pane"]["workspace_id"]
+        # Dispatch from the middle, with a sentinel on each side of the caller.
+        root = call("tab", "create", "--workspace", workspace, "--focus", "--cwd", str(ROOT))["root_pane"]
+        call("tab", "create", "--workspace", workspace, "--no-focus", "--cwd", str(ROOT))
+        initial = snapshot()
+        before = inventory(initial)
+        require(len(before["tabs"]) == len(before["panes"]) == 3 and
+                initial["tabs"][1]["tab_id"] == root["tab_id"] and initial["tabs"][1]["focused"],
+                "missing sentinels around caller")
         originals = {p: processes(p)["shell_pid"] for p, _ in before["panes"]}
         baseline = set(descendants())
         require(server.pid in baseline and set(originals.values()) <= baseline, "cannot inspect server descendants")

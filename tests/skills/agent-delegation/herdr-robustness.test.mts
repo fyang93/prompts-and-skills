@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { digest, parentState } from '../../../skills/agent-delegation/scripts/state.mts';
 import { bounded, claude, claudeTurn } from '../../../skills/agent-delegation/scripts/transcripts.mts';
-import { publishWake, wakeEnabled, wakeSession } from '../../../skills/agent-delegation/scripts/wake.mts';
+import { publishWake, wakeEnabled, wakeIfPending, wakeSession, withdrawWake } from '../../../skills/agent-delegation/scripts/wake.mts';
 
 const exec = promisify(execFile);
 const delegateBin = join(import.meta.dirname, '../../../skills/agent-delegation/scripts/delegate');
@@ -44,6 +44,28 @@ test('wake helper enforces session match and writes metadata-only pi-wake inbox 
   assert.equal(payload.kind, 'unconfirmed');
   assert.equal(payload.count, 1);
   assert.ok(Number.isSafeInteger(payload.time) && payload.time > 0);
+});
+
+test('withdrawal is session scoped and collection racing publication cannot recreate a wake', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hd-wake-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { XDG_CACHE_HOME: dir, PI_SESSION_ID: 'parent', PI_WAKE_ACTIVE_SESSION: 'parent' };
+  const inbox = join(dir, 'pi-wake', 'inbox', 'parent');
+  const receipt = 'native.claude.' + '0'.repeat(32);
+  const publish = (read: () => { delivered?: boolean } | undefined) =>
+    wakeIfPending(receipt, 'unconfirmed', 'parent', read, env);
+  publish(() => ({ delivered: true }));
+  publish(() => undefined);
+  assert.ok(!existsSync(inbox));
+  publish(() => ({}));
+  withdrawWake(receipt, { ...env, PI_WAKE_ACTIVE_SESSION: 'other' });
+  assert.equal(readdirSync(inbox).length, 1);
+  withdrawWake(receipt, env);
+  for (const collected of [undefined, { delivered: true }]) {
+    let reads = 0;
+    publish(() => ++reads === 1 ? {} : collected);
+    assert.deepEqual(readdirSync(inbox), []);
+  }
 });
 
 test('claudeTurn handles compaction, isMeta, turn_duration and background task resumption', () => {
@@ -332,12 +354,21 @@ test('async run reports wake status, prints receipt on stderr, and delivers wake
   assert.equal(event.kind, 'result');
   assert.equal(event.count, 1);
 
-  const { stdout: collected } = await exec(delegateBin, ['collect', submitted.receipt], {
-    cwd: sim.cwd, env: sim.env, timeout: 10000,
-  });
+  const other = 'native.claude.' + '1'.repeat(32);
+  assert.equal(publishWake(other, 'result', undefined, sim.env), true);
+  const otherFile = digest(other).slice(0, 32) + '.json';
+  const otherSession = { ...sim.env, PI_SESSION_ID: 'another', PI_WAKE_ACTIVE_SESSION: 'another' };
+  assert.equal(publishWake(submitted.receipt, 'result', undefined, otherSession), true);
+  const cli = (...args: string[]) => exec(delegateBin, args, { cwd: sim.cwd, env: sim.env, timeout: 10000 });
+  await assert.rejects(cli('collect', other)); // No receipt in this parent.
+  assert.equal(readdirSync(inbox).length, 2);
+  const { stdout: collected } = await cli('collect', submitted.receipt);
   const result = JSON.parse(collected);
   assert.equal(result.result, 'claude-done');
   assert.equal(result.cleanup, 'closed');
+  assert.deepEqual(JSON.parse((await cli('pending')).stdout), []);
+  assert.deepEqual(readdirSync(inbox), [otherFile]);
+  assert.deepEqual(readdirSync(join(sim.cache, 'pi-wake', 'inbox', 'another')), [eventFile]);
 });
 
 test('async run without pi-wake reports wake: false and writes no inbox file', async t => {

@@ -156,6 +156,11 @@ fi
         self.assertIn(os.environ["HERDR_PANE_ID"], {p["pane_id"] for p in snapshot()["panes"]})
 
     def test_public_names_and_explicit_keep(self):
+        def order(state):
+            return [(tab["tab_id"], tab["focused"]) for tab in state["tabs"]
+                    if tab["workspace_id"] == os.environ["HERDR_WORKSPACE_ID"]]
+
+        original = order(snapshot())
         label = "重复审查"
         tasks = [f"Briefly acknowledge probe {uuid4().hex}." for _ in range(3)]
         jobs = self.call(
@@ -177,6 +182,10 @@ fi
             agents = {agent["pane_id"]: agent for agent in state["agents"]}
             tabs = {tab["tab_id"]: tab["label"] for tab in state["tabs"]}
             launched = [agents[job["pane"]] for job in jobs]
+            current = order(state)
+            self.assertEqual(current[:len(original)], original)
+            self.assertCountEqual(current[len(original):], [(a["tab_id"], False) for a in launched])
+            self.assertEqual(current[-1][0], launched[-1]["tab_id"])
             self.assertEqual(len({a["agent_session"]["value"] for a in launched}), len(jobs))
             for result, task, agent in zip(results, tasks, launched, strict=True):
                 self.assertEqual(result["pane"], agent["pane_id"])

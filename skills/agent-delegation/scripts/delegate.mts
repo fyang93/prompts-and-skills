@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { nativeTargets, parentKind } from './parent.mts';
 import { activeConfiguration, authorize, configuration, confirmGrant, piNeedsTrustFallback, resourceHelp, revokeGrant, type Grant } from './config.mts';
-import { bindParent, forget, recovered } from './pi-recovery.mts';
+import { acknowledge, bindParent, recovered } from './pi-recovery.mts';
 import { collect, dispatch, submit } from './pi-task.mts';
 import { herdr, herdrParent, herdrTerminal, type Pane } from './herdr.mts';
 import { ternParent, ternTerminal } from './tern.mts';
@@ -22,7 +22,13 @@ revoke --kind NAME  (clear session cross-harness grant)
 Do not set a short timeout on synchronous run (stderr prints receipt= once the pane opens).
 --keep: only on explicit request. Public titles; no secrets.
 Verify replies. Never resend uncertain work or approve prompts.`;
-const consumed: string[] = [];
+const consumed = new Map<string, boolean>();
+
+function recordDelivery(receipt: string, answer: { status: string; cleanup?: string }, pi: boolean) {
+  if (answer.status === 'submitted') return;
+  const retain = answer.cleanup === 'pending' || answer.cleanup === 'unconfirmed' || (pi && answer.cleanup === 'kept');
+  if (!retain || 'result' in answer || 'candidate' in answer) consumed.set(receipt, retain);
+}
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -191,7 +197,7 @@ async function nativeJob(receipt: string, session?: string,
   try {
     const { nativeResult } = await import('./native.mts');
     const answer = await nativeResult(receipt, session, job, background, parentIsPi);
-    if (answer.status !== 'submitted' && answer.cleanup !== 'unconfirmed' && answer.cleanup !== 'pending') consumed.push(receipt);
+    recordDelivery(receipt, answer, false);
     if (answer.status === 'unconfirmed') process.exitCode = 1;
     return answer;
   } catch (error) { return failure(error, { receipt }); }
@@ -201,7 +207,7 @@ async function collectPi(receipt: string, keep: boolean, close: boolean, direct 
   try {
     const result = await collect(terminal, receipt, keep, close, direct);
     if (result.status === 'unconfirmed') process.exitCode = 1;
-    if (!('cleanup' in result) || !['unconfirmed', 'kept', 'pending'].includes(result.cleanup)) consumed.push(receipt);
+    recordDelivery(receipt, result, true);
     return result;
   } catch (error) { return failure(error, { receipt }); }
 }
@@ -227,5 +233,5 @@ if (output !== undefined) {
   process.stderr.on('error', () => {});
   const delivered = await new Promise<boolean>(resolve =>
     process.stdout.write(line + '\n', error => resolve(!error)));
-  if (delivered) for (const receipt of consumed) forget(receipt);
+  if (delivered) for (const [receipt, retain] of consumed) acknowledge(receipt, retain);
 }

@@ -10,7 +10,7 @@ import type { Grant } from './config.mts';
 import { digest, guardPane, sessionMarker } from './state.mts';
 import { forget, pointer, remember, replay, type Pointer, type PiTab } from './pi-recovery.mts';
 import { failedTurnEnd, piAnchor, piReply, piSize } from './pi-reply.mts';
-import { publishWake, wakeSession } from './wake.mts';
+import { wakeIfPending, wakeSession } from './wake.mts';
 
 export type PiTerminal = {
   open(session: string, title: string, name: string, id: string, socket: string, args: string[]): Promise<PiTab>;
@@ -259,10 +259,7 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
     remember({ ...bound, end, answerHash, cleanup, reason, ...(delivered && { delivered }) });
     if (wake) {
       await sleep(5000);
-      try {
-        const latest = pointer(bound.receipt);
-        if (!latest.delivered) publishWake(bound.receipt, answerHash ? 'result' : 'unconfirmed', wake);
-      } catch { /* Already consumed and forgotten by foreground. */ }
+      wakeIfPending(bound.receipt, answerHash ? 'result' : 'unconfirmed', wake, () => pointer(bound.receipt));
     }
   }
 }

@@ -140,7 +140,15 @@ def exercise(root, url):
                 assert [e["modelId"] for e in events if e["type"] == "model_change"] == ["alternate"]
                 assert [e["thinkingLevel"] for e in events if e["type"] == "thinking_level_change"] == ["high"]
             assert json.loads(policy.read_text())["harnesses"]["pi"]["models"] == models
-            kept = call("run", "--keep", "--model", models[2], "--thinking", "off", "--label", "Review", "--task", "one")
+            # Simulate a busy parent: a wake is queued but not yet sent by pi-wake.
+            caller.update(PI_WAKE_ACTIVE_SESSION=sid, XDG_CACHE_HOME=str(root / "cache"))
+            submitted = call("run", "--async", "--keep", "--model", models[2], "--thinking", "off",
+                             "--label", "Review", "--task", "one")
+            inbox = root / "cache/pi-wake/inbox" / sid
+            wait(lambda: list(inbox.glob("*.json")))
+            kept = call("collect", submitted["receipt"], "--keep")
+            assert not list(inbox.glob("*.json"))
+            del caller["PI_WAKE_ACTIVE_SESSION"], caller["XDG_CACHE_HOME"]
             pane = kept["pane"]
             process = json.loads(tern("process", pane, "--json"))["foreground"]
             assert process["name"] == "pi" and process["pid"] > 0

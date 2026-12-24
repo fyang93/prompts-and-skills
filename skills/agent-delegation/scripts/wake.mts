@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { digest } from './state.mts';
 
 const sessionPattern = /^[A-Za-z0-9_-]{1,128}$/;
@@ -20,6 +20,18 @@ export function wakeEnabled(env: NodeJS.ProcessEnv = process.env, parentIsPi = t
   return wakeSession(env, parentIsPi) !== undefined;
 }
 
+function eventPath(receipt: string, session: string, env: NodeJS.ProcessEnv) {
+  const root = env.XDG_CACHE_HOME || join(homedir(), '.cache');
+  return join(root, 'pi-wake', 'inbox', session, digest(receipt).slice(0, 32) + '.json');
+}
+
+export function withdrawWake(receipt: string, env: NodeJS.ProcessEnv = process.env) {
+  const session = wakeSession(env);
+  if (!session) return;
+  try { unlinkSync(eventPath(receipt, session, env)); }
+  catch { /* Already dispatched, absent or inaccessible. Never fail collection. */ }
+}
+
 export function publishWake(
   receipt: string,
   outcome: 'result' | 'unconfirmed',
@@ -29,9 +41,8 @@ export function publishWake(
   const active = wakeSession(env);
   if (!active || (session !== undefined && session !== active)) return false;
   if (outcome !== 'result' && outcome !== 'unconfirmed') return false;
-  const root = join(env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'pi-wake');
-  const dir = join(root, 'inbox', active);
-  const path = join(dir, digest(receipt).slice(0, 32) + '.json');
+  const path = eventPath(receipt, active, env);
+  const dir = dirname(path);
   const tmp = join(dir, '.' + randomUUID());
   const event = {
     source: 'agent-delegation',
@@ -48,4 +59,17 @@ export function publishWake(
     try { unlinkSync(tmp); } catch { /* Best-effort temp cleanup. */ }
     return false;
   }
+}
+
+// A collector can retire the receipt between the first read and atomic rename.
+// Whichever side finishes last must remove the now-stale inbox entry.
+export function wakeIfPending(receipt: string, outcome: 'result' | 'unconfirmed', session: string,
+  read: () => { delivered?: boolean } | undefined, env: NodeJS.ProcessEnv = process.env) {
+  const pending = () => {
+    try {
+      const latest = read();
+      return latest && !latest.delivered;
+    } catch { return false; } // Pi throws for a forgotten receipt.
+  };
+  if (pending() && publishWake(receipt, outcome, session, env) && !pending()) withdrawWake(receipt, env);
 }
