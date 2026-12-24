@@ -98,10 +98,51 @@ trust_level = "trusted"
                    OPENCODE_CONFIG_CONTENT=json.dumps(options), OPENCODE_DISABLE_MODELS_FETCH="1",
                    OPENCODE_DISABLE_AUTOUPDATE="1", OPENCODE_DISABLE_DEFAULT_PLUGINS="1",
                    HTTPS_PROXY="http://127.0.0.1:1", HTTP_PROXY="http://127.0.0.1:1", NO_PROXY="127.0.0.1,localhost")
-        subprocess.run(["herdr", "integration", "install", "opencode"], check=True, env=env, cwd=project)
+        (root / ".pi/agent/extensions").mkdir(parents=True)
+        for client in ("opencode", "pi"):
+            subprocess.run(["herdr", "integration", "install", client], check=True, env=env, cwd=project)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             yield env
+        finally:
+            server.shutdown()
+
+
+def exercise_pi():
+    """Use the same controlled Pi turns as Tern, under real Herdr identity hooks."""
+    from check_tern_delegation import CLI, Model, check_recursive, configure_pi, wait
+
+    root = Path.home()
+    cwd = root / "empty"
+    env = request_fixture(root, "pi")
+
+    def call(*args, code=0):
+        proc = subprocess.run([CLI, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=60)
+        assert proc.returncode == code, (args, proc.stdout, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def panes():
+        return {p["pane_id"] for p in herdr("pane", "list")["panes"]}
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
+        agent = configure_pi(root, f"http://127.0.0.1:{server.server_port}/v1")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            check_recursive(call, panes, panes())
+            prior = set(agent.glob("sessions/*/*.jsonl"))
+            first = call("run", "--task", "original")
+            session, = set(agent.glob("sessions/*/*.jsonl")) - prior
+            owner = herdr("pane", "current", "--current")["pane"]
+            pane = herdr("tab", "create", "--workspace", owner["workspace_id"], "--no-focus",
+                         "--label", "Manual resume", "--cwd", str(cwd))["root_pane"]["pane_id"]
+            try:
+                herdr("agent", "start", "manual-resume", "--kind", "pi", "--pane", pane, "--", "--session", str(session))
+                wait(lambda: herdr("agent", "get", pane)["agent"].get("agent_session", {}).get("value") == str(session))
+                result = call("ask", first["receipt"], "--task", "collision", code=1)
+                assert result["reason"] == "session_in_use", result
+                assert pane in panes() and "collision" not in session.read_text()
+            finally:
+                herdr("pane", "close", pane)
         finally:
             server.shutdown()
 

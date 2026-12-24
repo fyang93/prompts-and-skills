@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { nativeTargets, parentKind } from './parent.mts';
 import { activeConfiguration, authorize, configuration, confirmGrant, piNeedsTrustFallback, resourceHelp, revokeGrant, type Grant } from './config.mts';
-import { acknowledge, bindParent, recovered } from './pi-recovery.mts';
+import { acknowledge, bindParent, pointer, recovered } from './pi-recovery.mts';
 import { collect, dispatch, submit } from './pi-task.mts';
 import { herdr, herdrParent, herdrTerminal, type Pane } from './herdr.mts';
 import { ternParent, ternTerminal } from './tern.mts';
@@ -15,7 +15,7 @@ const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max
 const help = `run [--label TITLE] --task TEXT
 batch [--label TITLE] TASK ...  (parallel; label all or none)
 Pi run/batch: choose --thinking ${thinkingLevels.join('|')} for the task, or omit for Pi's default.
-ask RECEIPT --task TEXT | close RECEIPT  (kept Pi)
+ask RECEIPT --task TEXT | close RECEIPT  (ask: kept or auto-closed Pi within 24h; close: kept Pi)
 pending | collect RECEIPT... [--keep]  (same parent + directory)
 revoke --kind NAME  (clear session cross-harness grant)
 --async, or a sync wait that runs out, returns submitted (with wake: true|false). If wake is true, wait for event then run pending/collect; otherwise collect later.
@@ -26,7 +26,8 @@ const consumed = new Map<string, boolean>();
 
 function recordDelivery(receipt: string, answer: { status: string; cleanup?: string }, pi: boolean) {
   if (answer.status === 'submitted') return;
-  const retain = answer.cleanup === 'pending' || answer.cleanup === 'unconfirmed' || (pi && answer.cleanup === 'kept');
+  const retain = answer.cleanup === 'pending' || answer.cleanup === 'unconfirmed' ||
+    (pi && (answer.cleanup === 'kept' || answer.status === 'result_candidate'));
   if (!retain || 'result' in answer || 'candidate' in answer) consumed.set(receipt, retain);
 }
 
@@ -48,7 +49,7 @@ function piArgs(args: string[], thinking: string[] = []) {
     check(['--tools', '--exclude-tools', '--append-system-prompt'].includes(options[i]) &&
       options[++i] && !options[i].startsWith('-'), 'invalid_pi_option');
   }
-  if (piNeedsTrustFallback()) options.unshift('--no-approve');
+  check(Buffer.byteLength(JSON.stringify(options)) <= 8192, 'pi_options_too_large');
   return options;
 }
 
@@ -121,11 +122,15 @@ async function main() {
     return Array.isArray(sent) ? Promise.all(sent.map(result)) : result(sent);
   }
   async function send(task: string, name: string, grant: Grant, model?: string, receipt?: string,
-    title?: string, args: string[] = []) {
+    title?: string, options: string[] = [], models?: string[]) {
     try {
       check(expected && expected.pane === grant.pane && expected.owner === grant.owner &&
         !!expected.cross === !!grant.cross, 'authorization_changed');
-      return await submit(terminal, { task, name, model, receipt, title, native: args, keep: values.keep },
+      const args = [...options];
+      if (piNeedsTrustFallback()) args.unshift('--no-approve');
+      if (model) args.unshift('--model', model);
+      if (models) args.unshift('--models', models.join(','));
+      return await submit(terminal, { task, name, model, receipt, title, native: args, options, keep: values.keep },
         parent.workspace_id!, grant, async () => {
           if (!inTern) return confirmGrant({ task, model, kind: 'pi', grant }, herdr, true);
           const current = await ternParent();
@@ -152,10 +157,18 @@ async function main() {
       }
       if (command !== 'ask') return collectPi(receipt, !!values.keep, command === 'close');
       const task = promptFor(values.task!);
-      const policy = await policyFor(type, model, values['user-requested'] ? task : undefined);
-      check(policy.model === model, 'model_changed');
-      if (!worker) return handoff(policy.grant);
-      return send(task, name, policy.grant, model, receipt);
+      const requested = values['user-requested'] ? task : undefined;
+      if (!worker) return handoff((await policyFor(type, model, requested)).grant);
+      const { resume } = pointer(receipt, true);
+      check(resume, 'not_resumable');
+      // The terminal's implicit model may come from a Pi extension not
+      // visible to --no-extensions. Retain the original selection mode;
+      // the child bridge also checks the actual provider, id and thinking.
+      const selected = model ?? (configuration().harnesses.pi?.models ? resume.model : undefined);
+      const policy = await policyFor(type, selected, requested);
+      check(policy.model === selected, 'model_changed');
+      const args = piArgs(['--', ...resume.options], resume.options.includes('--thinking') ? [] : [resume.thinking]);
+      return send(task, name, policy.grant, selected, receipt, undefined, args, policy.models);
     });
     return extra.length ? Promise.all(jobs) : jobs[0];
   }
@@ -179,11 +192,8 @@ async function main() {
   if (kind === 'pi') {
     if (!worker) return handoff(grant);
     const args = piArgs(native, values.thinking);
-    if (model) args.unshift('--model', model);
-    // Override stale enabledModels only for a configured delegation allowlist.
-    if (models) args.unshift('--models', models.join(','));
     const jobs = prompts.map((task, i) => send(task, values.name ?? 'pi-task-' + randomBytes(4).toString('hex'),
-      grant, model, undefined, titles?.[i] ?? values.name, args));
+      grant, model, undefined, titles?.[i] ?? values.name, args, models));
     return batch ? Promise.all(jobs) : jobs[0];
   }
   check(!inTern && !worker, 'not_wrapped');

@@ -153,6 +153,10 @@ export async function herdrParent() {
 }
 
 export const herdrTerminal: PiTerminal = {
+  async inUse(path) {
+    const { agents } = await herdrWithTimeout<{ agents: Agent[] }>(['agent', 'list'], 5000);
+    return agents.some(a => a.agent_session?.value === path);
+  },
   async open(session, title, name, id, socket) {
     const parent = await herdrParent();
     check(parent.workspace_id === session, 'wrong_parent');

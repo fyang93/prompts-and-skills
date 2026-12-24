@@ -4,7 +4,7 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -39,8 +39,8 @@ export function sessionMarker(kind: 'delegated', identity: string) {
 
 // Exclusive bind, not a message channel. On Linux the kernel drops the name
 // even on SIGKILL, so a new collector can recover without deleting stale locks.
-export async function guardPane(pane: string, socket = process.env.HERDR_SOCKET_PATH) {
-  const id = digest(JSON.stringify([socket, pane]));
+export async function guardSession(path: string) {
+  const id = digest(resolve(path));
   if (process.platform !== 'linux') {
     console.error('Experimental Pi locking outside Linux: a crash can leave the pane busy.');
   }
@@ -55,7 +55,27 @@ export async function guardPane(pane: string, socket = process.env.HERDR_SOCKET_
   return () => new Promise<void>(resolve => guard.close(() => resolve()));
 }
 
+// Each delegated session has one inbox per terminal. Partition keys by
+// directory: only the count of unfinished work spans those partitions.
+function inbox(session: string) {
+  const socket = process.env.HERDR_SOCKET_PATH || process.env.TERN_PANE_SOCKET;
+  return join(root, 'pi-' + digest(JSON.stringify([socket, session])));
+}
+
+export function pendingChildren(session: string) {
+  const dir = inbox(session);
+  if (!available(root) || !available(dir)) return 0;
+  const names = new Set(readdirSync(dir));
+  let count = 0;
+  for (const name of names) {
+    if (/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(name) && !names.has(name + '.ack')) count++;
+  }
+  return count;
+}
+
 export function parentState(pane = process.env.HERDR_PANE_ID, session?: string) {
+  if (session?.endsWith('.jsonl') && sessionMarker('delegated', session).exists())
+    return storage(inbox(session), digest(process.cwd()) + '.');
   const scope = digest(JSON.stringify([process.env.HERDR_SOCKET_PATH, pane, process.cwd(), session]));
   return storage(join(root, scope));
 }
@@ -63,22 +83,29 @@ export function parentState(pane = process.env.HERDR_PANE_ID, session?: string) 
 // One active grant per session and target. Never store the user's words.
 export const sessionGrants = storage(join(root, 'grants'));
 
-function storage(directory: string) {
+function storage(directory: string, prefix = '') {
   const ready = (create = false) => available(root, create) && available(directory, create);
   const file = (dir: string, key: string) => {
     if (!/^[a-f0-9]{64}$/.test(key)) throw Error('invalid_state_key');
-    return join(dir, key);
+    return join(dir, prefix + key);
   };
-  const readFile = (dir: string, key: string) => {
-    const path = file(dir, key);
+  const readFile = (path: string) => {
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (!stat) return;
     if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.size > 16384 || (stat.mode & 0o077)) throw Error('receipt_damaged');
-    return JSON.parse(readFileSync(path, 'utf8'));
+    try { return JSON.parse(readFileSync(path, 'utf8')); }
+    catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      // A concurrent collector can retire the file between lstat and read.
+    }
+  };
+  const names = () => ready() ? readdirSync(directory).filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length)) : [];
+  const unlink = (path: string) => {
+    try { unlinkSync(path); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
   };
   return {
     receipts() {
-      return ready() ? readdirSync(directory).filter(k => /^[a-f0-9]{64}$/.test(k)) : [];
+      return names().filter(k => /^[a-f0-9]{64}$/.test(k));
     },
     write(key: string, data: unknown) {
       ready(true);
@@ -86,11 +113,51 @@ function storage(directory: string) {
       writeFileSync(tmp, JSON.stringify(data), { flag: 'wx', mode: 0o600 });
       renameSync(tmp, file(directory, key));
     },
+    // ACK and lifecycle have different writers. The ACK is monotonic; a
+    // collector must never overwrite a finalizer's newer proof or cleanup.
+    acknowledge(key: string) {
+      const path = file(directory, key);
+      if (!ready()) return;
+      try { writeFileSync(path + '.ack', '', { flag: 'wx', mode: 0o600 }); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; }
+      if (!lstatSync(path, { throwIfNoEntry: false })) unlink(path + '.ack');
+    },
+    archive(key: string) {
+      const path = file(directory, key);
+      try { renameSync(path, path + '.resume'); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
+      unlink(path + '.ack');
+    },
+    archived(key: string) {
+      if (!ready()) return;
+      const saved = readFile(file(directory, key) + '.resume');
+      if (saved) return { ...saved, delivered: true };
+    },
+    prune(cutoff: number) {
+      for (const name of names()) {
+        if (!/^[a-f0-9]{64}\.resume$/.test(name)) continue;
+        const path = join(directory, prefix + name);
+        try {
+          if (lstatSync(path).mtimeMs < cutoff) unlinkSync(path);
+        } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
+      }
+    },
     read(key: string) {
-      if (ready()) return readFile(directory, key);
+      if (!ready()) return;
+      const path = file(directory, key);
+      const saved = readFile(path);
+      if (saved && lstatSync(path + '.ack', { throwIfNoEntry: false })) saved.delivered = true;
+      if (!saved && prefix && readdirSync(directory).some(n => n.endsWith('.' + key) || n.endsWith('.' + key + '.resume'))) {
+        if (!lstatSync(path + '.resume', { throwIfNoEntry: false })) throw Error('wrong_directory');
+      }
+      return saved;
     },
     remove(key: string) {
-      if (ready() && lstatSync(file(directory, key), { throwIfNoEntry: false })) unlinkSync(file(directory, key));
+      if (!ready()) return;
+      const path = file(directory, key);
+      unlink(path);
+      unlink(path + '.resume');
+      unlink(path + '.ack');
     },
   };
 }

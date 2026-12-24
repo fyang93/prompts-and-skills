@@ -1,4 +1,5 @@
 """Real local Tern and interactive Pi; no user credentials, network models or shared daemon."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shlex
@@ -19,6 +20,9 @@ CLI = Path(__file__).resolve().parents[3] / "skills/agent-delegation/scripts/del
 class Model(BaseHTTPRequestHandler):
     running = threading.Event()
     release = threading.Event()
+    leaf_release = threading.Event()
+    leaves = {}
+    writers = threading.Barrier(2)
 
     def log_message(self, *_):
         pass
@@ -40,9 +44,46 @@ class Model(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         delta = {"role": "assistant", "content": "answer: " + task + "!"}
+        if task == "blue":
+            prior = json.dumps(messages[:-1])
+            delta["content"] = "key=42; blue" if "remember key=42" in prior and "which color?" in prior else "context lost"
+        if task == "remember key=42":
+            delta["content"] = "which color?"
         finish = "stop"
-        if task == "interrupt-parent" and messages[-1]["role"] == "user":
+        command = None
+        if task.startswith("leaf-"):
+            if task == "leaf-async":
+                self.leaf_release.wait(25)
+            token = uuid4().hex
+            self.leaves.setdefault(task, []).append(token)
+            delta["content"] = token
+        if task == "interrupt-parent":
             command = shlex.join([str(CLI), "run", "--task", "interrupted-child"])
+        if task in ("tree-sync", "tree-async"):
+            command = shlex.join([str(CLI), "run", "--task", task.replace("tree-", "leaf-")])
+            if task == "tree-async":
+                command = 'mkdir leaf && cd leaf && ' + command + ' --async'
+        if task == "finish-tree":
+            lookup = "import json,sys; job, = json.load(sys.stdin); print(job['receipt'])"
+            cli = shlex.quote(str(CLI))
+            command = (f'test "$({cli} pending)" = "[]" && '
+                       f'id=$(cd leaf && {cli} pending | python3 -c {shlex.quote(lookup)}) && '
+                       f'{cli} collect "$id" | grep -q wrong_directory && cd leaf && {cli} collect "$id"')
+        if task.startswith("write-"):
+            side = task[-1]
+            if messages[-1]["role"] == "user":
+                self.writers.wait(20)
+            command = (f"echo {side} > result && git add result && git commit -qm {side} && "
+                       f"grep -qx {side} result && echo passed-{side} && git rev-parse HEAD")
+        if task.startswith("review-"):
+            _, own, other = task.split("-")
+            command = f"grep -qx {own} result && git show {shlex.quote(other)}:result"
+        if command and messages[-1]["role"] == "tool":
+            content = messages[-1]["content"]
+            if isinstance(content, list):
+                content = content[0]["text"]
+            delta["content"] = content.strip().splitlines()[-1] if task.startswith(("tree-", "finish-")) else content.strip()
+        if command and messages[-1]["role"] == "user":
             tool = dict(index=0, id="call_delegate", type="function",
                         function=dict(name="bash", arguments=json.dumps({"command": command})))
             delta = {"role": "assistant", "tool_calls": [tool]}
@@ -63,13 +104,69 @@ def wait(test, seconds=15):
     raise RuntimeError("timeout")
 
 
-def exercise(root, url):
+def check_recursive(call, tabs, before):
+    # The intermediate Pi itself runs the CLI, not a shell impersonating its session.
+    sync = call("run", "--task", "tree-sync", "--", "--tools", "bash")
+    assert json.loads(sync["result"])["result"] == Model.leaves["leaf-sync"][0], sync
+    assert not sync.get("pendingChildren") and tabs() == before
+    try:
+        early = call("run", "--task", "tree-async", "--", "--tools", "bash")
+        leaf = json.loads(early["result"])
+        assert leaf["status"] == "submitted" and early["pendingChildren"] == 1, early
+        assert early["pane"] not in tabs() and leaf["pane"] in tabs()
+        assert not call("pending")
+        assert call("collect", leaf["receipt"], code=1)["status"] == "unconfirmed"
+    finally:
+        Model.leaf_release.set()
+    wait(lambda: tabs() == before)
+    done = call("ask", early["receipt"], "--task", "finish-tree")
+    collected = json.loads(done["result"])
+    assert collected["receipt"] == leaf["receipt"] and Model.leaves["leaf-async"] == [collected["result"]]
+    assert not done.get("pendingChildren") and tabs() == before and not call("pending")
+    print("PASS: recursive Pi, synchronous and early return", flush=True)
+
+
+def check_worktrees(root, call, tabs, before):
+    repo = root / "repo"
+    repo.mkdir()
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    git("init", "-q")
+    git("config", "user.email", "test@localhost")
+    git("config", "user.name", "Test")
+    git("commit", "--allow-empty", "-qm", "base")
+    dirs = [root / name for name in ("left", "right")]
+    for directory in dirs:
+        git("worktree", "add", "-qb", directory.name, str(directory))
+    jobs = [call("run", "--async", "--task", "write-" + side, "--", "--tools", "bash", cwd=directory)
+            for side, directory in zip("AB", dirs)]
+    assert call("collect", jobs[0]["receipt"], code=1, cwd=dirs[1])["status"] == "unconfirmed"
+    commits = []
+    for side, job, directory in zip("AB", jobs, dirs):
+        result = call("collect", job["receipt"], cwd=directory)
+        test, commit = result["result"].splitlines()
+        assert test == "passed-" + side and (directory / "result").read_text().strip() == side
+        assert commit == subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=directory, text=True).strip()
+        commits.append(commit)
+    for side, other, job, directory, commit in zip("AB", "BA", jobs, dirs, reversed(commits)):
+        review = call("ask", job["receipt"], "--task", f"review-{side}-{commit}", cwd=directory)
+        assert review["result"] == other and not call("pending", cwd=directory)
+    assert not (repo / "result").exists() and tabs() == before
+    print("PASS: concurrent worktrees and reciprocal review", flush=True)
+
+
+def configure_pi(root, url):
     agent = root / ".pi/agent"
-    agent.mkdir(parents=True)
+    agent.mkdir(parents=True, exist_ok=True)
     (agent / "models.json").write_text(json.dumps({"providers": {"local-test": dict(
         baseUrl=url, api="openai-completions", apiKey="unused", models=[dict(id="probe"), dict(id="alternate", reasoning=True)])}}))
     (agent / "settings.json").write_text(json.dumps(dict(defaultProvider="local-test", defaultModel="probe",
                                                          defaultProjectTrust="never")))
+    return agent
+
+
+def exercise(root, url):
+    agent = configure_pi(root, url)
     sock = str(root / "daemon.sock")
     env = dict(PATH=os.environ["PATH"], HOME=str(root), USER=os.environ["USER"], SHELL="/bin/sh",
                TERN_CONFIG_DIR=str(root / "config"), TERN_DAEMON_SOCKET=sock,
@@ -95,8 +192,8 @@ def exercise(root, url):
         caller = dict(env, TERN_PANE=parent, TERN_PANE_SOCKET=sock, PI_CODING_AGENT="true",
                       PI_SESSION_ID=sid, PI_SESSION_FILE=str(path))
 
-        def call(*args, code=0, cli=CLI):
-            proc = subprocess.run([cli, *args], cwd=root, env=caller, capture_output=True, text=True, timeout=45)
+        def call(*args, code=0, cli=CLI, cwd=root):
+            proc = subprocess.run([cli, *args], cwd=cwd, env=caller, capture_output=True, text=True, timeout=45)
             assert proc.returncode == code, (args, proc.returncode, proc.stdout, proc.stderr)
             return json.loads(proc.stdout)
 
@@ -118,6 +215,49 @@ def exercise(root, url):
             single = call("run", "--task", "one\n'$(echo never)'")
             assert single["result"] == "answer: one\n'$(echo never)'!" and single["cleanup"] == "closed"
             assert tabs() == before
+            sessions = agent / "sessions"
+            prior = set(sessions.glob("*/*.jsonl"))
+            first = call("run", "--task", "remember key=42", "--model", "local-test/alternate",
+                         "--thinking", "high", "--", "--no-tools")
+            assert first["result"] == "which color?" and first["cleanup"] == "closed"
+            child, = set(sessions.glob("*/*.jsonl")) - prior
+            assert tabs() == before and not call("pending")
+            second = call("ask", first["receipt"], "--task", "blue")
+            assert second["result"] == "key=42; blue" and second["cleanup"] == "closed", second
+            assert second["pane"] != first["pane"] and tabs() == before
+            assert set(sessions.glob("*/*.jsonl")) - prior == {child}
+            assert call("ask", first["receipt"], "--task", "duplicate", code=1)["reason"] == "receipt_unavailable"
+            events = [json.loads(line) for line in child.read_text().splitlines()]
+            assert [e["message"]["model"] for e in events if e.get("message", {}).get("role") == "assistant"] == ["alternate"] * 2
+            assert {e["thinkingLevel"] for e in events if e["type"] == "thinking_level_change"} == {"high"}
+            # Even two simultaneous continuations cannot run the same step twice.
+            def race(_):
+                proc = subprocess.run([CLI, "ask", second["receipt"], "--task", "race"], cwd=root,
+                                      env=caller, capture_output=True, text=True, timeout=45)
+                return json.loads(proc.stdout)
+            with ThreadPoolExecutor(2) as workers:
+                contenders = list(workers.map(race, range(2)))
+            winner, = [s for s in contenders if s.get("result") == "answer: race!"]
+            assert sum(e.get("message", {}).get("role") == "user"
+                       for e in map(json.loads, child.read_text().splitlines())) == 3
+            assert tabs() == before and not call("pending")
+            # Mere takeover can leave the file unchanged: never write into an
+            # already reopened session or close the user's replacement tab.
+            session = json.loads(tern("ls", "--json"))["sessions"][0]["id"]
+            manual = str(json.loads(tern("new", "tab", str(session), "--json", "--", "exec", "env",
+                                         "PATH=" + env["PATH"], "HOME=" + str(root),
+                                         "PI_CODING_AGENT_DIR=" + str(agent), "pi", "--session", str(child)))["block"])
+            try:
+                wait(lambda: "answer: race!" in tern("capture", manual))
+                assert call("ask", winner["receipt"], "--task", "collision", code=1)["reason"] == "session_in_use"
+                assert manual in tabs() and "collision" not in child.read_text()
+            finally:
+                tern("close", manual)
+            child.write_text(child.read_text().replace("key=42", "key=24", 1))
+            assert call("ask", winner["receipt"], "--task", "changed", code=1)["reason"] == "session_changed"
+            assert tabs() == before
+            check_recursive(call, tabs, before)
+            check_worktrees(root, call, tabs, before)
             # A provider switch must change both discovery and the actual child, not the policy file.
             policy = root / ".agents/agent-delegation.json"
             policy.parent.mkdir()
@@ -131,6 +271,7 @@ def exercise(root, url):
             a, b = call("batch", "--async", "--thinking", "high", "--label", "Same", "first", "--label", "Same", "second")
             wait(lambda: tabs() == before)
             assert {r["receipt"] for r in call("pending")} == {a["receipt"], b["receipt"]}
+            assert call("ask", a["receipt"], "--task", "skip", code=1)["reason"] == "reply_uncollected"
             answers = call("collect", b["receipt"], a["receipt"])
             assert [r["result"] for r in answers] == ["answer: second!", "answer: first!"]
             children = set(sessions.glob("*/*.jsonl")) - prior
@@ -146,6 +287,7 @@ def exercise(root, url):
                              "--label", "Review", "--task", "one")
             inbox = root / "cache/pi-wake/inbox" / sid
             wait(lambda: list(inbox.glob("*.json")))
+            assert call("close", submitted["receipt"], code=1)["reason"] == "reply_uncollected"
             kept = call("collect", submitted["receipt"], "--keep")
             assert not list(inbox.glob("*.json"))
             del caller["PI_WAKE_ACTIVE_SESSION"], caller["XDG_CACHE_HOME"]

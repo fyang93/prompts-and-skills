@@ -13,7 +13,7 @@ import unittest
 from uuid import uuid4
 
 from test_herdr_native import claude_fixture
-from herdr_clients import clients, exercise
+from herdr_clients import clients, exercise, exercise_pi
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -196,7 +196,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] in ("--suite", "--clients"):
         require(sys.argv[2] in Path(os.environ["HERDR_SOCKET_PATH"]).parts, "wrong session")
         if sys.argv[1] == "--clients":
-            independent(codex=lambda: exercise("codex"), opencode=lambda: exercise("opencode"))
+            independent(pi=exercise_pi, codex=lambda: exercise("codex"), opencode=lambda: exercise("opencode"))
         else:
             suite()
     else:

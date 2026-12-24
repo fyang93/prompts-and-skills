@@ -136,7 +136,9 @@ fi
         sessions = {a["agent_session"]["value"]: a["agent_session"] for a in agents
                     if a["pane_id"] == result["pane"] and a["name"] == result["receipt"].split(".")[0]}
         self.assertEqual(len(sessions), 1)
-        pi_delivery(result, task, next(iter(sessions.values())))
+        session = next(iter(sessions.values()))
+        pi_delivery(result, task, session)
+        return Path(session["value"])
 
     def call(self, *args, code=0):
         proc = subprocess.run([DELEGATE, *args], capture_output=True, text=True, timeout=150)
@@ -362,6 +364,29 @@ fi
             self.assertEqual(a["name"], result["receipt"].split(".")[0])
             subprocess.check_call(["herdr", "pane", "close", pane])
             self.wait_closed(pane)
+
+    def test_resume_after_auto_close(self):
+        key = uuid4().hex[:12]
+        task = f"Remember code {key}. Ask me for a color. Once I answer, repeat the code and color."
+        first = self.call("run", "--task", task, "--thinking", "high", "--", "--no-tools", "--no-skills", "--no-mcp")
+        self.wait_closed(first["pane"])
+        path = self.closed_delivery(first, task)
+        self.assertEqual(first["cleanup"], "closed")
+        self.assertEqual(self.call("pending"), [])
+        follow = self.call("ask", first["receipt"], "--task", "blue")
+        self.wait_closed(follow["pane"])
+        self.assertEqual(follow["cleanup"], "closed")
+        self.assertNotEqual(first["pane"], follow["pane"])
+        self.assertEqual(path, self.closed_delivery(follow, "blue"))
+        self.assertIn(key, follow["result"])
+        self.assertIn("blue", follow["result"].lower())
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual(len([e for e in events if e["type"] == "session"]), 1)
+        replies = [e["message"] for e in events if e.get("message", {}).get("role") == "assistant"]
+        self.assertEqual(len(replies), 2)
+        self.assertEqual(len({(m["provider"], m["model"]) for m in replies}), 1)
+        self.assertEqual({e["thinkingLevel"] for e in events if e["type"] == "thinking_level_change"}, {"high"})
+        self.assertEqual(self.call("ask", first["receipt"], "--task", "again", code=1)["reason"], "receipt_unavailable")
 
     def test_sync_closes_without_followup(self):
         task = "Briefly acknowledge the synchronous probe."

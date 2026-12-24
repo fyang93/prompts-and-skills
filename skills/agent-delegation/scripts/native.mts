@@ -394,8 +394,6 @@ export async function supervise(parent: Pane) {
       }
     }
     focus?.stop();
-    const latestBeforeWrite: Pointer | undefined = state.read(key);
-    if (latestBeforeWrite?.delivered) pointer.delivered = true;
     state.write(key, pointer);
     if (activeWake) {
       await sleep(nativeTimings.wakeDelayMs);

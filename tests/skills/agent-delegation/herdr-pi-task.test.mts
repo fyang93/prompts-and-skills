@@ -21,11 +21,20 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
     else process.env.HOME = original;
     rmSync(home, { recursive: true, force: true });
   });
-  const { bindParent, pointer, recovered, replay } = await import('../../../skills/agent-delegation/scripts/pi-recovery.mts');
+  const { bindParent, pointer, recovered, replay, acknowledge, remember } = await import('../../../skills/agent-delegation/scripts/pi-recovery.mts');
+  const { guardSession, parentState, digest } = await import('../../../skills/agent-delegation/scripts/state.mts');
+  await t.test('session exclusion follows the native file, not a particular pane', async () => {
+    const path = join(home, 'session.jsonl');
+    const release = await guardSession(path);
+    try { await assert.rejects(guardSession(path), /pane_busy/); } finally { await release(); }
+    await (await guardSession(path))();
+  });
+
   const { submit, collect } = await import('../../../skills/agent-delegation/scripts/pi-task.mts');
 
   for (const [name, entries, reason, kept] of [
     ['normal', [message(stop)], undefined, false],
+    ['resident', [message(stop)], undefined, true],
     ['oversized', [message({ role: 'toolResult', content: 'x'.repeat(9 * 1024 * 1024) }), message(stop)], 'pi_turn_too_large', true],
     ['custom', [{ type: 'custom_message', content: 'not the answer' }, message(stop)], 'pi_custom_message', true],
     ['length', [message({ ...stop, stopReason: 'length' })], 'pi_turn_truncated', true],
@@ -37,11 +46,13 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
     bindParent(name, 'parent');
     const path = join(home, name + '.jsonl');
     const pane = 'child', pid = process.pid;
-    let closed = 0, checks = 0;
+    let closed = 0, checks = 0, refuse = false, drop = false;
     const host: PiTerminal = {
-      async open(_session, _title, name, id, socket) {
+      async inUse() { return false; },
+      async open(_session, _title, name, id, socket, args) {
+        assert.equal(args.includes('--session'), refuse || drop);
         const server = createServer(client => {
-          client.write(JSON.stringify({ id, pid, pane, path }) + '\n');
+          client.write(JSON.stringify({ id, pid, pane, path, model: 'p/m', thinking: 'off' }) + '\n');
           createInterface({ input: client }).once('line', line => {
             const request = JSON.parse(line);
             if (request.close) {
@@ -50,6 +61,8 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
               client.end('closing\n');
               return;
             }
+            if (refuse) return client.end('not_ready\n');
+            if (drop) return client.destroy();
             const records = [message({ role: 'user', content: request.task }), ...entries];
             writeFileSync(path, records.map((entry, i) =>
               JSON.stringify({ ...entry, id: String(i), parentId: String(i - 1) }) + '\n').join(''));
@@ -66,11 +79,11 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
       },
       async inspect() { return pid; },
       async close() {
-        if (!reason) assert.ok(pointer(recovered(assert.fail)[0].receipt).answerHash);
+        if (!reason && !refuse) assert.ok(pointer(recovered(assert.fail)[0].receipt).answerHash);
         closed++;
       },
     };
-    const { receipt } = await submit(host, { name, task: 'task', model: 'p/m', native: [] },
+    const { receipt } = await submit(host, { name, task: 'task', model: 'p/m', native: [], keep: name === 'resident' },
       'workspace', { pane: 'parent', owner: 'owner', cross: true }, async () => {});
     const answer = await replay(receipt, true);
     assert.equal(answer.status, reason ? 'unconfirmed' : 'result_candidate');
@@ -81,6 +94,61 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
       assert.ok(!('result' in answer));
     } else assert.equal(answer.result, stop.content[0].text);
     assert.deepEqual([checks, closed], kept ? [0, 0] : [1, 1]);
+    if (!reason) {
+      const prior = pointer(receipt);
+      const ask = () => submit(host, { name, model: 'p/m', receipt, native: [], task: 'next' },
+        'workspace', { pane: 'parent', owner: 'owner' }, async () => {});
+      await assert.rejects(ask(), /reply_uncollected/);
+      if (kept) {
+        await assert.rejects(collect(host, receipt, false, true), /reply_uncollected/);
+      } else {
+        t.mock.method(Date, 'now', () => prior.closedAt! + 86400001);
+        assert.throws(() => pointer(receipt, true), /receipt_expired/);
+        assert.equal((await collect(host, receipt)).result, stop.content[0].text);
+        t.mock.restoreAll();
+        // The collector has proof while cleanup is blocked. Run both orders
+        // with a stale finalizer snapshot: neither fact may erase the other.
+        for (const first of ['ack', 'cleanup']) {
+          const probe = { ...prior, receipt: first };
+          remember({ ...probe, cleanup: 'pending' });
+          if (first === 'ack') acknowledge(first, true);
+          remember(probe);
+          if (first === 'cleanup') acknowledge(first, true);
+          assert.equal(pointer(first, true).cleanup, 'closed');
+          assert.equal(pointer(first, true).delivered, true);
+          assert.ok(!recovered(assert.fail).some(row => row.receipt === first));
+        }
+        const state = parentState('parent', name);
+        const key = digest('native');
+        state.write(key, { receipt: 'native', cleanup: 'pending' });
+        acknowledge('native', true);
+        state.write(key, { receipt: 'native', cleanup: 'kept' });
+        assert.equal(state.read(key).delivered, true);
+        state.remove(key);
+      }
+      acknowledge(receipt, true);
+      refuse = true;
+      await assert.rejects(ask(), /not_ready/);
+      assert.equal(pointer(receipt, true).cleanup, prior.cleanup);
+      assert.equal(recovered(assert.fail).length, kept ? 1 : 0);
+      if (kept) {
+        assert.equal((await collect(host, receipt, false, true)).status, 'closed');
+        assert.equal(closed, 1);
+      } else {
+        assert.equal(closed, 2); // failed restore also cleaned up
+        const now = Date.now();
+        t.mock.method(Date, 'now', () => now + 86400001);
+        assert.throws(() => pointer(receipt, true), /receipt_expired/);
+        t.mock.restoreAll();
+        refuse = false;
+        drop = true;
+        const lost = await ask();
+        assert.ok('reason' in lost && lost.reason === 'submission_unconfirmed');
+        assert.throws(() => pointer(receipt, true), /receipt_unavailable/);
+        assert.equal(recovered(assert.fail)[0].receipt, lost.receipt);
+      }
+      return;
+    }
     const collected = await collect(host, receipt);
     assert.deepEqual(collected, { ...answer, cleanup: kept ? 'kept' : 'recovered' });
     if (kept) {

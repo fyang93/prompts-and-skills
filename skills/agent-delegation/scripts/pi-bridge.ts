@@ -18,10 +18,11 @@ export default function delegation(pi: ExtensionAPI) {
       client.on('error', () => client.destroy());
       const lines = createInterface({ input: client });
       client.write(JSON.stringify({ pane: process.env.HERDR_PANE_ID || process.env.TERN_PANE, pid: process.pid, path,
-        id: ctx.sessionManager.getSessionId() }) + '\n');
+        id: ctx.sessionManager.getSessionId(), model: ctx.model && ctx.model.provider + '/' + ctx.model.id,
+        thinking: pi.getThinkingLevel() }) + '\n');
       lines.on('line', line => {
         try {
-          const { size, task, model, close } = JSON.parse(line);
+          const { size, task, model, thinking, close } = JSON.parse(line);
           if (turn || !ctx.isIdle() || ctx.hasPendingMessages() ||
               (statSync(path, { throwIfNoEntry: false })?.size ?? 0) !== size) throw Error();
           if (close) {
@@ -32,6 +33,7 @@ export default function delegation(pi: ExtensionAPI) {
             return;
           }
           if (typeof task !== 'string' || !task.trim() ||
+              (thinking && pi.getThinkingLevel() !== thinking) ||
               (model && ctx.model?.provider + '/' + ctx.model?.id !== model)) throw Error();
           turn = client;
           pi.sendUserMessage(task);

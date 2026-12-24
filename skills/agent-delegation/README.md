@@ -15,6 +15,10 @@ Policy files live at `.agents/agent-delegation.json` (see [configure.md](referen
 
 Replies come from the agent's own session file, so closing the tab never loses the result. With [`pi-wake`](../../packages/pi-wake/README.md) enabled, background tasks notify Pi when done.
 
+For Pi, use `ask RECEIPT --task TEXT` from the same parent and directory with the latest receipt. For 24 hours after automatic cleanup, this reopens the original session, not its running processes. The deadline does not affect uncollected replies. Use `collect` before following up on or closing an asynchronous turn. A nonzero `pendingChildren` means the child still has results to collect: ask it to finish, in the original dispatch directory rather than reassigning the work.
+
+Continuation checks the transcript and visible terminal ownership. Tern can only detect another launch that includes the session path or ID in its block command. Don't continue a session concurrently after manually resuming it in another terminal, an existing shell, or Pi itself. Collect outstanding replies and finish kept sessions before upgrading.
+
 One-shot Claude sessions disable background commands and background subagents. Shell commands stop at timeout instead of keeping the tab open. Set a suitable timeout for long commands, or use `--keep` to retain the session and leave Claude’s background settings unchanged. Delegation itself still supports `--async`.
 
 ```mermaid
