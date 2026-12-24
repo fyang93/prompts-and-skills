@@ -1,10 +1,12 @@
+import { execFile } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import { digest, sessionGrants, sessionMarker } from './state.mts';
 import { nativeTargets, parentKind, sessionBinding, type RequestPane } from './parent.mts';
 
-type Resources = Record<string, { models?: string[] }>;
+type Resources = Record<string, { models?: string[]; error?: string }>;
 type Config = { harnesses?: Resources };
 // How long a caller blocks before getting `submitted`; never a limit on the work.
 export const foregroundMs = (wake: boolean) => wake ? 120_000 : 360_000;
@@ -80,6 +82,31 @@ export function configuration() {
   return { global, project, harnesses };
 }
 
+// Resolve Pi's catalogue once per launch (including a whole batch), never across commands.
+// Pi also accepts fuzzy patterns. Only exact provider/id pairs can authorize a billable turn.
+export async function activeConfiguration(requested?: string) {
+  const config = configuration();
+  const allowed = config.harnesses.pi?.models;
+  if (!allowed && requested === undefined) return config;
+
+  const result = await promisify(execFile)('pi', ['--no-extensions', '--list-models'],
+    { encoding: 'utf8', timeout: 15000, env: { ...process.env, NO_COLOR: '1' } }).catch(() => undefined);
+  if (!result) {
+    // Keep help and settings for other harnesses usable without advertising unverified models.
+    if (!allowed) throw Error('pi_model_list_unavailable');
+    config.harnesses.pi = { models: [], error: 'pi_model_list_unavailable' };
+    return config;
+  }
+  const available = new Set<string>();
+  for (const row of result.stdout.split('\n')) {
+    const [provider, id, context] = row.trim().split(/\s+/);
+    if (id && /^\d/.test(context)) available.add(provider + '/' + id);
+  }
+  if (requested !== undefined && !available.has(requested)) throw Error('exact_pi_model_required');
+  if (allowed) config.harnesses.pi.models = allowed.filter(id => available.has(id));
+  return config;
+}
+
 export type Grant = { pane: string; owner: string; cross?: boolean; issue?: boolean; gen?: number };
 export type Dispatch = { kind: string; task: string; model?: string; grant: Grant };
 
@@ -112,13 +139,12 @@ export function revokeGrant(kind: string, parent: RequestPane) {
 }
 
 export function authorize(kind: string, requested: string | undefined, parent: RequestPane,
-  explicitTask?: string): { model?: string; grant: Grant } {
+  explicitTask?: string, harnesses = configuration().harnesses): { model?: string; grant: Grant } {
   if (kind !== 'pi' && !nativeTargets.has(kind)) throw Error('interactive_adapter_required');
   const caller = parentKind(parent);
   const cross = caller !== kind;
   if (!cross && explicitTask !== undefined) throw Error('invalid_user_request');
 
-  const { harnesses } = configuration();
   const configured = Object.hasOwn(harnesses, kind);
 
   let issue = false;
@@ -136,7 +162,9 @@ export function authorize(kind: string, requested: string | undefined, parent: R
     }
   }
 
-  const allowed = harnesses[kind]?.models;
+  const { models: allowed, error } = harnesses[kind] ?? {};
+  if (error) throw Error(error);
+  if (allowed?.length === 0) throw Error('no_available_pi_models');
   if (requested !== undefined && (!model.test(requested) || (allowed && !allowed.includes(requested)))) {
     throw Error('model_not_allowed');
   }
@@ -175,9 +203,12 @@ export function resourceHelp(resources: Resources, parent?: RequestPane, tern = 
     'For an unconfigured harness explicitly requested by the user (valid for this session until revoked):',
     '  run --user-requested --kind <pi|' + [...nativeTargets].join('|') + '> --task TEXT',
     'Reuse the same target without --user-requested. Revoke for this session: revoke --kind NAME.');
-  const configured = Object.entries(resources).filter(([kind, { models }]) => models?.length && (!tern || kind === 'pi'));
-  for (const [kind, { models }] of configured) {
-    lines.push(kind + ' allowed models (first is default; select with --model ID): ' + models!.join(', '));
+  const configured = Object.entries(resources).filter(([kind, { models }]) => models && (!tern || kind === 'pi'));
+  for (const [kind, { models, error }] of configured) {
+    if (error) lines.push(kind + ': ' + error);
+    else lines.push(models?.length
+      ? kind + ' allowed models (first is default; select with --model ID): ' + models.join(', ')
+      : kind + ': no available models in the allowlist. Check login or references/configure.md.');
   }
   if (!configured.length) {
     lines.push('No model allowlist configured; callers may pass --model ID or omit for default (remind user: references/configure.md).');
