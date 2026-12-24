@@ -37,16 +37,16 @@ npx pibuff@latest update -y
 
 ## Extensions
 
-| Extension | Purpose | Install |
-| --- | --- | --- |
-| [pi-browse](https://github.com/norepfy/pi-browse) | Connect to signed-in Chrome with `/setup-browse` ([trust boundary](https://github.com/norepfy/pi-browse#readme)) | `pi install git:github.com/norepfy/pi-browse` |
-| [pi-codex](https://github.com/norepfy/pi-codex) | Codex limits and resets | `pi install git:github.com/norepfy/pi-codex` |
-| [pi-compact](https://github.com/norepfy/pi-compact) | Local checkpoints and recall for long sessions (no model calls) | `pi install git:github.com/norepfy/pi-compact` |
-| [pi-footer](https://github.com/norepfy/pi-footer) | Responsive terminal footer | `pi install git:github.com/norepfy/pi-footer` |
-| [pi-goal](https://github.com/norepfy/pi-goal) | Run a goal with `/goal`, Esc to stop | `pi install git:github.com/norepfy/pi-goal` |
-| [pi-lark](https://github.com/norepfy/pi-lark) | Feishu / Lark bot (trusted projects only) | `pi install --local git:github.com/norepfy/pi-lark` |
-| [pi-search](https://github.com/norepfy/pi-search) | Search the web and read pages and PDFs. Configure sources with `/setup-search` | `pi install git:github.com/norepfy/pi-search` |
-| [pi-wake](https://github.com/norepfy/pi-wake) | Timers and background events (Python 3.8+) | `pi install git:github.com/norepfy/pi-wake` |
+| Extension | Purpose |
+| --- | --- |
+| [pi-browse](https://github.com/norepfy/pi-browse) | Connect to signed-in Chrome with `/setup-browse` ([trust boundary](https://github.com/norepfy/pi-browse#readme)) |
+| [pi-codex](https://github.com/norepfy/pi-codex) | Codex limits and resets |
+| [pi-compact](https://github.com/norepfy/pi-compact) | Local checkpoints and recall for long sessions (no model calls) |
+| [pi-footer](https://github.com/norepfy/pi-footer) | Responsive terminal footer |
+| [pi-goal](https://github.com/norepfy/pi-goal) | Run a goal with `/goal`, Esc to stop |
+| [pi-lark](https://github.com/norepfy/pi-lark) | Feishu / Lark bot (trusted projects only) |
+| [pi-search](https://github.com/norepfy/pi-search) | Search the web and read pages and PDFs. Configure sources with `/setup-search` |
+| [pi-wake](https://github.com/norepfy/pi-wake) | Timers and background events (Python 3.8+) |
 
 To install a single skill without `pibuff`: `bunx skills add norepfy/pi-buff --skill transcribe` (or `npx skills ...`).
 
