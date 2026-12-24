@@ -27,10 +27,10 @@ npx pibuff@latest update -y
 <summary>CLI notes</summary>
 
 - **Non-TTY:** `update` requires `-y`; installs require `-p`/`--project` or `-g`/`--global`, `-y`, and resource selectors.
-- **Scopes & updates:** `check` is read-only. Both `check` and `update` scan installed Project and Global resources unless narrowed with `-p`/`--project`, `-g`/`--global`, or selectors.
-- **Catalog refresh:** Uses Git to refresh from upstream (including `--help`), falling back to a verified cache or the bundled catalog without updating skills/prompts from a potentially stale copy.
-- **Skills & prompts:** Skills use `npx skills` (`skills-lock.json` / `.skill-lock.json`) and skip local edits and unknown sources. For a selected branch or tag, `skills` checks and updates that ref. Prompts have no lockfile; they are unchecked by default in interactive `update` and skipped by bulk `update -y` unless selected with `--prompt`.
-- **Extensions:** Managed via `pi install` / `pi remove`. Updates only fast-forward clean Pi-managed Git checkouts. Only update trusted projects and extensions — Git and dependency installation can run code.
+- **Scopes & updates:** `check` is read-only. `update` checks first and by default lists only available or interrupted updates. Both commands scan installed Project and Global resources unless narrowed with `-p`/`--project`, `-g`/`--global`, or selectors.
+- **Catalog refresh:** Fetch the latest catalog via Git (including `--help`). On failure, use the cached or bundled catalog without applying stale prompt updates.
+- **Skills & prompts:** Skills are managed by `npx skills`. Prompt updates are opt-in: select them interactively or pass `--prompt` to overwrite local copies. Bulk `update -y` skips them by default.
+- **Extensions:** Managed by `pi install`, `pi remove` and `pi update`. Project operations trust project settings (`--approve`), including `update -y`. Pi updates may discard local changes and run dependency installation. Only use trusted projects and extensions.
 - **From source:** `npm ci && node /path/to/pi-buff/cli/pibuff.mjs`.
 
 </details>

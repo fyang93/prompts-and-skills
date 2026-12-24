@@ -1,4 +1,4 @@
-import { execFile, spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -27,18 +27,13 @@ export function skillPackageSource(item) {
   return dirname(dirname(item.source));
 }
 
-function withIsolatedPrefix(run) {
+async function withIsolatedPrefix(run) {
   // Run npx with a clean --prefix so project node_modules and .npmrc cannot hijack skills.
   const prefix = mkdtempSync(join(tmpdir(), "pibuff-npx-"));
-  const cleanup = () => rmSync(prefix, { recursive: true, force: true });
   try {
-    const result = run(["--yes", "--prefix", prefix, "--package", SKILLS_PACKAGE, "--", "skills"]);
-    if (result && typeof result.finally === "function") return result.finally(cleanup);
-    cleanup();
-    return result;
-  } catch (error) {
-    cleanup();
-    throw error;
+    return await run(["--yes", "--prefix", prefix, "--package", SKILLS_PACKAGE, "--", "skills"]);
+  } finally {
+    rmSync(prefix, { recursive: true, force: true });
   }
 }
 
@@ -56,20 +51,23 @@ export function skillsRemove(item, scope) {
 }
 
 // skills resolves refs and knows whether an update actually changed anything.
-export function skillStatus(command, item, scope) {
+export async function skillStatus(command, item, scope) {
   const check = command === "check";
-  const result = withIsolatedPrefix(base => spawnSync("npx", [
+  const { stdout, stderr, code } = await withIsolatedPrefix(base => execFileAsync("npx", [
     ...base, command, item.name, scopeFlag(scope), "--json", ...(check ? [] : ["-y"]),
-  ], { cwd: workDir(scope), encoding: "utf8", timeout: 120000 }));
-  if (result.error) throw result.error;
-  // A read-only check also exits 1 for available updates and local edits.
-  if (result.status !== 0 && !(check && result.status === 1 && result.stdout.trim())) {
-    throw new Error(result.stderr.trim() || `skills ${command} failed for ${item.name}`);
+  ], { cwd: workDir(scope), timeout: 120000 }).catch(error => {
+    // skills check exits 1 for available updates as well as failures.
+    if (error.code === 1 && error.stdout) return error;
+    throw error;
+  }));
+  let rows;
+  try { rows = JSON.parse(stdout); }
+  catch { throw new Error(stderr.trim() || `Invalid JSON from skills ${command}`); }
+  const row = rows.find(r => r.name === item.name && r.scope === scope.label.toLowerCase());
+  if (!row || row.status === "failed" || (code && !check)) {
+    throw new Error(row?.error || rows[0]?.error || stderr.trim() || `skills ${command} failed for ${item.name}`);
   }
-  const row = JSON.parse(result.stdout).find(r => r.name === item.name && r.scope === scope.label.toLowerCase());
-  if (!row || row.status === "failed") throw new Error(row?.error || `No result for ${item.name}`);
-  if (row.modified) return "modified";
   if (row.status === "up_to_date") return "current";
-  if (row.status === "outdated") return "update available";
+  if (row.status === "outdated" || row.status === "missing") return "update available";
   return row.reason ?? row.status;
 }

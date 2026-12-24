@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { packageStatus } from "../../cli/packages.mjs";
+import { packageInfo } from "../../cli/packages.mjs";
 
+const packageStatus = (item, sources) => packageInfo(item, sources).status;
 const item = { kind: "packages", name: "pi-wake", source: "git:github.com/norepfy/pi-wake" };
 
 test("equivalent Git URLs register the same repository", () => {
@@ -15,13 +16,14 @@ test("equivalent Git URLs register the same repository", () => {
   }
 });
 
-test("a pin takes precedence over other entries", () => {
+test("refs match the same extension; duplicate registrations are ambiguous", () => {
   for (const source of [
     item.source + "@v1",
     "git:https://github.com/norepfy/pi-wake.git@feature/test",
     "git@github.com:norepfy/pi-wake@abc123",
   ]) {
-    assert.equal(packageStatus(item, [item.source, source]), "pinned", source);
+    assert.equal(packageStatus(item, [source]), "registered", source);
+    assert.equal(packageStatus(item, [item.source, source]), "unknown", source);
   }
 });
 

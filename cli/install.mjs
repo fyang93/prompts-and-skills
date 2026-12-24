@@ -1,9 +1,7 @@
-import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
 import { fileStatus, inspect, installFile, readJson, removeFile } from "./files.mjs";
-import { localCheckout, packageInfo } from "./packages.mjs";
+import { packageInfo, runPi } from "./packages.mjs";
 import { skillsAdd, skillsRemove } from "./skills.mjs";
 
 export function installationScopes(project = process.cwd(), home = homedir()) {
@@ -40,33 +38,19 @@ export function installation(item, scope) {
   }
 }
 
-function runPi(action, scope, source) {
-  const flags = scope.label === "Project" ? ["--local", "--approve"] : ["--no-approve"];
-  return promisify(execFile)("pi", [action, ...flags, source]);
-}
-
-export function removalState(item, scope) {
-  const state = installation(item, scope);
-  if (state.status !== "registered" || !state.managed) return state;
-  const { path, status, locks } = localCheckout(scope, state.registeredSource, { removing: true });
-  if (status === "missing checkout") return state;
-  return { ...state, path, locks, status: status ?? state.status };
-}
-
 export async function uninstall(item, scope) {
-  const state = removalState(item, scope);
-  const { status, path, error, registeredSource, skillsManaged } = state;
+  const state = installation(item, scope);
+  const { status, path, error, registeredSource, managed } = state;
   if (error) throw error;
   if (status === "new") return "unchanged";
   if (status === "registered") {
     if (!state.managed) throw new Error(`Externally managed: local package ${registeredSource} in ${path}`);
     await runPi("remove", scope, registeredSource);
-  } else if (status === "current" || (item.kind === "skills" && skillsManaged && (status === "update available" || status === "removed upstream"))) {
-    if (item.kind === "skills" && skillsManaged) {
-      await skillsRemove(item, scope);
-    } else {
-      removeFile(item, state);
-    }
+  } else if (status === "installed" || status === "removed upstream") {
+    if (!managed) throw new Error(`Externally managed: ${path}`);
+    await skillsRemove(item, scope);
+  } else if (status === "current") {
+    removeFile(item, state);
   } else {
     throw new Error(`Conflict (${status}): refusing to remove ${path}`);
   }
@@ -82,11 +66,12 @@ export async function install(item, scope) {
   const { status, path, error } = installation(item, scope);
   if (error) throw error;
   switch (status) {
+    case "installed":
     case "current": return "unchanged";
     case "registered": return "skipped: already registered";
+    case "managed by Global": return "skipped: managed by Global";
     case "update available": return "skipped: update available";
     case "disabled": throw new Error(`Extensions disabled in ${path}; manage ${item.name} with Pi.`);
-    case "pinned": throw new Error(`Version pinned in ${path}; manage ${item.name} with Pi.`);
     case "new": break;
     default: throw new Error(`Conflict (${status}): refusing to overwrite ${path}`);
   }

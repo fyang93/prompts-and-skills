@@ -96,7 +96,7 @@ if (cmd === "add" || cmd === "update" || cmd === "check") {
   const dst = join(base, ".agents/skills", name);
   const data = readLock();
   const result = status => console.log(JSON.stringify([{ name, scope: global ? "global" : "project", status }]));
-  if (cmd === "check") {
+  if (cmd === "check" || (cmd === "update" && hashDir(src) === data.skills[name].computedHash)) {
     const outdated = hashDir(src) !== data.skills[name].computedHash;
     result(outdated ? "outdated" : "up_to_date");
     process.exit(outdated ? 1 : 0);

@@ -41,7 +41,7 @@ test("skills delegate install to npx skills and never merge into a modified tree
   assert.equal(lstatSync(join(target, "__pycache__"), { throwIfNoEntry: false }), undefined);
   assert.equal(await install(skill, scope), "unchanged");
   writeFileSync(join(target, "SKILL.md"), "local");
-  await assert.rejects(install(skill, scope), /Conflict/);
+  assert.equal(await install(skill, scope), "unchanged");
   assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "local");
 });
 
@@ -95,8 +95,10 @@ test("pi handles package scope and failures", async t => {
   await assert.rejects(install(pkg, scope), /Cannot read/);
   const pinned = JSON.stringify({ packages: [{ source: source + "@v1", skills: [] }] });
   writeFileSync(settings, pinned);
-  await assert.rejects(install(pkg, scope), /pinned/);
-  await assert.rejects(uninstall(pkg, scope), /pinned/);
+  assert.equal(await install(pkg, scope), "skipped: already registered");
+  writeFileSync(pi, '#!/bin/sh\necho "$@" > "$0.args"\n');
+  await assert.rejects(uninstall(pkg, scope), /still present/);
+  assert.equal(readFileSync(pi + ".args", "utf8"), `remove --local --approve ${source}@v1\n`);
   assert.equal(readFileSync(settings, "utf8"), pinned);
   rmSync(settings);
   writeFileSync(pi, `#!/bin/sh

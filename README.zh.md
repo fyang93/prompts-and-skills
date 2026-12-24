@@ -27,10 +27,10 @@ npx pibuff@latest update -y
 <summary>CLI 说明</summary>
 
 - **无交互终端：** `update` 需加 `-y`；安装还需指定范围（`-p`/`--project` 或 `-g`/`--global`）、`-y` 和资源参数。
-- **范围与更新：** `check` 只读。`check` 和 `update` 默认扫描 Project 与 Global 中已安装的资源，可用 `-p`/`--project`、`-g`/`--global` 或资源参数缩小范围。
-- **目录刷新：** 通过 Git 从上游刷新资源列表（`--help` 也会刷新）。失败时回退到缓存或内置资源，此时不会用可能过期的副本更新技能和提示词。
-- **技能与提示词：** 技能通过 `npx skills` 管理（共用 `skills-lock.json` / `.skill-lock.json`），跳过本地修改及来源不明的资源。指定分支或标签时，由 `skills` 检查和更新。提示词不用 lockfile，交互式 `update` 中默认不勾选，批量 `update -y` 默认跳过（需显式传 `--prompt` 才会覆盖）。
-- **扩展：** 通过 `pi install` / `pi remove` 管理，更新时只快进干净的 Git 工作树。Git 和依赖安装可能执行代码，请只更新信任的项目和扩展。
+- **范围与更新：** `check` 只读。`update` 先检查，默认只列出有更新或上次更新未完成的资源供选择。两者默认扫描 Project 与 Global 中已安装的资源，可用 `-p`/`--project`、`-g`/`--global` 或资源参数缩小范围。
+- **目录刷新：** 通过 Git 从上游刷新资源列表（含 `--help`）。失败时回退到缓存或内置目录，不用旧副本更新提示词。
+- **技能与提示词：** 技能由 `npx skills` 管理。提示词在交互式更新中默认不勾选，批量 `update -y` 默认跳过；勾选或显式传 `--prompt` 后覆盖本地内容。
+- **扩展：** 安装、卸载和更新分别调用 `pi install`、`pi remove`、`pi update`。项目操作会信任项目配置（`--approve`），包括 `update -y`。Pi 更新可能清理本地改动并执行依赖安装，请只操作信任的项目和扩展。
 - **从源码运行：** `npm ci && node /path/to/pi-buff/cli/pibuff.mjs`。
 
 </details>

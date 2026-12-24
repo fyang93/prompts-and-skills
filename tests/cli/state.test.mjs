@@ -66,44 +66,19 @@ test("the picker sees both scopes, legacy Pi skills and external installs withou
   assert.equal(installation(skill, local).path, legacy);
 });
 
-test("only a known baseline distinguishes an update from local edits; neither is overwritten", async t => {
-  const { local, skill, write, target, legacy } = fixture(t);
-  assert.equal(await install(skill, local), "installed");
-  write(skill.source, "upstream");
-  assert.equal(installation(skill, local).status, "update available");
-  assert.match(await install(skill, local), /skipped: update available/);
-  assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "original");
-  write(target, "custom");
-  assert.equal(installation(skill, local).status, "modified");
-  await assert.rejects(install(skill, local), /modified/);
-  assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "custom");
-  assert.ok(!existsSync(legacy));
-  assert.ok(!existsSync(local.dir));
-  assert.ok(existsSync(local.lock));
-  assert.ok(!readdirSync(join(local.agents, "skills")).some(name => name.startsWith(".pibuff-")));
-});
-
-test("external skills: unknown baseline, npx skills v2 hash and unrelated same-name lock", async t => {
+test("skill discovery reads ownership, not versions, hashes or local edits", async t => {
   const { local, skill, write, target } = fixture(t);
-  write(target, "original");
-  write(skill.source, "upstream");
-  assert.equal(installation(skill, local).status, "unknown");
-  await assert.rejects(install(skill, local), /unknown/);
-
-  const demo = {
-    source: "norepfy/pi-kit", sourceType: "github", skillPath: "skills/demo/SKILL.md",
-    computedHash: "6dfba090e0c43ded7b8e261b79ff801e760ac5a6e02eae2b8507b74bb50aad7e",
-  };
-  const save = () => writeFileSync(local.lock, JSON.stringify({ version: 2, skills: { demo } }));
+  write(target, "custom");
+  const demo = { source: "norepfy/pi-kit", skillPath: "skills/demo/SKILL.md", ref: "main" };
+  const save = () => writeFileSync(local.lock, JSON.stringify({ skills: { demo } }));
   save();
-  assert.equal(installation(skill, local).status, "update available");
-  write(target, "edited");
-  assert.equal(installation(skill, local).status, "modified");
-  write(target, "upstream");
+  assert.equal(installation(skill, local).status, "installed");
+  assert.equal(installation(skill, local).managed, true);
+  assert.equal(await install(skill, local), "unchanged");
+  assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "custom");
   demo.source = "other/repo";
   save();
   await assert.rejects(install(skill, local), /different source/);
-  assert.deepEqual(readdirSync(join(local.agents, "skills")), ["demo"]);
 });
 
 test("project and global copies are independent; old paths and settings are never written", async t => {
@@ -273,9 +248,6 @@ test("uninstall delegates skills to npx skills and protects external or differen
   const { initialValues } = picker([skill], scopes, local);
   assert.deepEqual(initialValues, [skill]);
   write(target, "changed after selection");
-  await assert.rejects(uninstall(skill, local), /modified/);
-  write(target, "original");
-  write(skill.source, "upstream");
   assert.equal(await uninstall(skill, local), "uninstalled");
   assert.ok(!existsSync(target));
   write(legacy, "upstream");
@@ -293,28 +265,6 @@ test("a project install from the home directory cannot accidentally become globa
   const [local] = installationScopes(project, project);
   await assert.rejects(install(skill, local), /would be global/);
   assert.ok(!existsSync(join(project, ".agents")));
-});
-
-test("global skills with 40-char git tree SHA skillFolderHash detect updates and edits", async t => {
-  const { global, skill, write } = fixture(t);
-  const target = join(global.agents, "skills/demo");
-  write(target, "original");
-  write(skill.source, "upstream");
-  // Compute real git tree SHA-1 in an isolated temp repo so this repo's .git is never touched.
-  const repo = mkdtempSync(join(tmpdir(), "pibuff-tree-"));
-  t.after(() => rmSync(repo, { recursive: true, force: true }));
-  execFileSync("git", ["init", "--bare", "-q", repo]);
-  const env = { ...process.env, GIT_DIR: repo };
-  const blob = execFileSync("git", ["hash-object", "--stdin"], { input: "original", encoding: "utf8", env }).trim();
-  const tree = execFileSync("git", ["mktree", "--missing"], { input: `100644 blob ${blob}\tSKILL.md\n`, encoding: "utf8", env }).trim();
-  mkdirSync(join(global.agents), { recursive: true });
-  writeFileSync(global.lock, JSON.stringify({
-    version: 3,
-    skills: { demo: { source: "norepfy/pi-buff", skillPath: "skills/demo/SKILL.md", skillFolderHash: tree } },
-  }));
-  assert.equal(installation(skill, global).status, "update available");
-  write(target, "edited");
-  assert.equal(installation(skill, global).status, "modified");
 });
 
 test("differing prompts are unchecked in picker and refused by uninstall", async t => {

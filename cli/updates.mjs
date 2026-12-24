@@ -1,145 +1,13 @@
-import { randomUUID } from "node:crypto";
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fingerprint, inspect, readJson, updateFile } from "./files.mjs";
-import { git, gitAsync } from "./git.mjs";
+import { fingerprint, updateFile } from "./files.mjs";
 import { installation } from "./install.mjs";
-import { installDependencies, localCheckout } from "./packages.mjs";
+import { packageStatusForUpdate, runPi } from "./packages.mjs";
 import { skillStatus } from "./skills.mjs";
 
-function fetchTip(path, url, branch) {
-  // No destination ref: do not advance origin/<branch> before a successful merge.
-  git(path, "fetch", "--no-tags", "--no-recurse-submodules", url, "refs/heads/" + branch);
-  return git(path, "rev-parse", "--verify", "FETCH_HEAD^{commit}");
-}
-
-function fastForward(path, from, to) {
-  try {
-    git(path, "merge-base", "--is-ancestor", from, to);
-    return true;
-  } catch (error) {
-    if (error.status === 1) return false;
-    throw error;
-  }
-}
-
-function parseLsRemote(output, ref) {
-  for (const line of output.split("\n")) {
-    const [oid, name] = line.trim().split(/\s+/);
-    if (name === ref && /^[a-f0-9]{40,64}$/.test(oid)) return oid;
-  }
-}
-
-async function fetchTipAsync(path, url, branch) {
-  await gitAsync(path, "fetch", "--no-tags", "--no-recurse-submodules", url, "refs/heads/" + branch);
-  return gitAsync(path, "rev-parse", "--verify", "FETCH_HEAD^{commit}");
-}
-
-async function fastForwardAsync(path, from, to) {
-  try {
-    await gitAsync(path, "merge-base", "--is-ancestor", from, to);
-    return true;
-  } catch (error) {
-    if (error.code === 1 || error.status === 1) return false;
-    throw error;
-  }
-}
-
-function prepareCheckout(scope, source, expected) {
-  const checkout = localCheckout(scope, source);
-  if (checkout.status) return { done: checkout };
-  const { path, originUrl, branch, head, tracking, url } = checkout;
-  // Keep our own journal: Pi's marker authorizes a destructive git clean on retry.
-  const marker = join(path, ".git", "pibuff-update.json");
-  const state = { path, source, originUrl, branch, head, tracking, url, marker, manager: checkout.manager };
-  if (inspect(marker)) {
-    const pending = readJson(marker);
-    const { remote } = pending;
-    if (pending.source !== source || pending.originUrl !== originUrl || pending.branch !== branch ||
-        !/^[a-f0-9]{40,64}$/.test(remote) || (head !== remote && head !== pending.head) ||
-        (tracking !== remote && tracking !== pending.tracking) ||
-        (head === remote && !fastForward(path, tracking, remote))) {
-      return { done: { path, status: "incomplete update (checkout changed)" } };
-    }
-    if (head === remote) {
-      return { done: { ...state, remote, status: "incomplete update" } };
-    }
-    if (tracking !== pending.tracking) {
-      return { done: { path, status: "incomplete update (checkout changed)" } };
-    }
-    // Pre-merge journal: HEAD and tracking ref never moved, so fall through to replan cleanly.
-  }
-  if (checkout.ahead) return { done: { path, status: "modified" } };
-  if (expected) return { done: { ...state, remote: expected, status: "update available" } };
-  return { state };
-}
-
-function checkout(scope, source, expected) {
-  const prepared = prepareCheckout(scope, source, expected);
-  if (prepared.done) return prepared.done;
-  const state = prepared.state;
-  const { path, url, branch, head, tracking } = state;
-
-  // Fast path: if remote tip matches HEAD, skip temp bare clone and fetch.
-  const ref = "refs/heads/" + branch;
-  try {
-    const tip = parseLsRemote(git(path, "ls-remote", "--heads", url, ref), ref);
-    if (tip && tip === head) return { ...state, remote: tip, status: "current" };
-  } catch {
-    // Fall through to full fetch so errors match existing behavior.
-  }
-
-  // A different tip need not be newer. Borrow local objects read-only and
-  // fetch into a disposable repository, never into the installation for check.
-  const tmp = mkdtempSync(join(tmpdir(), "pibuff-check-"));
-  try {
-    git(tmpdir(), "clone", "--bare", "--shared", "--no-tags", path, tmp);
-    const remote = fetchTip(tmp, url, branch);
-    if (!fastForward(tmp, tracking, remote)) return { path, status: "not a fast-forward" };
-    return { ...state, remote, status: head === remote ? "current" : "update available" };
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-}
-
-async function checkoutAsync(scope, source, expected) {
-  const prepared = prepareCheckout(scope, source, expected);
-  if (prepared.done) return prepared.done;
-  const state = prepared.state;
-  const { path, url, branch, head, tracking } = state;
-
-  const ref = "refs/heads/" + branch;
-  try {
-    const tip = parseLsRemote(await gitAsync(path, "ls-remote", "--heads", url, ref), ref);
-    if (tip && tip === head) return { ...state, remote: tip, status: "current" };
-  } catch {
-    // Fall through to full fetch so errors match existing behavior.
-  }
-
-  const tmp = mkdtempSync(join(tmpdir(), "pibuff-check-"));
-  try {
-    await gitAsync(tmpdir(), "clone", "--bare", "--shared", "--no-tags", path, tmp);
-    const remote = await fetchTipAsync(tmp, url, branch);
-    if (!await fastForwardAsync(tmp, tracking, remote)) return { path, status: "not a fast-forward" };
-    return { ...state, remote, status: head === remote ? "current" : "update available" };
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-}
-
-function planUpdate(item, scope, plan, inspectCheckout) {
+function updateTarget(item, scope) {
   const state = installation(item, scope);
   if (state.error) throw state.error;
-  if (state.status === "registered") {
-    if (!state.managed) return { ...state, status: "externally managed" };
-    return inspectCheckout(scope, state.registeredSource, plan?.remote);
-  }
-  if (state.ref && state.status === "current") {
-    return { ...state, status: plan?.status ?? skillStatus("check", item, scope) };
-  }
-  if (state.status === "update available" && !state.managed) {
-    return { ...state, status: "update available (externally managed)" };
+  if (state.managed === false && state.status !== "managed by Global") {
+    return { ...state, status: "externally managed" };
   }
   if (item.kind === "prompts" && state.status === "update available") {
     return { ...state, targetHash: fingerprint(item.source) };
@@ -147,53 +15,22 @@ function planUpdate(item, scope, plan, inspectCheckout) {
   return state;
 }
 
-export function checkUpdate(item, scope, plan) {
-  return planUpdate(item, scope, plan, checkout);
+export async function checkUpdate(item, scope) {
+  const state = updateTarget(item, scope);
+  // Keep the installation identity for the post-confirmation recheck.
+  if (state.status === "registered") state.updateStatus = await packageStatusForUpdate(scope, state.registeredSource);
+  if (state.status === "installed") state.updateStatus = await skillStatus("check", item, scope);
+  return state;
 }
 
-export async function checkUpdateAsync(item, scope) {
-  return planUpdate(item, scope, undefined, checkoutAsync);
-}
-
-function changed(state, plan) {
-  if (state.status !== "update available" && state.status !== "incomplete update") return "skipped: " + state.status;
-  for (const key of ["status", "path", "source", "originUrl", "branch", "head", "tracking", "remote", "manager", "targetHash", "ref", "skillsManaged"]) {
-    if (state[key] !== plan[key]) return "skipped: changed since confirmation";
+export async function update(item, scope, plan) {
+  const state = updateTarget(item, scope);
+  if (state.status !== plan.status || state.path !== plan.path ||
+      state.registeredSource !== plan.registeredSource || state.targetHash !== plan.targetHash) {
+    return "skipped: changed since confirmation";
   }
-}
-
-export function update(item, scope, plan) {
-  const state = checkUpdate(item, scope, plan);
-  const reason = changed(state, plan);
-  if (reason) return reason;
-  if (item.kind === "skills") return skillStatus("update", item, scope);
-  if (item.kind !== "packages") {
-    return updateFile(item, state) === false ? "skipped: changed since confirmation" : "updated";
-  }
-
-  const { path, source, originUrl, head, tracking, remote, url, branch, marker } = state;
-  if (head !== remote) {
-    if (fetchTip(path, url, branch) !== remote) throw new Error("Upstream changed during update");
-    if (!fastForward(path, head, remote) || (head !== tracking && !fastForward(path, tracking, remote))) {
-      return "skipped: not a fast-forward";
-    }
-    const skipped = changed(checkUpdate(item, scope, plan), plan);
-    if (skipped) return skipped;
-    inspect(join(path, "node_modules"));
-    const tempMarker = marker + "." + randomUUID();
-    try {
-      writeFileSync(tempMarker, JSON.stringify({ source, originUrl, branch, head, tracking, remote }), { flag: "wx" });
-      renameSync(tempMarker, marker);
-    } finally {
-      rmSync(tempMarker, { force: true });
-    }
-    git(path, "merge", "--ff-only", "--no-overwrite-ignore", remote);
-    if (git(path, "rev-parse", "HEAD") !== remote) throw new Error("Not a fast-forward");
-  }
-  if (tracking !== remote) {
-    git(path, "update-ref", "--no-deref", "refs/remotes/origin/" + branch, remote, tracking);
-  }
-  installDependencies(path, state.manager);
-  rmSync(marker);
-  return "updated";
+  if (state.status === "installed") return skillStatus("update", item, scope);
+  if (state.status === "registered") return await runPi("update", scope, state.registeredSource) || "Pi update completed";
+  if (state.status === "update available" && updateFile(item, state)) return "updated";
+  return "skipped: changed since confirmation";
 }

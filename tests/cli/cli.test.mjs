@@ -67,10 +67,10 @@ test("repeat installs keep user edits, skip exact copies and still install new i
   const skill = join(cwd, ".agents/skills/transcribe/SKILL.md");
   writeFileSync(skill, "personal edit");
   const result = run(...args, "--skill", "agent-link");
-  assert.equal(result.status, 1);
+  assert.equal(result.status, 0);
   assert.match(result.stdout, /bitter-lesson — unchanged/);
   assert.match(result.stdout, /agent-link — installed/);
-  assert.match(result.stderr, /transcribe.*modified/);
+  assert.match(result.stdout, /transcribe — unchanged/);
   assert.equal(readFileSync(skill, "utf8"), "personal edit");
   assert.deepEqual(readdirSync(cwd).sort(), [".agents", "skills-lock.json"]);
   assert.ok(!existsSync(join(cwd, ".pi/.pi-buff-lock.json")));

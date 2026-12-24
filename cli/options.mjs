@@ -6,14 +6,14 @@ export function formatHelp(catalog = resources) {
   return `Usage: pibuff [check | update] [options]
 
   check               Report installed resources and available updates (read-only)
-  update              Update safe installations only
+  update              Update selected resources via pi and skills; prompts are opt-in
 
   --skill NAME...     Select skills
   --prompt NAME...    Select prompts
   --package NAME...   Select packages
   --all               Select all resources
   -p, --project | -g, --global
-  -y, --yes           Skip confirmation (trust project files for local package installs)
+  -y, --yes           Skip confirmation (trust project files for local Pi commands)
   -h, --help          Show this help
 
 Without a command, toggle resources or use selectors to install only.
