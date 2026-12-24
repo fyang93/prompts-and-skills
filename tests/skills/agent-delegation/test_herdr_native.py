@@ -21,7 +21,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        reply = "second-ok" if "Next-" in json.dumps(body.get("messages")) else "interactive-ok"
+        messages = json.dumps(body.get("messages"))
+        reply = "second-ok" if "Next-" in messages else "interactive-ok"
         msg = dict(id="msg_" + uuid4().hex, role="assistant", type="message",
                    content=[dict(type="text", text=reply)], model=body.get("model"),
                    stop_reason="end_turn", usage=dict(input_tokens=30, output_tokens=4))
@@ -31,15 +32,25 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if not body.get("stream"):
             self.wfile.write(json.dumps(msg).encode())
             return
+        # A short foreground timeout exercises Claude's own shell lifecycle.
+        if ("TimedBash-" in messages and "toolu_sleep" not in messages
+                and any(t.get("name") == "Bash" for t in body.get("tools", []))):
+            block = dict(type="tool_use", id="toolu_sleep", name="Bash", input={})
+            delta = dict(type="input_json_delta", partial_json=json.dumps(dict(command="sleep 30", timeout=1000)))
+            reason = "tool_use"
+        else:
+            block = dict(type="text", text="")
+            delta = dict(type="text_delta", text=reply)
+            reason = "end_turn"
         events = [
             ("message_start", dict(message=dict(msg, content=[], stop_reason=None))),
-            ("content_block_start", dict(index=0, content_block=dict(type="text", text=""))),
-            ("content_block_delta", dict(index=0, delta=dict(type="text_delta", text=reply))),
+            ("content_block_start", dict(index=0, content_block=block)),
+            ("content_block_delta", dict(index=0, delta=delta)),
             ("content_block_stop", dict(index=0)),
-            ("message_delta", dict(delta=dict(stop_reason="end_turn", stop_sequence=None), usage=dict(output_tokens=4))),
+            ("message_delta", dict(delta=dict(stop_reason=reason, stop_sequence=None), usage=dict(output_tokens=4))),
             ("message_stop", {}),
         ]
-        if "ReverseProbe-" in json.dumps(body.get("messages")):
+        if "ReverseProbe-" in messages:
             # Keep this actual user turn live across both authorization checks.
             for _ in range(450):
                 if (self.server.fixture / "release-reverse").exists():
@@ -347,6 +358,22 @@ class NativeTests(unittest.TestCase):
             if any(p["pane_id"] == pane for p in herdr("pane", "list")["panes"]):
                 herdr("pane", "close", pane)
             self.closed(pane)
+
+    def test_timed_out_bash_does_not_strand_claude_tab(self):
+        job = self.call("run", "--async", "--kind", "claude", "--task", "TimedBash-" + uuid4().hex)
+        try:
+            self.closed(job["pane"])
+            result = self.call("collect", job["receipt"])
+            self.assertEqual((result["result"], result["cleanup"]), ("interactive-ok", "closed"))
+            [log] = (self.root / "projects").glob("*/" + result["session"] + ".jsonl")
+            rows = list(map(json.loads, log.read_text().splitlines()))
+            [outcome] = [p for r in rows if r["type"] == "user" for p in r["message"]["content"]
+                         if isinstance(p, dict) and p.get("tool_use_id") == "toolu_sleep"]
+            self.assertTrue(outcome["is_error"])
+            self.assertIn("timed out", outcome["content"].lower())
+        finally:
+            if any(p["pane_id"] == job["pane"] for p in herdr("pane", "list")["panes"]):
+                herdr("pane", "close", job["pane"])
 
     def test_wait_budget_does_not_kill_active_work(self):
         scripts = shutil.copytree(self.hd.parent, self.root / "budget")

@@ -198,6 +198,7 @@ export function resourceHelp(resources: Resources, parent?: RequestPane, tern = 
   const lines = [tern
     ? 'Tern shortcut: Pi → Pi. Other workflows: references/tern.md or tern COMMAND --help.'
     : 'Herdr: defaults to caller’s harness. Only beyond this shortcut: herdr --skill.'];
+  if (!tern) lines.push('One-shot Claude: no background Bash or subagents; shell commands stop at timeout. --keep leaves Claude settings unchanged.');
   if (!tern && (!parent || canAttest(parent))) lines.push(
     'Configured harnesses in agent-delegation.json are pre-authorized for cross-harness dispatch in non-delegated sessions.',
     'For an unconfigured harness explicitly requested by the user (valid for this session until revoked):',

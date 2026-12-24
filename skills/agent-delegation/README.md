@@ -15,11 +15,13 @@ Policy files live at `.agents/agent-delegation.json` (see [configure.md](referen
 
 Replies come from the agent's own session file, so closing the tab never loses the result. With [`pi-wake`](../../packages/pi-wake/README.md) enabled, background tasks notify Pi when done.
 
+One-shot Claude sessions disable background commands and background subagents. Shell commands stop at timeout instead of keeping the tab open. Set a suitable timeout for long commands, or use `--keep` to retain the session and leave Claude’s background settings unchanged. Delegation itself still supports `--async`.
+
 ```mermaid
 flowchart LR
   A["Assign task"] --> B["Open new tab"]
   B --> C["Read reply from session file"]
-  C --> D{"Pi draft or --keep?"}
+  C --> D{"Pending work, Pi draft or --keep?"}
   D -- "No" --> E["Auto-close tab"]
   D -- "Yes" --> F["Keep tab open"]
   E --> G["Return reply"]

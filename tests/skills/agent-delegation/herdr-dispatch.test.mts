@@ -57,7 +57,9 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   const env = { HOME: home, PATH: home + ':' + process.env.PATH, HERDR_ENV: '1',
     HERDR_SOCKET_PATH: join(home, 'fake.sock'), HERDR_PANE_ID: 'parent' };
   for (const kind of ['agy', 'claude']) writeFileSync(join(home, kind),
-    '#!/bin/sh\necho $$ >running\necho ' + kind + ' >kind\nfor task; do :; done\nprintf "%s\\n" "$task" >>prompts\n',
+    '#!/bin/sh\necho $$ >running\necho ' + kind + ' >kind\n' +
+    'echo "${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS-unset}" >background-policy\n' +
+    'for task; do :; done\nprintf "%s\\n" "$task" >>prompts\n',
     { mode: 0o700 });
   let subscription: 'ok' | 'visited' | 'lost' = 'ok';
   const socket = createServer(client => client.once('data', () => {
@@ -96,12 +98,15 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   }
   const run = async (kind: string, ...options: string[]) =>
     JSON.parse(await call(1, 'run', '--kind', kind, '--task', 'review-' + kind, ...options));
-  assert.match(await call(0, '--help'), /run --user-requested --kind .*claude.*agy/);
+  const help = await call(0, '--help');
+  assert.match(help, /run --user-requested --kind .*claude.*agy/);
+  assert.match(help, /One-shot Claude: .*stop at timeout/);
   for (const kind of ['claude', 'agy']) {
     assert.equal((await run(kind)).reason, 'user_request_required');
     const result = await run(kind, '--user-requested');
     assert.equal(result.reason, 'agent_blocked');
     assert.equal(result.cleanup, 'kept');
+    assert.equal(readFileSync(join(cwd, 'background-policy'), 'utf8').trim(), kind === 'claude' ? '1' : 'unset');
     // Session grant persists after first authorized submission.
     assert.equal((await run(kind)).reason, 'agent_blocked');
   }
@@ -124,6 +129,10 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
     'review-claude\nreview-claude\nreview-agy\nreview-agy\nreview-agy\nreview-agy\nreview-claude\n');
   assert.equal(readFileSync(join(cwd, 'calls'), 'utf8').match(/tab create/g)?.length, 8);
   for (const file of files) assert.equal(readFileSync(file, 'utf8'), pi);
+
+  // A retained Claude session keeps its native background tools.
+  assert.equal((await run('claude', '--keep')).reason, 'agent_blocked');
+  assert.equal(readFileSync(join(cwd, 'background-policy'), 'utf8').trim(), 'unset');
 
   // A fresh turn or a distinct requested task continues to work.
   assert.equal((await run('claude', '--user-requested')).reason, 'agent_blocked');

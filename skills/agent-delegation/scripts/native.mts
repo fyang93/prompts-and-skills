@@ -133,7 +133,10 @@ async function launchNative(tab: Tab, focus: Focus, job: Job, assigned: string) 
   const dir = mkdtempSync('/tmp/hd-launch-');
   try {
     const command = [kind, ...args, task].map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
-    writeFileSync(dir + '/run', 'echo $$ > ' + dir + '/pid\nexec ' + command + '\n', { mode: 0o600 });
+    // Interactive Claude otherwise moves timed-out Bash commands to the background,
+    // keeping a one-shot tab alive after the answer. Leave retained sessions alone.
+    const policy = kind === 'claude' && !job.keep ? 'export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1\n' : '';
+    writeFileSync(dir + '/run', policy + 'echo $$ > ' + dir + '/pid\nexec ' + command + '\n', { mode: 0o600 });
     await confirmGrant(job, herdr, true);
     focus.check(tab.pane);
     await herdr('pane', 'run', tab.pane, '/bin/sh ' + dir + '/run');
