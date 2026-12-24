@@ -78,6 +78,102 @@ class WakeListenerTests(unittest.TestCase):
         self.assertEqual(result.get("active"), "shared")
         return result["turns"]
 
+    def test_tui_abort_merges_backlog_without_restarting_or_silencing_future_events(self):
+        subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", """
+            import { writeFileSync, readdirSync, mkdirSync, utimesSync } from "node:fs";
+            import assert from "node:assert/strict";
+            import wake from "./extensions/index.ts";
+
+            const inbox = process.env.XDG_CACHE_HOME + "/pi-wake/inbox/session";
+            mkdirSync(inbox, {recursive:true});
+            const emit = name => writeFileSync(inbox + "/" + name + ".json",
+                JSON.stringify({source:name, kind:"exit_0", time:1, count:1}));
+            const entries = [], turns = [], handlers = {};
+            let poll;
+            globalThis.setInterval = fn => { poll = fn; return { unref() {} }; };
+            const ctx = {
+                mode:"tui", isIdle:()=>true, hasPendingMessages:()=>false,
+                ui:{getEditorText:()=>"", setStatus() {}},
+                sessionManager:{getSessionId:()=>"session", getEntries:()=>entries},
+            };
+            wake({
+                registerCommand() {},
+                on(name, fn) { handlers[name] = fn; },
+                sendMessage(message, {triggerTurn}) {
+                    entries.push({type:"custom_message", timestamp:new Date().toISOString(), ...message});
+                    if (triggerTurn) {
+                        turns.push(message);
+                        handlers.message_end({message:{role:"custom", ...message}});
+                    }
+                },
+            });
+            const start = () => handlers.session_start({}, ctx);
+            const stop = () => handlers.session_shutdown();
+            const abort = () => handlers.agent_settled({aborted:true}, ctx);
+            const notices = () => entries.filter(e => e.customType === "pi-wake-notice" && e.display);
+            start();
+            emit("first");
+            await poll();
+            assert.equal(turns.length, 1);
+            for (let i = 0; i < 55; i++) emit("queued_" + i);
+            await abort();
+            assert.equal(notices().length, 1);
+            assert.equal(notices()[0].details.keys.length, 56);
+            assert.equal(turns[0].details.keys.length, 1);
+            assert.match(notices()[0].content, /first/);
+            assert.match(notices()[0].content, /queued_54/);
+            assert.deepEqual(readdirSync(inbox), []);
+
+            // After a crash between journaling and acknowledgement, a notice-only
+            // event must not wake the agent or produce a second notice.
+            stop();
+            emit("queued_3");
+            start();
+            await poll();
+            assert.deepEqual(readdirSync(inbox), []);
+            assert.equal(notices().length, 1);
+            assert.equal(turns.length, 1);
+
+            // An ordinary interrupted turn has no pi-wake input of its own.
+            const jobs = process.env.XDG_CACHE_HOME + "/pi-wake/jobs/session";
+            mkdirSync(jobs, {recursive:true});
+            function timer(n, label, offset, interval = 0) {
+                const id = String(n).padStart(16, "0");
+                const path = jobs + "/" + id + ".json";
+                writeFileSync(path, JSON.stringify({id, label, due:Date.now()+offset, interval}));
+                utimesSync(path, 0, 0);
+                return id + ".json";
+            }
+            timer(1, "once", -1000);
+            const repeating = timer(2, "repeat", -1000, 60000);
+            const future = timer(3, "later", 120000);
+            emit("waiting");
+            await abort();
+            await poll();
+            assert.equal(turns.length, 1);
+            assert.equal(notices().length, 2);
+            assert.match(notices()[1].content, /waiting/);
+            assert.match(notices()[1].content, /timer once/);
+            assert.match(notices()[1].content, /timer repeat/);
+            assert.doesNotMatch(notices()[1].content, /timer later/);
+            assert.deepEqual(readdirSync(jobs).sort(), [repeating, repeating + ".ack", future]);
+            await abort();
+            assert.equal(notices().length, 2);
+            emit("fresh");
+            await poll();
+            assert.equal(turns.length, 2);
+            assert.match(turns[1].content, /fresh/);
+            assert.doesNotMatch(turns[1].content, /waiting/);
+            await abort();
+            const now = Date.now();
+            Date.now = () => now + 61000;
+            await poll();
+            assert.equal(turns.length, 3);
+            assert.match(turns[2].content, /timer repeat/);
+            assert.doesNotMatch(turns[2].content, /timer once|timer later/);
+            stop();
+        """], cwd=WAKE, env=self.env, timeout=10, check=True)
+
     def test_cross_process_exclusion_and_crash_takeover(self):
         workers = [self.listener(), self.listener()]
         for proc in workers:
