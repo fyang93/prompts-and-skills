@@ -110,7 +110,7 @@ class WakeListenerTests(unittest.TestCase):
             const start = () => handlers.session_start({}, ctx);
             const stop = () => handlers.session_shutdown();
             const abort = () => handlers.agent_settled({aborted:true}, ctx);
-            const notices = () => entries.filter(e => e.customType === "pi-wake-notice" && e.display);
+            const notices = () => entries.filter(e => e.customType === "wake" && e.display);
             start();
             emit("first");
             await poll();

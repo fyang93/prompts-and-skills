@@ -28,7 +28,7 @@ if (process.argv[2] === "--child") {
         type: "session", version: 3, id: "fixture", cwd: config.cwd, timestamp: new Date().toISOString(),
       }) + "\n");
       const leaf = JSON.parse(fs.readFileSync(session, "utf8").trim().split("\n").at(-1));
-      fs.appendFileSync(session, JSON.stringify({ type: "custom_message", customType: "lark_input",
+      fs.appendFileSync(session, JSON.stringify({ type: "custom_message", customType: "lark",
         id: message.id, parentId: leaf.type === "session" ? null : leaf.id, timestamp: new Date().toISOString(),
         content: message.text, display: true }) + "\n");
       send({ type: "accepted", id: message.id });

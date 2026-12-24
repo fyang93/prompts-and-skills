@@ -110,7 +110,7 @@ class WakeDeliveryTests(unittest.TestCase):
 
     def test_kill_after_tool_before_settle(self):
         self.interrupted("tool_result")
-        self.assertEqual(self.messages(), ["pi-wake", "pi-wake-notice"])
+        self.assertEqual(self.messages(), ["pi-wake", "wake"])
         fresh = self.emit()
         self.wait_for(lambda: not fresh.exists())
         self.assertEqual((self.home / "actions").read_text(), "ran\nran\n")

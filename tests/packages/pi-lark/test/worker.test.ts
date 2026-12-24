@@ -77,7 +77,7 @@ test("busy Pi accepts successive follow-ups without waiting for any answer, even
     assert.deepEqual(await h.until("accepted"), { type: "accepted", id });
   }
   assert.deepEqual(h.prompts, ["first", "second", "/not-a-command"].map((text) => ({
-    message: { customType: "lark_input", content: text, display: true },
+    message: { customType: "lark", content: text, display: true },
     options: { triggerTurn: true, deliverAs: "followUp" } })));
   assert.equal(h.messages.some((m) => m.type === "done"), false);
 });
@@ -287,7 +287,7 @@ test("group follow-ups retain their individual senders and expose no management 
     await h.until("accepted");
   }
   assert.deepEqual(h.prompts.map(({ message }) => message.content), ["ou_one", "ou_two"].map(userId =>
-    `[Lark sender: ${JSON.stringify({ userId, chatType: "group", chatId: "oc_shared" })}]\nhello`));
+    `From \`${userId}\` · Group \`oc_shared\`\n\nhello`));
 });
 
 test("workers do not inject chat identity system prompts", async (t) => {

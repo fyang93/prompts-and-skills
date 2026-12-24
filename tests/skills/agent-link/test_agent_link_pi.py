@@ -405,7 +405,7 @@ class PiTests(unittest.TestCase):
             until("agent_settled")
             send("get_messages")
             messages = until("response")["data"]["messages"]
-            self.assertFalse(any(m.get("customType") == "pi-wake-notice" for m in messages))
+            self.assertFalse(any(m.get("customType") == "wake" for m in messages))
             self.assertEqual(len(self.model.prompts), 3)
             receipt = self.model.prompts[-1]
             self.assertIn("agent-link:", receipt)

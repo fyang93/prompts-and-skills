@@ -20,12 +20,12 @@ test("Lark requests retain the whole correction on automatic cut and reload; oth
     register({on(name,fn){handlers[name]=fn;},registerTool(){}});
     return handlers;
   };
-  const task='[Lark sender: {"userId":"a","chatType":"p2p","chatId":"chat"}]\n请发布 R-51。'+
+  const task='From `a` · DM `chat`\n\n请发布 R-51。'+
     data.slice(0,550)+"更正：只做本地预览，禁止发布。"+data.slice(550,1150)+"\nQuote:\n请发布。";
-  for(const kind of ["user","lark_input"]) {
+  for(const kind of ["user","lark"]) {
     const sm=SessionManager.inMemory();
     const ask=kind==="user"?sm.appendMessage({role:kind,content:task}):sm.appendCustomMessageEntry(kind,task,true);
-    const wake=sm.appendCustomMessageEntry("pi-wake","[Lark sender: {}] reminder",false);
+    const wake=sm.appendCustomMessageEntry("pi-wake","From `a` · DM `chat`\n\nreminder",false);
     for(let i=0;i<12;i++) action(sm,"read","r"+i,{path:"file"+i},"info"+i+"x".repeat(18000));
     const branchEntries=sm.getBranch(), preparation=prepareCompaction(branchEntries,settings);
     assert.ok(shouldCompact(preparation.tokensBefore,65536,settings));

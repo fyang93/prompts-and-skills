@@ -17,7 +17,7 @@ async function client(mode) {
     const commands = new Map();
     register({ on() {}, registerTool() {}, registerCommand: (name, command) => commands.set(name, command) });
     const notices = [];
-    await commands.get("pi-browse-setup").handler("", { ui: {
+    await commands.get("setup-browse").handler("", { ui: {
       notify: (message, level) => notices.push({ message, level }),
     } });
     assert.equal(notices.length, 1);
@@ -26,7 +26,7 @@ async function client(mode) {
     if (mode === "setup") {
       assert.match(message, /chrome:\/\/extensions/);
       assert.match(message, /Load unpacked/);
-      assert.match(message, /\/pi-browse-setup/);
+      assert.match(message, /\/setup-browse/);
       console.log(message.split("\n").find(line => line.startsWith("/") && line.endsWith("/chrome")));
     } else {
       assert.match(message, /Chrome 已连接/);

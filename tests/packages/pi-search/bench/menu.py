@@ -65,7 +65,7 @@ def run(folder, upgrade):
         shutil.copy(root / "index.ts", ext)
         shutil.copy(root / "src/settings.mjs", ext / "src")
         command("/reload", "Reloaded keybindings")
-        menu = command("/scoped-search", "Esc Cancel")
+        menu = command("/setup-search", "Esc Cancel")
         assert menu.index("[ ] Exa Lite") < menu.index("[ ] Parallel Fast") < menu.index("[ ] Keenable API")
         assert menu.index("[ ] Keenable API") < menu.index("[1] Exa MCP") < menu.index("[2] Parallel MCP")
         assert "j/k Select" in menu and "J/K Reorder" in menu
@@ -104,7 +104,7 @@ def run(folder, upgrade):
         # Pi may retain the pre-upgrade .mjs exports until the process restarts.
         if not upgrade:
             assert "maxChars" not in saved
-        menu = command("/scoped-search", "Esc Cancel")
+        menu = command("/setup-search", "Esc Cancel")
         assert menu.index("[1] Parallel MCP") < menu.index("[ ] Exa MCP") < menu.index("[2] Keenable · anonymous")
         for row in ("[ ] Parallel Fast", "[ ] Keenable API", "[1] Parallel MCP", "[ ] Exa MCP"):
             expect("› " + row, b"j")
@@ -125,7 +125,7 @@ def run(folder, upgrade):
         saved["search"] = ["keenable", "exa-mcp"]
         saved["read"] = []
         path.write_text(json.dumps(saved))
-        menu = command("/scoped-search", "Esc Cancel")
+        menu = command("/setup-search", "Esc Cancel")
         assert menu.index("[1] Keenable · anonymous") < menu.index("[2] Exa MCP")
         expect("› [1] Exa Lite", b" ")
         expect("Try in order", b"\t")
