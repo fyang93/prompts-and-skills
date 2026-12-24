@@ -44,74 +44,39 @@ class FakeTransport implements BotTransport {
   async update(_id: string, text: string) { this.updates.push(text); }
 }
 
-test("only direct voice runs opt-in transcribe; a transcript cannot dispatch commands or change grants", async () => {
-  const {dir,config} = await fixture("lark-voice-");
-  const transport = new FakeTransport(), runs: string[] = [];
-  const previous = process.env.PI_LARK_TRANSCRIBE;
-  const path = join(dir,"voice.opus"), script = join(dir,"transcribe");
-  const bot = new BotController({config,stateDir:dir,transport:Object.assign(transport,{
-    async prepareMessage(message: IncomingMessage): Promise<IncomingMessage> {
-      return {...message,attachments:[{status:"ready",type:"audio",path,name:"voice.opus",size:3,sourceMessageId:message.parentMessageId ?? message.id}]};
-    },
-  }),workers:{async open(){return {async run(text){runs.push(text)},async close(){}}},async close(){}}});
-  const note = async (id:string,userId="ou_a") => {
-    await bot.receive({...msg(id,userId), text:"",resourceReferences:[{key:id,name:"voice.opus",type:"audio",apiType:"file"}]});
-    await bot.drain();
+test("voice notes reach Pi as attachments with their origin, including without a transcription tool", async () => {
+  const { dir, config } = await fixture("lark-voice-");
+  const transport = new FakeTransport();
+  const prepared: string[] = [], prompts: string[] = [];
+  (transport as BotTransport).prepareMessage = async (message) => {
+    prepared.push(message.id);
+    const sourceMessageId = message.parentMessageId ?? message.id;
+    return { ...message, attachments: [message.id === "missing"
+      ? { status: "failed", type: "audio", name: "audio.opus", sourceMessageId, error: "download_failed" }
+      : { status: "ready", type: "audio", path: "/cache/audio.opus", name: "audio.opus", size: 42, sourceMessageId }] };
   };
+  const bot = new BotController({ config, stateDir: dir, transport, workers: {
+    async open() { return { async run(text) { prompts.push(text); }, async close() {} }; }, async close() {},
+  } });
+  const note = (id: string, sender = "ou_a"): IncomingMessage => ({
+    ...msg(id, sender), text: "", resourceReferences: [{ key: id, name: "audio.opus", type: "audio", apiType: "file" }],
+  });
   try {
-    delete process.env.PI_LARK_TRANSCRIBE;
     await bot.start();
-    await note("disabled");
-    assert.match(transport.sends.at(-1)!.text,/未启用/);
-    process.env.PI_LARK_TRANSCRIBE=script;
-    await fs.writeFile(script, "#!"+process.execPath+'\nconst fs=require("node:fs");fs.writeFileSync(process.argv[4],fs.readFileSync(process.argv[2]));', {mode:0o700});
-    await fs.writeFile(path,"/new");
-    await note("denied","ou_unknown");
-    await note("note");
-    assert.deepEqual(runs,["语音转写：/new"]);
-    await fs.writeFile(path,"  ");
-    await note("empty");
-    assert.match(transport.sends.at(-1)!.text,/转写失败/);
-    assert.equal(runs.length,1);
-    await bot.receive({...msg("quote"),parentMessageId:"p"});await bot.drain();
-    assert.match(runs[1],/type=audio/);
-    assert.doesNotMatch(runs[1],/语音转写/);
-  } finally {
-    if (previous === undefined) delete process.env.PI_LARK_TRANSCRIBE; else process.env.PI_LARK_TRANSCRIBE=previous;
-    await bot.stop();await rm(dir,{recursive:true,force:true});
-  }
-});
-
-test("queued voice can stop immediately and credential rotation notifies a still-authorized sender", {timeout:5000}, async () => {
-  const {dir,config} = await fixture("lark-voice-stop-");
-  const transport = new FakeTransport(), ready=deferred();
-  const previous = process.env.PI_LARK_TRANSCRIBE;
-  const script = join(dir,"transcribe");
-  const bot = new BotController({config,stateDir:dir,transport:Object.assign(transport,{
-    async prepareMessage(message: IncomingMessage): Promise<IncomingMessage> {
-      return {...message,attachments:[{status:"ready",type:"audio",path:script,name:"voice.opus",size:3,sourceMessageId:message.id}]};
-    },
-  }),workers:{async open(){return {async run(text){assert.equal(text,"next");ready.resolve()},async close(){}}},async close(){}}});
-  try {
-    process.env.PI_LARK_TRANSCRIBE=script;
-    await fs.writeFile(script, "#!"+process.execPath+'\nsetTimeout(()=>{},20000);', {mode:0o700});
-    await bot.start();
-    for (const sender of ["ou_a","ou_b"]) {
-      await bot.receive({...msg(sender,sender),text:"",resourceReferences:[{key:sender,name:"audio",type:"audio",apiType:"file"}]});
-      while (!transport.sends.some(entry=>entry.reply===sender)) await new Promise(r=>setTimeout(r,10));
-    }
-    await bot.receive({...msg("stop","ou_b"),text:"/stop"});
-    await bot.receive(msg("next","ou_b"));
-    await ready.promise;
-    await writePrivateJson(join(dir,"config.json"),{...config,appSecret:"rotated"});
-    await bot.receive(msg("trigger-reload","ou_unknown"));
+    await bot.receive(note("denied", "ou_unknown"));
+    await bot.receive(note("direct"));
+    await bot.receive({ ...msg("reply"), parentMessageId: "original" });
+    await bot.receive({ ...msg("forward"), text: "", mergedForward: true });
+    await bot.receive(note("missing"));
     await bot.drain();
-    assert.ok(transport.sends.some(entry=>entry.reply==="ou_a" && entry.text.includes("配置已变化")));
-    assert.ok(!transport.sends.some(entry=>entry.reply==="ou_b" && entry.text.includes("转写失败")));
-  } finally {
-    if (previous === undefined) delete process.env.PI_LARK_TRANSCRIBE; else process.env.PI_LARK_TRANSCRIBE=previous;
-    await bot.stop();await rm(dir,{recursive:true,force:true});
-  }
+    assert.deepEqual(prepared, ["direct", "reply", "forward", "missing"]);
+    assert.equal(prompts.length, 4);
+    assert.match(prompts[0], /type=audio path="\/cache\/audio.opus".*source=direct/);
+    assert.match(prompts[1], /^reply[\s\S]*source=quoted source_message_id=original/);
+    assert.match(prompts[2], /source=forwarded/);
+    assert.match(prompts[3], /status=failed type=audio.*download_failed/);
+    assert.equal(transport.sends.length, 0);
+  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test("rejected IDs stay silent after grants, replays and a listener restart", async () => {
