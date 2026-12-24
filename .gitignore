@@ -5,5 +5,4 @@ __pycache__/
 *.part
 
 node_modules
-.pi/git/
-.pi/npm/
+.pi/
