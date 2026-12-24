@@ -20,11 +20,11 @@
 - 仅在重大改版（如核心功能或使用方式发生显著变化）时更新扩展根目录的 `CHANGELOG.md`，以对应版本号为二级标题（如 `## [0.3.0]`），简述用户可感知的变化。
 
 - `packages/pi-browse/`：.goals/packages/pi-browse.md
-- `packages/pi-codex-plan/`：.goals/packages/pi-codex-plan.md
+- `packages/pi-codex/`：.goals/packages/pi-codex.md
 - `packages/pi-compact/`：[长会话连续工作与记忆质量验收](.goals/packages/pi-compact.md)（容量、任务正确性和历史回查必须分别验证）
-- `packages/pi-flex-footer/`：.goals/packages/pi-flex-footer.md
+- `packages/pi-footer/`：.goals/packages/pi-footer.md
 - `packages/pi-goal/`：.goals/packages/pi-goal.md
-- `packages/pi-lark-bot/`：.goals/packages/pi-lark-bot.md
+- `packages/pi-lark/`：.goals/packages/pi-lark.md
 - `packages/pi-search/`：.goals/packages/pi-search.md
 - `packages/pi-wake/`：.goals/packages/pi-wake.md
 

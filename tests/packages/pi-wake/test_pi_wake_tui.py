@@ -36,7 +36,7 @@ class WakeTerminalTests(unittest.TestCase):
         self.addCleanup(os.close, slave)
         termios.tcsetwinsize(slave, (32, 100))
         cmd = ["pi", "--offline", "--no-session", "--no-approve", "--tui-mode", "fullscreen",
-               "-e", str(WAKE / "extensions/index.ts"), "-e", str(PACKAGES / "pi-flex-footer/extensions/index.ts"),
+               "-e", str(WAKE / "extensions/index.ts"), "-e", str(PACKAGES / "pi-footer/extensions/index.ts"),
                "-e", str(fixture), "--model", "openai/gpt-5.4-mini", "--api-key", "test"]
         self.pi = self.enterContext(subprocess.Popen(cmd, cwd=home, env=self.env, stdin=slave,
                                                      stdout=slave, stderr=slave))

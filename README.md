@@ -40,11 +40,11 @@ npx pibuff@latest update -y
 | Extension | Purpose | Install |
 | --- | --- | --- |
 | [pi-browse](https://github.com/norepfy/pi-browse) | Signed-in Chrome access ([trust boundary](https://github.com/norepfy/pi-browse#readme)) | `pi install git:github.com/norepfy/pi-browse` |
-| [pi-codex-plan](https://github.com/norepfy/pi-codex-plan) | Codex limits and resets | `pi install git:github.com/norepfy/pi-codex-plan` |
+| [pi-codex](https://github.com/norepfy/pi-codex) | Codex limits and resets | `pi install git:github.com/norepfy/pi-codex` |
 | [pi-compact](https://github.com/norepfy/pi-compact) | Local checkpoints and recall for long sessions (no model calls) | `pi install git:github.com/norepfy/pi-compact` |
-| [pi-flex-footer](https://github.com/norepfy/pi-flex-footer) | Responsive terminal footer | `pi install git:github.com/norepfy/pi-flex-footer` |
+| [pi-footer](https://github.com/norepfy/pi-footer) | Responsive terminal footer | `pi install git:github.com/norepfy/pi-footer` |
 | [pi-goal](https://github.com/norepfy/pi-goal) | Run a goal with `/goal`, Esc to stop | `pi install git:github.com/norepfy/pi-goal` |
-| [pi-lark-bot](https://github.com/norepfy/pi-lark-bot) | Feishu / Lark bot (trusted projects only) | `pi install --local git:github.com/norepfy/pi-lark-bot` |
+| [pi-lark](https://github.com/norepfy/pi-lark) | Feishu / Lark bot (trusted projects only) | `pi install --local git:github.com/norepfy/pi-lark` |
 | [pi-search](https://github.com/norepfy/pi-search) | Search the web and read pages and PDFs | `pi install git:github.com/norepfy/pi-search` |
 | [pi-wake](https://github.com/norepfy/pi-wake) | Timers and background events (Python 3.8+) | `pi install git:github.com/norepfy/pi-wake` |
 
@@ -86,7 +86,7 @@ Existing checkouts: `git submodule update --init --recursive`. When updating an 
 ```sh
 npm ci && npm test                     # pibuff CLI
 node --test tests/skills/agent-delegation/*.test.mts
-python3 -m unittest discover -s tests  # Skills, pi-flex-footer and pi-wake
+python3 -m unittest discover -s tests  # Skills, pi-footer and pi-wake
 (cd packages && npm ci && npm run typecheck && npm test)
 npm run test:chrome --prefix packages  # optional
 ```

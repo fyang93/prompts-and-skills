@@ -40,11 +40,11 @@ npx pibuff@latest update -y
 | 扩展 | 用途 | 安装命令 |
 | --- | --- | --- |
 | [pi-browse](https://github.com/norepfy/pi-browse) | 操作已登录的 Chrome（先读[信任边界](https://github.com/norepfy/pi-browse#readme)） | `pi install git:github.com/norepfy/pi-browse` |
-| [pi-codex-plan](https://github.com/norepfy/pi-codex-plan) | 查看 Codex 额度和重置时间 | `pi install git:github.com/norepfy/pi-codex-plan` |
+| [pi-codex](https://github.com/norepfy/pi-codex) | 查看 Codex 额度和重置时间 | `pi install git:github.com/norepfy/pi-codex` |
 | [pi-compact](https://github.com/norepfy/pi-compact) | 长会话本地检查点与按需回查（零模型调用） | `pi install git:github.com/norepfy/pi-compact` |
-| [pi-flex-footer](https://github.com/norepfy/pi-flex-footer) | 自适应终端宽度的底栏 | `pi install git:github.com/norepfy/pi-flex-footer` |
+| [pi-footer](https://github.com/norepfy/pi-footer) | 自适应终端宽度的底栏 | `pi install git:github.com/norepfy/pi-footer` |
 | [pi-goal](https://github.com/norepfy/pi-goal) | 用 `/goal` 自主推进目标，Esc 停止 | `pi install git:github.com/norepfy/pi-goal` |
-| [pi-lark-bot](https://github.com/norepfy/pi-lark-bot) | 飞书 / Lark 机器人（仅信任的项目） | `pi install --local git:github.com/norepfy/pi-lark-bot` |
+| [pi-lark](https://github.com/norepfy/pi-lark) | 飞书 / Lark 机器人（仅信任的项目） | `pi install --local git:github.com/norepfy/pi-lark` |
 | [pi-search](https://github.com/norepfy/pi-search) | 搜索网页，读取页面及 PDF | `pi install git:github.com/norepfy/pi-search` |
 | [pi-wake](https://github.com/norepfy/pi-wake) | 定时提醒和后台事件（Python 3.8+） | `pi install git:github.com/norepfy/pi-wake` |
 
@@ -86,7 +86,7 @@ cd pi-buff
 ```sh
 npm ci && npm test                     # pibuff CLI
 node --test tests/skills/agent-delegation/*.test.mts
-python3 -m unittest discover -s tests  # 技能、pi-flex-footer 和 pi-wake
+python3 -m unittest discover -s tests  # 技能、pi-footer 和 pi-wake
 (cd packages && npm ci && npm run typecheck && npm test)
 npm run test:chrome --prefix packages  # 可选
 ```
