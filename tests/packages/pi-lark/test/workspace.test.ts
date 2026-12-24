@@ -91,6 +91,16 @@ if (args[0] === "drive" && args[1] === "+delete" && !args.includes("--dry-run"))
   console.log(JSON.stringify({ok:true,data:{deleted:file_token!=="async",file_token,type:args[args.indexOf("--type")+1]}}));
   process.exit(0);
 }
+if (args[0] === "base" && args[1] === "+record-delete" || args.slice(0,3).join(".")==="calendar.events.delete") {
+  if (args[0] === "base" && !args.includes("--yes")) {
+    console.error(JSON.stringify({error:{type:"confirmation",subtype:"confirmation_required",risk:"high-risk-write",action:"base +record-delete"}}));
+    process.exit(10);
+  }
+  fs.appendFileSync(${JSON.stringify(journal)}, JSON.stringify(args)+"\\n");
+  if (args.includes("uncertain")) process.exit(1);
+  console.log(JSON.stringify({ok:true}));
+  process.exit(0);
+}
 if (process.argv.includes("oversize")) { console.log("x".repeat(100000)); }
 if (process.argv.includes("confirm")) {
   console.error(JSON.stringify({error:{type:"confirmation_required"}}));
@@ -211,11 +221,58 @@ test("workspace: two group deletions have distinct approvals; others cannot appr
   assert.deepEqual(JSON.parse(await f.deletes()), { args: [...removeDoc("async").args, "--yes"], identity: "bot" });
 });
 
+test("workspace: structured CLI challenge and raw calendar delete each require one matching confirmation", async t => {
+  const f = await fixture(t);
+  const args = ["base", "+record-delete", "--base-token", "abc", "--table-id", "table", "--record-id", "rec_1"];
+  const pending = f.run("group:oc_group", "ou_a", { args });
+  const card = await f.nextCard();
+  assert.match(JSON.stringify(card.card), /rec_1/);
+  args[7] = "other";
+  await f.controller.handleCardAction(card.id, card.chat, "ou_b", card.confirm);
+  assert.equal(await f.deletes(), "");
+  await f.controller.handleCardAction(card.id, card.chat, "ou_a", card.confirm);
+  await f.controller.handleCardAction(card.id, card.chat, "ou_a", card.confirm);
+  assert.ok((await pending).ok);
+  const first = await f.deletes();
+  assert.deepEqual(JSON.parse(first), [...args.slice(0,7), "rec_1", "--yes"]);
+  const calendar = ["calendar","events","delete","--calendar-id","c","--event-id","ev_1"];
+  for (const invalid of [
+    [...calendar, "--dry-run", "--dry-run=false"],
+    ["calendar", "--params", "{}", "events", "delete"],
+    ["calendar", "events", "delete", "--event-id", "--dry-run"],
+  ]) assert.equal((await f.run("ou_a", "ou_a", { args: invalid })).ok, false);
+  const event = f.run("ou_a","ou_a",{args:calendar});
+  const eventCard = await f.nextCard(1);
+  assert.equal(await f.deletes(), first);
+  await f.controller.handleCardAction(eventCard.id,eventCard.chat,"ou_a",eventCard.confirm);
+  assert.ok((await event).ok);
+  assert.deepEqual(JSON.parse((await f.deletes()).slice(first.length)),calendar);
+  const unknown = f.run("ou_a","ou_a",{args:[...args.slice(0,7),"uncertain"]});
+  const last = await f.nextCard(2);
+  await f.controller.handleCardAction(last.id,last.chat,"ou_a",last.confirm);
+  assert.match((await unknown).text,/可能已执行.*勿重复/);
+});
+
+test("workspace: no indirect, sensitive, misleading or oversized command in an approval", async t => {
+  const f = await fixture(t);
+  for (const value of ["@data.json", "--data=@data", "private_bot", "private_secret", "a\u202eb", "refresh_token=abc", "a".repeat(3000)]) {
+    const result = await f.run("ou_a","ou_a",{args:["base","+record-delete","--record-id", value]});
+    assert.equal(result.ok, false);
+  }
+  assert.equal(f.cards.length,0);
+  const folder = f.run("ou_a","ou_a",{args:["drive","+delete","--file-token=folder","--type=folder"]});
+  const card = await f.nextCard();
+  assert.match(JSON.stringify(card.card),/整个文件夹及其内容/);
+  await f.controller.handleCardAction(card.id,card.chat,"ou_a",card.cancel);
+  assert.equal((await folder).ok,false);
+  assert.equal(await f.deletes(),"");
+});
+
 test("workspace: invalid targets and changes after the prompt fail closed", async t => {
   const f = await fixture(t);
   for (const args of [
     removeDoc("wrong").args, removeDoc("@file").args, [...removeDoc().args, "--file-token=hidden"],
-    [...removeDoc().args, "--type=folder"], ["drive", "+delete", "--file-token=folder", "--type=folder"],
+    [...removeDoc().args, "--type=folder"], ["drive", "+delete", "--file-token=shortcut", "--type=shortcut"],
     [...removeDoc().args, "--jq", "."], ["drive", "files", "delete", "--yes"], ["task", "delete", "--yes"],
   ]) assert.equal((await f.run("ou_a", "ou_a", { args })).ok, false);
   assert.equal(f.cards.length, 0);

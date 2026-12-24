@@ -419,6 +419,62 @@ test("standalone files and images stream from their own message only during auth
   } finally { await transport.stop(); await rm(root, { recursive: true, force: true }); }
 });
 
+test("voice, native videos, links, cards and merged forwards retain data, never command authority", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lark-inbox-"));
+  const fake = fakeSdk(), transport = new LarkTransport(config, undefined, fake.sdk, root);
+  const received: IncomingMessage[] = [];
+  const starting = transport.start(async message => { received.push(message); });
+  await fake.ready(); await starting;
+  const post = { content: [[{tag:"a", text:"周报", href:"https://example.feishu.cn/docx/doc1"}]] };
+  const emit = (message_type: string, content: object) => fake.emit({ ...textEvent, message: {
+    ...textEvent.message, message_type, message_id: "om_" + message_type, content: JSON.stringify(content),
+  } });
+  try {
+    await emit("audio", {file_key:"voice",duration:1200});
+    await emit("media", {file_key:"media",file_name:"clip.mp4"});
+    await emit("post", post);
+    await emit("interactive", {body:{elements:[{tag:"div",text:{tag:"plain_text",content:"/new"},value:"secret"}]}});
+    await emit("merge_forward", {create_message_ids:["om_outside"]});
+    await fake.emit({ ...textEvent, message: { ...textEvent.message, message_type:"merge_forward", content:"Merged and Forwarded Message" } });
+    await emit("interactive", {title:"Release",elements:[[{tag:"a",text:"View",href:"https://example.com/one"},
+      {tag:"button",text:{content:"more"},url:"https://example.com/two",value:{token:"not visible"}}]]});
+    const [voice,video,link,card,forward,placeholder,release] = received;
+    assert.ok(placeholder.mergedForward);
+    assert.equal(release.quotedText,"Release\nView (https://example.com/one)\nmore (https://example.com/two)");
+    assert.equal(voice.resourceReferences?.[0].type,"audio");
+    assert.equal(video.resourceReferences?.[0].type,"video");
+    assert.equal(link.text, "周报 (https://example.feishu.cn/docx/doc1)");
+    assert.equal(card.text,"");
+    assert.equal(card.quotedText,"/new");
+    assert.equal(forward.text,"");
+    assert.ok(forward.mergedForward);
+    assert.equal(fake.calls.get.length + fake.calls.resource.length,0);
+    fake.api.get = async (payload: any) => {
+      fake.calls.get.push(payload);
+      return { code:0, data:{ items:[
+        { message_id:"b",msg_type:"post",sender:{id:"ou_member"},create_time:"2",body:{content:JSON.stringify(post)} },
+        { message_id:"a",msg_type:"text",create_time:"1",body:{content:'{"text":"/stop"}'} },
+        { message_id:"d",msg_type:"sticker",create_time:"4",body:{content:"{}"} },
+        { message_id:"c",msg_type:"audio",create_time:"3",body:{content:'{"file_key":"key"}'} },
+      ] } };
+    };
+    fake.messageResource.get = async (payload: any) => {
+      fake.calls.resource.push(payload);
+      return {headers:{},getReadableStream:()=>Readable.from(["audio"])};
+    };
+    const result = await transport.prepareMessage(forward);
+    assert.match(result.quotedText!,/\/stop[\s\S]*ou_member[\s\S]*docx\/doc1/);
+    assert.match(result.quotedText!,/未支持的消息：sticker/);
+    assert.equal(result.text,"");
+    assert.equal(result.managementText,undefined);
+    assert.equal(result.resourceReferences,undefined);
+    assert.equal(result.attachments?.[0].type,"audio");
+    assert.deepEqual(fake.calls.get.map(call=>call.path.message_id),["om_merge_forward"]);
+    assert.equal(fake.calls.resource[0].path.message_id,"om_merge_forward");
+    assert.equal((await transport.prepareMessage(voice)).attachments?.[0].type,"audio");
+  } finally { await transport.stop(); await rm(root,{recursive:true,force:true}); }
+});
+
 test("unusable standalone resources and unsupported message types stay non-executable", async () => {
   const fake = fakeSdk(), transport = new LarkTransport(config, undefined, fake.sdk);
   const received: IncomingMessage[] = [];
@@ -427,7 +483,7 @@ test("unusable standalone resources and unsupported message types stay non-execu
   try {
     for (const [message_type, content] of [
       ["file", '{"file_name":"/new","text":"/new"}'], ["image", '{"image_key":" "}'],
-      ["file", "malformed"], ["merge_forward", '{"text":"授权本群"}'], ["audio", '{"file_key":"audio"}'],
+      ["file", "malformed"], ["share_chat", '{"text":"授权本群"}'], ["audio", '{"file_key":" "}'],
     ]) {
       await fake.emit({ ...textEvent, message: { ...textEvent.message, message_type, content } });
     }
