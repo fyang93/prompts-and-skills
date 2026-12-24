@@ -47,6 +47,7 @@ function createOutput(interactive, stderrTTY = process.stderr.isTTY) {
 async function manageUpdates(options, scopes, interactive, catalog, out) {
   const updating = options.command === "update";
   const promptSelect = updating && interactive && !options.yes;
+  const explicit = options.selected && !options.all;
   if (!interactive && updating && !options.yes) {
     throw new Error("Without a terminal, specify --yes for update.");
   }
@@ -99,7 +100,7 @@ async function manageUpdates(options, scopes, interactive, catalog, out) {
         continue;
       }
       const status = state.status === "new" ? "not installed" : state.status;
-      if (updating && !promptSelect && (!options.selected || options.all) && item.kind === "prompts" && status === "update available") {
+      if (updating && !promptSelect && !explicit && item.kind === "prompts" && status === "update available") {
         const flag = scope.label === "Project" ? "-p" : "-g";
         skippedUpdates++;
         out.write(`${label} — skipped: no lockfile (use update ${flag} --prompt ${item.name} -y)`);
@@ -107,13 +108,12 @@ async function manageUpdates(options, scopes, interactive, catalog, out) {
         pending.push({ scope, item, state, label });
         if (!promptSelect) {
           const action = status === "incomplete update" ? "resume update" : "update";
-          out.write(`${label} — ${action} → ${state.path}${item.kind === "prompts" ? " (overwrites local differences)" : ""}`);
+          out.write(`${label} — ${action} → ${state.path}`);
         }
       } else if (promptSelect) {
         if (status !== "current") skipped.push(`${outputLabel} — ${status}`);
       } else {
-        const warning = item.kind === "prompts" && status === "update available" ? " (may include local edits)" : "";
-        out.write(`${label} — ${updating ? "skipped: " : ""}${status}${warning}`);
+        out.write(`${label} — ${updating ? "skipped: " : ""}${status}`);
       }
     }
     if (!found && !promptSelect) out.write("No installed resources.");
@@ -127,13 +127,13 @@ async function manageUpdates(options, scopes, interactive, catalog, out) {
   let chosen = pending;
   if (promptSelect) {
     chosen = await multiselect({
-      message: "Select updates to apply (skills & packages selected by default)",
+      message: "Select updates to apply",
       options: pending.map(entry => ({
         value: entry,
         label: targets.length > 1 ? `[${entry.scope.label}] ${entry.label}` : entry.label,
-        hint: entry.item.kind === "prompts" ? `Overwrites local differences: ${entry.state.path}` : entry.state.path,
+        hint: entry.state.path,
       })),
-      initialValues: pending.filter(entry => entry.item.kind !== "prompts"),
+      initialValues: explicit ? pending : pending.filter(entry => entry.item.kind !== "prompts"),
       required: false,
     });
     if (isCancel(chosen)) return out.cancel("Cancelled.");

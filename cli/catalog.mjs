@@ -40,23 +40,19 @@ export function discoverResources(base = root) {
     }
   }
 
-  const prompts = new Map();
-  function visitPrompts(dir, rel) {
+  function visitPrompts(dir) {
     for (const entry of readEntries(dir)) {
       if (entry.name.startsWith(".")) continue;
       const full = join(dir, entry.name);
-      const key = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        visitPrompts(full, key);
+        visitPrompts(full);
       } else if (entry.isFile() && entry.name.endsWith(".md")) {
         const name = basename(entry.name, ".md");
-        if (prompts.has(name)) throw new Error(`Ambiguous prompt: ${prompts.get(name)} and ${key}`);
-        prompts.set(name, key);
         items.push({ kind: "prompts", name, source: full, description: frontmatterDescription(full) || name });
       }
     }
   }
-  visitPrompts(resolve(base, "prompts"), "");
+  visitPrompts(resolve(base, "prompts"));
 
   // Ship the kit's .gitmodules: no checkout or Git executable needed to browse.
   const modules = readFileSync(resolve(base, ".gitmodules"), "utf8");

@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -55,8 +55,21 @@ export function skillsRemove(item, scope) {
   ], { cwd: workDir(scope) }));
 }
 
-export function skillsUpdate(item, scope) {
-  return withIsolatedPrefix(base => execFileSync("npx", [
-    ...base, "update", item.name, scopeFlag(scope), "-y",
-  ], { cwd: workDir(scope), stdio: "pipe", timeout: 120000 }));
+// skills resolves refs and knows whether an update actually changed anything.
+export function skillStatus(command, item, scope) {
+  const check = command === "check";
+  const result = withIsolatedPrefix(base => spawnSync("npx", [
+    ...base, command, item.name, scopeFlag(scope), "--json", ...(check ? [] : ["-y"]),
+  ], { cwd: workDir(scope), encoding: "utf8", timeout: 120000 }));
+  if (result.error) throw result.error;
+  // A read-only check also exits 1 for available updates and local edits.
+  if (result.status !== 0 && !(check && result.status === 1 && result.stdout.trim())) {
+    throw new Error(result.stderr.trim() || `skills ${command} failed for ${item.name}`);
+  }
+  const row = JSON.parse(result.stdout).find(r => r.name === item.name && r.scope === scope.label.toLowerCase());
+  if (!row || row.status === "failed") throw new Error(row?.error || `No result for ${item.name}`);
+  if (row.modified) return "modified";
+  if (row.status === "up_to_date") return "current";
+  if (row.status === "outdated") return "update available";
+  return row.reason ?? row.status;
 }

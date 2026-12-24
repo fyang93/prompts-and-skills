@@ -98,11 +98,7 @@ export async function install(item, scope) {
     }
   } else if (item.kind === "skills") {
     await skillsAdd(item, scope);
-    const after = installation(item, scope);
-    if (after.status === "update available" && after.skillsManaged && after.path === path) {
-      return "installed (installed version differs from catalog; run check again)";
-    }
-    if (after.status !== "current") {
+    if (!inspect(join(path, "SKILL.md"))?.isFile()) {
       throw new Error(`npx skills did not install ${item.name} at ${path}`);
     }
   } else {

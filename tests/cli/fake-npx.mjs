@@ -88,22 +88,30 @@ function writeLock(data) {
 
 const sourceRoot = process.env.FAKE_NPX_SOURCE || ${JSON.stringify(sourceRoot ?? "")};
 
-if (cmd === "add" || cmd === "update") {
+if (cmd === "add" || cmd === "update" || cmd === "check") {
   const skillIdx = args.indexOf("--skill");
   const name = skillIdx >= 0 ? args[skillIdx + 1] : args[i + 2];
   const src = join(sourceRoot, "skills", name);
   if (!existsSync(src)) { console.error("missing skill: " + name); process.exit(1); }
   const dst = join(base, ".agents/skills", name);
+  const data = readLock();
+  const result = status => console.log(JSON.stringify([{ name, scope: global ? "global" : "project", status }]));
+  if (cmd === "check") {
+    const outdated = hashDir(src) !== data.skills[name].computedHash;
+    result(outdated ? "outdated" : "up_to_date");
+    process.exit(outdated ? 1 : 0);
+  }
   rmSync(dst, { recursive: true, force: true });
   mkdirSync(dirname(dst), { recursive: true });
   cpSync(src, dst, { recursive: true, filter: p => !p.endsWith("__pycache__") && !p.endsWith(".pyc") });
-  const data = readLock();
   data.skills[name] = {
+    ref: data.skills[name]?.ref,
     source: "norepfy/pi-buff",
     skillPath: "skills/" + name + "/SKILL.md",
     computedHash: hashDir(dst),
   };
   writeLock(data);
+  if (args.includes("--json")) result(cmd === "add" ? "installed" : "updated");
 } else if (cmd === "remove") {
   const name = args[i + 2];
   rmSync(join(base, ".agents/skills", name), { recursive: true, force: true });

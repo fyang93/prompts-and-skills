@@ -35,7 +35,12 @@ test("the picker covers the kit exactly, including nested prompts and Git submod
     return relative(".", source).replaceAll("\\", "/") + (kind === "skills" ? "/SKILL.md" : "");
   });
   assert.deepEqual(actual.sort(), expected.sort());
-  assert.equal(new Set(resources.map(item => item.kind + "/" + item.name)).size, resources.length);
+  const names = new Set();
+  for (const { kind, name, source } of resources) {
+    const key = kind + "/" + name;
+    assert.ok(!names.has(key), `Duplicate install target ${key} at ${source}`);
+    names.add(key);
+  }
 });
 
 test("a standalone CLI follows module paths and URLs, not a hardcoded name, owner or checkout", async t => {
@@ -87,13 +92,15 @@ test("skills and prompts are discovered from the filesystem with frontmatter fal
   ]);
 });
 
-test("ambiguous nested prompts cannot target the same installed filename", t => {
+test("a prompt collision does not hide unrelated upstream resources", t => {
   const root = mkdtempSync(join(tmpdir(), "pibuff-duplicate-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "prompts/nested"), { recursive: true });
   writeFileSync(join(root, ".gitmodules"), "");
   for (const file of ["demo.md", "nested/demo.md"]) writeFileSync(join(root, "prompts", file), "test");
-  assert.throws(() => discoverResources(root), /[Aa]mbiguous.*demo\.md.*demo\.md/);
+  mkdirSync(join(root, "skills/other"), { recursive: true });
+  writeFileSync(join(root, "skills/other/SKILL.md"), "new");
+  assert.ok(discoverResources(root).some(item => item.kind === "skills" && item.name === "other"));
 });
 
 test("cli discovers and installs added, removed, or renamed resources from upstream without republishing", t => {

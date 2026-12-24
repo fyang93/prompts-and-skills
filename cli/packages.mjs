@@ -91,6 +91,20 @@ export function installDependencies(path, manager) {
   }
 }
 
+// Git status omits assume-unchanged and skip-worktree files. Check the
+// content of those files, not the mere presence of an index hint.
+function hasHiddenEdits(path) {
+  for (const entry of runGit(path, "ls-files", "-svz").split("\0")) {
+    if (!/^[a-zS] /.test(entry)) continue;
+    const [, mode, oid] = entry.split(" ", 3);
+    const file = entry.slice(entry.indexOf("\t") + 1);
+    const stat = inspect(join(path, file));
+    if (!stat?.isFile() || (stat.mode & 0o100 ? "100755" : "100644") !== mode ||
+        runGit(path, "hash-object", "--", file) !== oid) return true;
+  }
+  return false;
+}
+
 // Local checks only: neither confirmation nor removal should require network access.
 export function localCheckout(scope, source, { removing = false } = {}) {
   const repo = gitRepository(source);
@@ -130,12 +144,13 @@ export function localCheckout(scope, source, { removing = false } = {}) {
   if (!branch || field("upstream") !== "origin/" + branch) return { path, status: "unknown upstream" };
   const head = field("oid");
   const tracking = runGit(path, "rev-parse", "--verify", "refs/remotes/origin/" + branch);
-  // Git status hides edits to skip-worktree (S) and assume-unchanged (lowercase) entries.
-  if (removing && (field("ab") !== "+0" || /^[a-zS] /m.test(runGit(path, "ls-files", "-v")) ||
-      inspect(join(path, ".git", "pibuff-update.json")) ||
-      inspect(join(path, ".git", "worktrees")) || runGit(path, "stash", "list", "-1") ||
-      runGit(path, "rev-list", "-1", "--branches", "--tags", "--not", "--remotes=origin"))) {
-    return { path, status: "modified" };
+  if (removing) {
+    if (inspect(join(path, ".git", "pibuff-update.json"))) return { path, status: "incomplete update" };
+    if (inspect(join(path, ".git", "worktrees"))) return { path, status: "linked worktree" };
+    if (hasHiddenEdits(path) || runGit(path, "stash", "list", "-1") ||
+        runGit(path, "rev-list", "-1", "--branches", "--tags", "--not", "--remotes=origin")) {
+      return { path, status: "modified" };
+    }
   }
   return { path, originUrl, branch, head, tracking, manager: pm.command, locks, ahead: field("ab") !== "+0", url: "https://" + repo.path };
 }

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { checkUpdate, checkUpdateAsync, update } from "../../cli/updates.mjs";
-import { installationScopes, uninstall } from "../../cli/install.mjs";
+import { installationScopes, removalState, uninstall } from "../../cli/install.mjs";
 import { removedResources, updateFile } from "../../cli/files.mjs";
 import { installFakeNpx } from "./fake-npx.mjs";
 import { picker } from "../../cli/ui.mjs";
@@ -476,6 +476,7 @@ test("uninstall checks the actual checkout, including ignored work, local commit
   };
   for (const flag of ["assume-unchanged", "skip-worktree"]) {
     git(checkout, "update-index", "--" + flag, "index.js");
+    assert.equal(removalState(item, scope).status, "registered", flag);
     writeFileSync(join(checkout, "index.js"), "hidden local edit");
     await protect();
     git(checkout, "update-index", "--no-" + flag, "index.js");
@@ -506,60 +507,59 @@ test("uninstall checks the actual checkout, including ignored work, local commit
   assert.equal(await uninstall(item, scope), "uninstalled");
 });
 
-test("prompt editing between confirmation and replacement wins over update", async t => {
+test("explicit prompt updates replace local edits without hard links", async t => {
   const { cwd, home, kit, prompt } = fixture(t);
   const [scope] = installationScopes(cwd, home);
   const item = { kind: "prompts", name: "demo", source: join(kit, "prompts/demo.md") };
   const plan = await checkUpdateAsync(item, scope);
-  writeFileSync(prompt, "draft");
-  assert.equal(update(item, scope, plan), "skipped: changed since confirmation");
-  const second = checkUpdate(item, scope);
-  const rename = fs.renameSync;
-  const hook = t.mock.method(fs, "renameSync", (from, to) => {
-    if (from === prompt) writeFileSync(prompt, "last edit");
-    return rename(from, to);
-  });
-  syncBuiltinESMExports();
-  try {
-    assert.equal(update(item, scope, second), "skipped: changed since confirmation");
-    assert.equal(readFileSync(prompt, "utf8"), "last edit");
-  } finally {
-    hook.mock.restore();
-    syncBuiltinESMExports();
-  }
-});
-
-test("prompt update without hard link support leaves the original in place", t => {
-  const { cwd, home, kit, prompt } = fixture(t);
-  const [scope] = installationScopes(cwd, home);
-  const item = { kind: "prompts", name: "demo", source: join(kit, "prompts/demo.md") };
+  writeFileSync(prompt, "local draft");
   const hook = t.mock.method(fs, "linkSync", () => { throw new Error("links unsupported"); });
   syncBuiltinESMExports();
   try {
-    assert.throws(() => update(item, scope, checkUpdate(item, scope)), /links unsupported/);
-    assert.equal(readFileSync(prompt, "utf8"), "old");
+    assert.equal(update(item, scope, plan), "updated");
+    assert.equal(readFileSync(prompt, "utf8"), "new");
   } finally {
     hook.mock.restore();
     syncBuiltinESMExports();
   }
 });
 
-test("skill updates skip ref locks and report a new lock-matched version when upstream moves", async t => {
+test("skills resolves tracked refs, even when the default branch has different updates", t => {
   const { cwd, home, kit, skill, env, ok } = fixture(t);
   const [scope] = installationScopes(cwd, home);
-  const item = { kind: "skills", name: "demo", source: join(kit, "skills/demo") };
   const lock = JSON.parse(readFileSync(scope.lock));
-  writeFileSync(scope.lock, JSON.stringify({ skills: { demo: { ...lock.skills.demo, ref: "v1" } } }));
-  assert.equal(checkUpdate(item, scope).status, "pinned");
-  assert.match(ok("update", "--project", "--skill", "demo", "-y"), /skipped: pinned/);
-  assert.equal(readFileSync(skill, "utf8"), "old");
+  const tracked = join(home, "tracked/skills/demo");
+  mkdirSync(tracked, { recursive: true });
+  env.FAKE_NPX_SOURCE = join(home, "tracked");
+  writeFileSync(join(tracked, "SKILL.md"), "old");
+  lock.skills.demo.ref = "v1";
   writeFileSync(scope.lock, JSON.stringify(lock));
+  const before = snapshot(cwd);
+  assert.match(ok("update", "-p", "--skill", "demo", "-y"), /skipped: current/);
+  assert.deepEqual(snapshot(cwd), before);
+
+  // The default branch matches the installed version; the selected ref moved.
+  writeFileSync(join(kit, "skills/demo/SKILL.md"), "old");
+  lock.skills.demo.ref = "feature/demo";
+  writeFileSync(scope.lock, JSON.stringify(lock));
+  writeFileSync(join(tracked, "SKILL.md"), "branch update");
+  assert.match(ok("check", "-p", "--skill", "demo"), /update available/);
+  assert.match(ok("update", "-p", "--skill", "demo", "-y"), /skills\/demo — updated/);
+  assert.equal(readFileSync(skill, "utf8"), "branch update");
+  assert.equal(JSON.parse(readFileSync(scope.lock)).skills.demo.ref, "feature/demo");
+  assert.match(ok("check", "-p", "--skill", "demo"), /skills\/demo — current/);
+});
+
+test("skills owns the installed version when the catalog snapshot differs", t => {
+  const { home, kit, skill, env, ok } = fixture(t);
   const moved = join(home, "moved");
   cpSync(join(kit, "skills"), join(moved, "skills"), { recursive: true });
   writeFileSync(join(moved, "skills/demo/SKILL.md"), "newer");
   env.FAKE_NPX_SOURCE = moved;
-  assert.match(ok("update", "--project", "--skill", "demo", "-y"), /updated.*[a-f0-9]{12} differs from catalog [a-f0-9]{12}/);
+  assert.match(ok("update", "-p", "--skill", "demo", "-y"), /skills\/demo — updated$/m);
   assert.equal(readFileSync(skill, "utf8"), "newer");
+  assert.match(ok("-g", "--skill", "demo", "-y"), /skills\/demo — installed$/m);
+  assert.equal(readFileSync(join(home, ".agents/skills/demo/SKILL.md"), "utf8"), "newer");
 });
 
 test("a refresh during copying cannot publish bytes different from the confirmed prompt", t => {
@@ -582,16 +582,12 @@ test("a refresh during copying cannot publish bytes different from the confirmed
   }
 });
 
-test("skills and prompts skip update when source content changes after confirmation", t => {
-  const { cwd, home, kit, prompt, skill } = fixture(t);
+test("prompt updates skip a changed upstream source after confirmation", t => {
+  const { cwd, home, kit, prompt } = fixture(t);
   const [scope] = installationScopes(cwd, home);
   const promptItem = { kind: "prompts", name: "demo", source: join(kit, "prompts/demo.md") };
-  const skillItem = { kind: "skills", name: "demo", source: join(kit, "skills/demo") };
-
   const promptPlan = checkUpdate(promptItem, scope);
-  const skillPlan = checkUpdate(skillItem, scope);
   assert.match(promptPlan.targetHash, /^[a-f0-9]{64}$/);
-  assert.equal(skillPlan.skillsManaged, true);
 
   // Simulate shared cache refresh after confirmation.
   writeFileSync(promptItem.source, "unconfirmed prompt");

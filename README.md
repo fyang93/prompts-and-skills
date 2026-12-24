@@ -29,7 +29,7 @@ npx pibuff@latest update -y
 - **Non-TTY:** `update` requires `-y`; installs require `-p`/`--project` or `-g`/`--global`, `-y`, and resource selectors.
 - **Scopes & updates:** `check` is read-only. Both `check` and `update` scan installed Project and Global resources unless narrowed with `-p`/`--project`, `-g`/`--global`, or selectors.
 - **Catalog refresh:** Uses Git to refresh from upstream (including `--help`), falling back to a verified cache or the bundled catalog without updating skills/prompts from a potentially stale copy.
-- **Skills & prompts:** Skills use `npx skills` (`skills-lock.json` / `.skill-lock.json`) and skip local edits, unknown sources, and pins. Prompts have no lockfile; they are unchecked by default in interactive `update` and skipped by bulk `update -y` unless selected with `--prompt`.
+- **Skills & prompts:** Skills use `npx skills` (`skills-lock.json` / `.skill-lock.json`) and skip local edits and unknown sources. For a selected branch or tag, `skills` checks and updates that ref. Prompts have no lockfile; they are unchecked by default in interactive `update` and skipped by bulk `update -y` unless selected with `--prompt`.
 - **Extensions:** Managed via `pi install` / `pi remove`. Updates only fast-forward clean Pi-managed Git checkouts. Only update trusted projects and extensions — Git and dependency installation can run code.
 - **From source:** `npm ci && node /path/to/pi-buff/cli/pibuff.mjs`.
 

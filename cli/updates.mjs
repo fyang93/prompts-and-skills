@@ -6,7 +6,7 @@ import { fingerprint, inspect, readJson, updateFile } from "./files.mjs";
 import { git, gitAsync } from "./git.mjs";
 import { installation } from "./install.mjs";
 import { installDependencies, localCheckout } from "./packages.mjs";
-import { skillsUpdate } from "./skills.mjs";
+import { skillStatus } from "./skills.mjs";
 
 function fetchTip(path, url, branch) {
   // No destination ref: do not advance origin/<branch> before a successful merge.
@@ -128,59 +128,45 @@ async function checkoutAsync(scope, source, expected) {
   }
 }
 
-function planUpdate(item, scope, expected, inspectCheckout) {
+function planUpdate(item, scope, plan, inspectCheckout) {
   const state = installation(item, scope);
   if (state.error) throw state.error;
   if (state.status === "registered") {
     if (!state.managed) return { ...state, status: "externally managed" };
-    return inspectCheckout(scope, state.registeredSource, expected);
+    return inspectCheckout(scope, state.registeredSource, plan?.remote);
   }
-  if (state.ref && ["current", "update available", "removed upstream"].includes(state.status)) {
-    return { ...state, status: "pinned" };
+  if (state.ref && state.status === "current") {
+    return { ...state, status: plan?.status ?? skillStatus("check", item, scope) };
   }
   if (state.status === "update available" && !state.managed) {
     return { ...state, status: "update available (externally managed)" };
   }
-  if (state.status === "update available") {
-    return { ...state, installedHash: fingerprint(state.path), targetHash: fingerprint(item.source) };
+  if (item.kind === "prompts" && state.status === "update available") {
+    return { ...state, targetHash: fingerprint(item.source) };
   }
   return state;
 }
 
-export function checkUpdate(item, scope, expected) {
-  return planUpdate(item, scope, expected, checkout);
+export function checkUpdate(item, scope, plan) {
+  return planUpdate(item, scope, plan, checkout);
 }
 
-export async function checkUpdateAsync(item, scope, expected) {
-  return planUpdate(item, scope, expected, checkoutAsync);
+export async function checkUpdateAsync(item, scope) {
+  return planUpdate(item, scope, undefined, checkoutAsync);
 }
 
 function changed(state, plan) {
   if (state.status !== "update available" && state.status !== "incomplete update") return "skipped: " + state.status;
-  for (const key of ["status", "path", "source", "originUrl", "branch", "head", "tracking", "remote", "manager", "targetHash", "installedHash", "skillsManaged"]) {
+  for (const key of ["status", "path", "source", "originUrl", "branch", "head", "tracking", "remote", "manager", "targetHash", "ref", "skillsManaged"]) {
     if (state[key] !== plan[key]) return "skipped: changed since confirmation";
   }
 }
 
 export function update(item, scope, plan) {
-  const state = checkUpdate(item, scope, plan.remote);
+  const state = checkUpdate(item, scope, plan);
   const reason = changed(state, plan);
   if (reason) return reason;
-  if (item.kind === "skills" && state.skillsManaged) {
-    skillsUpdate(item, scope);
-    const after = checkUpdate(item, scope);
-    // skills resolves the live upstream independently of our catalog. Report
-    // a changed, lock-verified installation even if the two snapshots differ.
-    if (after.path === state.path && after.skillsManaged &&
-        (after.status === "current" || after.status === "update available")) {
-      const actual = fingerprint(after.path);
-      if (actual === state.targetHash) return "updated";
-      if (actual !== state.installedHash) {
-        return `updated (installed content ${actual.slice(0, 12)} differs from catalog ${state.targetHash.slice(0, 12)}; run check again)`;
-      }
-    }
-    throw new Error(`npx skills did not update ${item.name} (${after.status})`);
-  }
+  if (item.kind === "skills") return skillStatus("update", item, scope);
   if (item.kind !== "packages") {
     return updateFile(item, state) === false ? "skipped: changed since confirmation" : "updated";
   }
@@ -191,7 +177,7 @@ export function update(item, scope, plan) {
     if (!fastForward(path, head, remote) || (head !== tracking && !fastForward(path, tracking, remote))) {
       return "skipped: not a fast-forward";
     }
-    const skipped = changed(checkUpdate(item, scope, remote), plan);
+    const skipped = changed(checkUpdate(item, scope, plan), plan);
     if (skipped) return skipped;
     inspect(join(path, "node_modules"));
     const tempMarker = marker + "." + randomUUID();

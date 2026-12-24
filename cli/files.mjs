@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
+  constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -29,12 +29,12 @@ function assets(dir) {
 
 // Compare complete trees, including executable bits. For an external skills lock
 // compute its content-only SHA-256 instead, with normalized paths and CRLF.
-export function fingerprint(root, { skillsLock = false, includeCaches = false } = {}) {
+export function fingerprint(root, { skillsLock = false } = {}) {
   const files = [];
   function visit(path, key) {
     const stat = inspect(path);
     if (stat?.isDirectory()) {
-      for (const name of includeCaches ? readdirSync(path) : assets(path)) {
+      for (const name of assets(path)) {
         if (skillsLock && [".git", "__pypackages__", "metadata.json"].includes(name)) continue;
         visit(join(path, name), key ? key + "/" + name : name);
       }
@@ -105,13 +105,14 @@ function existingStatus(item, path, lock, isTarget) {
       (lock.skillPath && lock.skillPath !== `skills/${item.name}/SKILL.md`))) return "different source";
   const stat = inspect(path);
   if (skill ? !stat.isDirectory() || !inspect(join(path, "SKILL.md"))?.isFile() : !stat.isFile()) return "unknown";
-  const installed = fingerprint(path);
-  if (installed === fingerprint(item.source)) return "current";
+  if (!lock?.ref && fingerprint(path) === fingerprint(item.source)) return "current";
 
   if (lock) {
     const check = matchSkillLockHash(path, lock);
     if (!check) return "unknown";
     if (!check.match) return "modified";
+    // A clean tracked ref is compared to its own upstream by skills, not the catalog.
+    if (lock.ref) return "current";
     const sourceHash = check.kind === "tree" ? gitTreeHash(item.source) : fingerprint(item.source, { skillsLock: true });
     return check.hash === sourceHash ? "unknown" : "update available";
   }
@@ -187,7 +188,7 @@ export function fileStatus(item, scope, settings) {
         return { path: target, status: "unknown", managed: false };
       }
       const status = check.match ? "removed upstream" : "modified";
-      return { path: target, status, managed: true, skillsManaged: true, ref: lock.ref };
+      return { path: target, status, managed: true, skillsManaged: true };
     }
     return { path: target, status: "unknown" };
   }
@@ -246,62 +247,24 @@ export function removedResources(catalog, scope) {
   return found.sort((a, b) => kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind) || a.name.localeCompare(b.name, "en"));
 }
 
-// Stage the full replacement before moving the original.
+export function installFile(item, target) {
+  if (item.kind !== "prompts" || !inspect(item.source)?.isFile()) throw new Error(`Invalid prompt source: ${item.source}`);
+  mkdirSync(dirname(target), { recursive: true });
+  copyFileSync(item.source, target, constants.COPYFILE_EXCL);
+}
+
 export function updateFile(item, state) {
-  const { path } = state;
+  const { path, targetHash } = state;
   const dir = mkdtempSync(join(dirname(path), ".pibuff-update-"));
-  const staged = join(dir, "new");
-  const backup = join(dir, "old");
-  let restore = false;
   try {
-    const stat = inspect(item.source);
-    if (item.kind !== "prompts" || !stat?.isFile()) throw new Error(`Invalid prompt source: ${item.source}`);
-    const hash = fingerprint(item.source);
-    copyNew(item.source, staged);
-    // The source may have changed between reading its hash and copying the bytes.
-    if (state.targetHash && (hash !== state.targetHash ||
-        fingerprint(staged, { includeCaches: true }) !== state.targetHash)) {
-      return false;
-    }
-    // Both publish and rollback require exclusive links. Fail before moving
-    // the original on filesystems that do not support them.
-    linkSync(staged, join(dir, "probe"));
+    const staged = join(dir, "new");
+    installFile(item, staged);
+    // The user selected overwrite. Only the upstream snapshot needs to match.
+    if (fingerprint(staged) !== targetHash) return false;
     verifyFile(item, state);
-    renameSync(path, backup);
-    restore = true;
-    // Check the actual file we moved, not an earlier observation of the path.
-    if (fingerprint(backup) !== state.installedHash) return false;
-    linkSync(staged, path); // Never overwrite an edit created during the swap.
-    restore = false;
+    renameSync(staged, path);
     return true;
   } finally {
-    if (restore) {
-      try { linkSync(backup, path); }
-      catch (cause) {
-        throw new Error(`Cannot restore ${path} without risking a conflict; original retained at ${backup}`, { cause });
-      }
-    }
     rmSync(dir, { recursive: true, force: true });
   }
-}
-
-function copyNew(source, target) {
-  const stat = inspect(source);
-  if (stat.isFile()) return copyFileSync(source, target, constants.COPYFILE_EXCL);
-  if (!stat.isDirectory()) throw new Error(`Unsupported asset: ${source}`);
-  mkdirSync(target);
-  try {
-    for (const name of assets(source)) copyNew(join(source, name), join(target, name));
-  } catch (error) {
-    rmSync(target, { recursive: true, force: true });
-    throw error;
-  }
-}
-
-export function installFile(item, target) {
-  const { source, kind } = item;
-  const stat = inspect(source);
-  if (!(kind === "skills" ? stat?.isDirectory() : stat?.isFile())) throw new Error(`Invalid ${kind} source: ${source}`);
-  mkdirSync(dirname(target), { recursive: true });
-  copyNew(source, target);
 }
