@@ -1,6 +1,7 @@
 """Real local Tern and interactive Pi; no user credentials, network models or shared daemon."""
 import json
 import os
+import shlex
 import shutil
 from pathlib import Path
 import subprocess
@@ -16,6 +17,9 @@ CLI = Path(__file__).resolve().parents[3] / "skills/agent-delegation/scripts/del
 
 
 class Model(BaseHTTPRequestHandler):
+    running = threading.Event()
+    release = threading.Event()
+
     def log_message(self, *_):
         pass
 
@@ -24,6 +28,9 @@ class Model(BaseHTTPRequestHandler):
         task = next(m["content"] for m in reversed(messages) if m["role"] == "user")
         if isinstance(task, list):
             task = task[0]["text"]
+        if task == "interrupted-child":
+            self.running.set()
+            self.release.wait(20)
         if task == "slow":
             time.sleep(2)
         if task == "cancel":
@@ -32,9 +39,17 @@ class Model(BaseHTTPRequestHandler):
         self.close_connection = True
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for delta, finish in [({"role": "assistant", "content": "answer: " + task + "!"}, None), ({}, "stop")]:
+        delta = {"role": "assistant", "content": "answer: " + task + "!"}
+        finish = "stop"
+        if task == "interrupt-parent" and messages[-1]["role"] == "user":
+            command = shlex.join([str(CLI), "run", "--task", "interrupted-child"])
+            tool = dict(index=0, id="call_delegate", type="function",
+                        function=dict(name="bash", arguments=json.dumps({"command": command})))
+            delta = {"role": "assistant", "tool_calls": [tool]}
+            finish = "tool_calls"
+        for update, reason in [(delta, None), ({}, finish)]:
             chunk = dict(id="probe", object="chat.completion.chunk", model="probe",
-                         choices=[dict(index=0, delta=delta, finish_reason=finish)])
+                         choices=[dict(index=0, delta=update, finish_reason=reason)])
             self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
         self.wfile.write(b"data: [DONE]\n\n")
 
@@ -52,7 +67,7 @@ def exercise(root, url):
     agent = root / ".pi/agent"
     agent.mkdir(parents=True)
     (agent / "models.json").write_text(json.dumps({"providers": {"local-test": dict(
-        baseUrl=url, api="openai-completions", apiKey="unused", models=[dict(id="probe")])}}))
+        baseUrl=url, api="openai-completions", apiKey="unused", models=[dict(id="probe"), dict(id="alternate", reasoning=True)])}}))
     (agent / "settings.json").write_text(json.dumps(dict(defaultProvider="local-test", defaultModel="probe",
                                                          defaultProjectTrust="never")))
     sock = str(root / "daemon.sock")
@@ -74,7 +89,7 @@ def exercise(root, url):
         parent = str(json.loads(tern("new", "session", "parent", "--json", "--", "exec", "env",
                                      "PATH=" + env["PATH"], "HOME=" + str(root),
                                      "PI_CODING_AGENT_DIR=" + str(agent), "pi",
-                                     "--session-id", sid, "parent"))["block"])
+                                     "--tools", "bash", "--session-id", sid, "parent"))["block"])
         wait(lambda: "answer: parent!" in tern("capture", parent))
         path, = agent.glob("sessions/*/*" + sid + ".jsonl")
         caller = dict(env, TERN_PANE=parent, TERN_PANE_SOCKET=sock, PI_CODING_AGENT="true",
@@ -103,12 +118,29 @@ def exercise(root, url):
             single = call("run", "--task", "one\n'$(echo never)'")
             assert single["result"] == "answer: one\n'$(echo never)'!" and single["cleanup"] == "closed"
             assert tabs() == before
-            a, b = call("batch", "--async", "--label", "Same", "first", "--label", "Same", "second")
+            # A provider switch must change both discovery and the actual child, not the policy file.
+            policy = root / ".agents/agent-delegation.json"
+            policy.parent.mkdir()
+            models = ["old/alternate", "local-test/alternate", "local-test/probe"]
+            policy.write_text(json.dumps({"harnesses": {"pi": {"models": models}}}))
+            assert call("config")["harnesses"]["pi"]["models"] == models[1:]
+            assert call("run", "--model", models[0], "--task", "stale", code=1)["reason"] == "exact_pi_model_required"
+            assert tabs() == before
+            sessions = agent / "sessions"
+            prior = set(sessions.glob("*/*.jsonl"))
+            a, b = call("batch", "--async", "--thinking", "high", "--label", "Same", "first", "--label", "Same", "second")
             wait(lambda: tabs() == before)
             assert {r["receipt"] for r in call("pending")} == {a["receipt"], b["receipt"]}
             answers = call("collect", b["receipt"], a["receipt"])
             assert [r["result"] for r in answers] == ["answer: second!", "answer: first!"]
-            kept = call("run", "--keep", "--label", "Review", "--task", "one")
+            children = set(sessions.glob("*/*.jsonl")) - prior
+            assert len(children) == 2
+            for child in children:
+                events = [json.loads(line) for line in child.read_text().splitlines()]
+                assert [e["modelId"] for e in events if e["type"] == "model_change"] == ["alternate"]
+                assert [e["thinkingLevel"] for e in events if e["type"] == "thinking_level_change"] == ["high"]
+            assert json.loads(policy.read_text())["harnesses"]["pi"]["models"] == models
+            kept = call("run", "--keep", "--model", models[2], "--thinking", "off", "--label", "Review", "--task", "one")
             pane = kept["pane"]
             process = json.loads(tern("process", pane, "--json"))["foreground"]
             assert process["name"] == "pi" and process["pid"] > 0
@@ -125,6 +157,7 @@ def exercise(root, url):
             if Path("/proc/self").exists():
                 wait(lambda: not Path(f"/proc/{process['pid']}").exists())
             assert call("pending") == []
+            policy.unlink()
             follow = check_drafts(parent, call, lambda pane, value: tern("send", pane, "text", value),
                                   lambda pane, key: tern("send", pane, "keys", key),
                                   lambda pane: tern("capture", pane), focused, "slow")
@@ -143,6 +176,29 @@ def exercise(root, url):
             assert failed["status"] == "unconfirmed" and failed["cleanup"] == "recovered"
             assert "result" not in failed and call("pending") == []
 
+            assert "answer: parent!" in tern("capture", parent)
+            # Interrupt the real parent's bash tool, not the child or the detached owner.
+            tern("send", parent, "text", "interrupt-parent")
+            tern("send", parent, "keys", "enter")
+            try:
+                assert Model.running.wait(10), tern("capture", parent)
+                job, = call("pending")
+                pid = json.loads(tern("process", job["pane"], "--json"))["foreground"]["pid"]
+                tern("send", parent, "keys", "escape")
+                wait(lambda: "Command aborted" in path.read_text())
+                assert job["pane"] in tabs()
+            finally:
+                Model.release.set()
+            wait(lambda: tabs() == before)
+            if Path("/proc/self").exists():
+                wait(lambda: not Path(f"/proc/{pid}").exists())
+            assert call("collect", job["receipt"])["result"] == "answer: interrupted-child!"
+            # The original reply can scroll off screen; the same parent must still accept input.
+            tern("send", parent, "text", "after-interrupt")
+            tern("send", parent, "keys", "enter")
+            wait(lambda: "answer: after-interrupt!" in tern("capture", parent))
+            assert "answer: parent!" in path.read_text()
+
             # Drop the acknowledgement after Pi accepted a prompt. The
             # dispatcher must not discard its receipt or kill active work.
             scripts = Path(shutil.copytree(CLI.parent, root / "fault"))
@@ -158,7 +214,6 @@ def exercise(root, url):
                 tern("close", lost["pane"])
         finally:
             assert tabs() == before, tabs()
-            assert "answer: parent!" in tern("capture", parent)
     finally:
         subprocess.run(["tern", "daemon", "stop", "--socket", sock], env=env, timeout=10)
         daemon.wait(timeout=10)

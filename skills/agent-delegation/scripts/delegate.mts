@@ -1,20 +1,20 @@
-import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { parseArgs, promisify } from 'node:util';
+import { parseArgs } from 'node:util';
 import { nativeTargets, parentKind } from './parent.mts';
-import { authorize, configuration, confirmGrant, piNeedsTrustFallback, resourceHelp, revokeGrant, type Grant } from './config.mts';
+import { activeConfiguration, authorize, configuration, confirmGrant, piNeedsTrustFallback, resourceHelp, revokeGrant, type Grant } from './config.mts';
 import { bindParent, forget, recovered } from './pi-recovery.mts';
 import { collect, dispatch, submit } from './pi-task.mts';
 import { herdr, herdrParent, herdrTerminal, type Pane } from './herdr.mts';
 import { ternParent, ternTerminal } from './tern.mts';
 
-const exec = promisify(execFile);
 const nativeReceipt = /^native\.[a-z]+\.[0-9a-f]{32}$/;
 const receiptPattern = /^[a-z][a-z0-9_-]{0,31}\.pi\.p\d{1,16}-[a-f0-9]{24}\.[a-f0-9]{24}(?:\.[\w-]{1,342})?$/;
 const inTern = !process.env.HERDR_ENV && !process.env.HERDR_PANE_ID && !!process.env.TERN_PANE;
 const terminal = inTern ? ternTerminal : herdrTerminal;
+const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const help = `run [--label TITLE] --task TEXT
 batch [--label TITLE] TASK ...  (parallel; label all or none)
+Pi run/batch: choose --thinking ${thinkingLevels.join('|')} for the task, or omit for Pi's default.
 ask RECEIPT --task TEXT | close RECEIPT  (kept Pi)
 pending | collect RECEIPT... [--keep]  (same parent + directory)
 revoke --kind NAME  (clear session cross-harness grant)
@@ -27,25 +27,22 @@ const consumed: string[] = [];
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
-async function piArgs(args: string[], model?: string) {
+
+function piArgs(args: string[], thinking: string[] = []) {
   // Don't let a second parser override model selection or resume an unrelated session.
-  const options = args.slice(1);
+  const options = [...thinking.flatMap(level => ['--thinking', level]), ...args.slice(1)];
+  let hasThinking = false;
   for (let i = 0; i < options.length; i++) {
     if (['--no-mcp', '--no-tools', '--no-builtin-tools', '--no-skills', '--no-prompt-templates'].includes(options[i])) continue;
-    check(['--tools', '--exclude-tools', '--thinking', '--append-system-prompt'].includes(options[i]) &&
+    if (options[i] === '--thinking') {
+      check(!hasThinking && thinkingLevels.includes(options[++i]), 'invalid_thinking');
+      hasThinking = true;
+      continue;
+    }
+    check(['--tools', '--exclude-tools', '--append-system-prompt'].includes(options[i]) &&
       options[++i] && !options[i].startsWith('-'), 'invalid_pi_option');
   }
   if (piNeedsTrustFallback()) options.unshift('--no-approve');
-  if (model) {
-    // Pi also accepts fuzzy patterns. A post-turn check alone is too late to prevent billing.
-    const { stdout } = await exec('pi', ['--no-extensions', '--list-models', model],
-      { encoding: 'utf8', timeout: 15000, env: { ...process.env, NO_COLOR: '1' } });
-    check(stdout.split('\n').some(row => {
-      const [provider, id] = row.trim().split(/\s+/);
-      return id && provider + '/' + id === model;
-    }), 'exact_pi_model_required');
-    options.unshift('--model', model);
-  }
   return options;
 }
 
@@ -59,11 +56,11 @@ async function main() {
     ({ argv, grant: expected } = JSON.parse(raw));
     check(expected && Array.isArray(argv) && argv.every(s => typeof s === 'string'), 'invalid_command');
   }
-  if (argv[0] === 'config' && argv.length === 1) return configuration();
+  if (argv[0] === 'config' && argv.length === 1) return activeConfiguration();
   if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'close', 'revoke'].includes(argv[0]))) {
-    const { harnesses } = configuration();
+    const { harnesses } = await activeConfiguration();
     const parent = process.env.HERDR_PANE_ID ? await herdrParent().catch(() => undefined) : undefined;
-    const options = argv[1] ? '\nPi run: --name NAME; run/batch: -- PI_ARGS (e.g. --tools read --no-mcp --thinking low).' : '';
+    const options = argv[1] ? '\nPi run: --name NAME; run/batch: -- PI_ARGS (e.g. --tools read --no-mcp).' : '';
     return help + options + resourceHelp(harnesses, parent, inTern);
   }
   const supervising = argv.length === 1 && argv[0] === 'internal-native';
@@ -73,6 +70,7 @@ async function main() {
   check(native.length !== 1, 'missing_native_args');
   const { positionals: [command, token, ...extra], values } = parseArgs({
     args: argv, allowPositionals: true, options: {
+      thinking: { type: 'string', multiple: true },
       task: { type: 'string' }, name: { type: 'string' }, async: { type: 'boolean' }, keep: { type: 'boolean' },
       'user-requested': { type: 'boolean' }, kind: { type: 'string' }, model: { type: 'string' }, label: { type: 'string', multiple: true },
     },
@@ -96,6 +94,11 @@ async function main() {
     const errors: unknown[] = [];
     const saved = recovered(() => errors.push(failure(Error('receipt_damaged'), {})));
     return [...errors, ...saved];
+  }
+  async function policyFor(kind: string, requested?: string, task?: string) {
+    // Authorize the parent before probing. The detached Pi worker resolves the live default.
+    const { harnesses } = worker ? await activeConfiguration(requested) : configuration();
+    return { ...authorize(kind, requested, parent, task, harnesses), models: harnesses[kind]?.models };
   }
   async function handoff(grant: Grant) {
     const sent = await dispatch(original, grant);
@@ -133,7 +136,7 @@ async function main() {
       (command !== 'ask' || values.task?.trim()) && receipts.every(r => receiptPattern.test(r) ||
         (command === 'collect' && !values.keep && nativeReceipt.test(r))) &&
       new Set(receipts).size === receipts.length, 'invalid_receipt');
-    const jobs = receipts.map(receipt => {
+    const jobs = receipts.map(async receipt => {
       const [name, type, , , id] = receipt.split('.');
       check(type === 'pi' ? receiptPattern.test(receipt) : nativeTargets.has(type), 'invalid_receipt');
       const model = id ? Buffer.from(id, 'base64url').toString() : undefined;
@@ -143,7 +146,7 @@ async function main() {
       }
       if (command !== 'ask') return collectPi(receipt, !!values.keep, command === 'close');
       const task = promptFor(values.task!);
-      const policy = authorize(type, model, parent, values['user-requested'] ? task : undefined);
+      const policy = await policyFor(type, model, values['user-requested'] ? task : undefined);
       check(policy.model === model, 'model_changed');
       if (!worker) return handoff(policy.grant);
       return send(task, name, policy.grant, model, receipt);
@@ -164,12 +167,15 @@ async function main() {
   const explicit = values['user-requested'];
   check(!explicit || (!batch && values.kind), 'invalid_user_request');
   const prompts = tasks.map(promptFor);
-  const { model, grant } = authorize(kind, values.model, parent, explicit ? prompts[0] : undefined);
-  check(kind === 'pi' || (!native.length && values.name === undefined), 'invalid_native_options');
+  const { model, grant, models } = await policyFor(kind, values.model, explicit ? prompts[0] : undefined);
+  check(kind === 'pi' || (!native.length && values.name === undefined && !values.thinking), 'invalid_native_options');
   const isPiParent = parentKind(parent) === 'pi';
   if (kind === 'pi') {
     if (!worker) return handoff(grant);
-    const args = await piArgs(native, model);
+    const args = piArgs(native, values.thinking);
+    if (model) args.unshift('--model', model);
+    // Override stale enabledModels only for a configured delegation allowlist.
+    if (models) args.unshift('--models', models.join(','));
     const jobs = prompts.map((task, i) => send(task, values.name ?? 'pi-task-' + randomBytes(4).toString('hex'),
       grant, model, undefined, titles?.[i] ?? values.name, args));
     return batch ? Promise.all(jobs) : jobs[0];

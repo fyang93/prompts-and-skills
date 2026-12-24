@@ -102,7 +102,12 @@ async function close(host: PiTerminal, target: PiTab, size?: number) {
     if (!target.shell) {
       for (let i = 0; i < 40 && typeof status === 'number'; i++) {
         await sleep(100);
-        status = await host.inspect(target);
+        try { status = await host.inspect(target); }
+        catch (error) {
+          // Tern can lose the foreground PID before it reports the block exited.
+          // Retry only the observation; this is not permission to close.
+          if (!(error instanceof Error && error.message === 'foreground_unconfirmed')) throw error;
+        }
       }
       check(typeof status !== 'number', 'close_unconfirmed');
     }
