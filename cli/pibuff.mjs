@@ -107,12 +107,13 @@ async function manageUpdates(options, scopes, interactive, catalog, out) {
         pending.push({ scope, item, state, label });
         if (!promptSelect) {
           const action = status === "incomplete update" ? "resume update" : "update";
-          out.write(`${label} — ${action} → ${state.path}`);
+          out.write(`${label} — ${action} → ${state.path}${item.kind === "prompts" ? " (overwrites local differences)" : ""}`);
         }
       } else if (promptSelect) {
         if (status !== "current") skipped.push(`${outputLabel} — ${status}`);
       } else {
-        out.write(`${label} — ${updating ? "skipped: " : ""}${status}`);
+        const warning = item.kind === "prompts" && status === "update available" ? " (may include local edits)" : "";
+        out.write(`${label} — ${updating ? "skipped: " : ""}${status}${warning}`);
       }
     }
     if (!found && !promptSelect) out.write("No installed resources.");
@@ -130,7 +131,7 @@ async function manageUpdates(options, scopes, interactive, catalog, out) {
       options: pending.map(entry => ({
         value: entry,
         label: targets.length > 1 ? `[${entry.scope.label}] ${entry.label}` : entry.label,
-        hint: entry.state.path,
+        hint: entry.item.kind === "prompts" ? `Overwrites local differences: ${entry.state.path}` : entry.state.path,
       })),
       initialValues: pending.filter(entry => entry.item.kind !== "prompts"),
       required: false,

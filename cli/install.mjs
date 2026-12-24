@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileStatus, inspect, installFile, readJson, removeFile } from "./files.mjs";
-import { packageInfo } from "./packages.mjs";
+import { localCheckout, packageInfo } from "./packages.mjs";
 import { skillsAdd, skillsRemove } from "./skills.mjs";
 
 export function installationScopes(project = process.cwd(), home = homedir()) {
@@ -45,8 +45,16 @@ function runPi(action, scope, source) {
   return promisify(execFile)("pi", [action, ...flags, source]);
 }
 
-export async function uninstall(item, scope) {
+export function removalState(item, scope) {
   const state = installation(item, scope);
+  if (state.status !== "registered" || !state.managed) return state;
+  const { path, status, locks } = localCheckout(scope, state.registeredSource, { removing: true });
+  if (status === "missing checkout") return state;
+  return { ...state, path, locks, status: status ?? state.status };
+}
+
+export async function uninstall(item, scope) {
+  const state = removalState(item, scope);
   const { status, path, error, registeredSource, skillsManaged } = state;
   if (error) throw error;
   if (status === "new") return "unchanged";
@@ -90,7 +98,11 @@ export async function install(item, scope) {
     }
   } else if (item.kind === "skills") {
     await skillsAdd(item, scope);
-    if (installation(item, scope).status !== "current") {
+    const after = installation(item, scope);
+    if (after.status === "update available" && after.skillsManaged && after.path === path) {
+      return "installed (installed version differs from catalog; run check again)";
+    }
+    if (after.status !== "current") {
       throw new Error(`npx skills did not install ${item.name} at ${path}`);
     }
   } else {

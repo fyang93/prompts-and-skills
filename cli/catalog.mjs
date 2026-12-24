@@ -40,6 +40,7 @@ export function discoverResources(base = root) {
     }
   }
 
+  const prompts = new Map();
   function visitPrompts(dir, rel) {
     for (const entry of readEntries(dir)) {
       if (entry.name.startsWith(".")) continue;
@@ -48,8 +49,10 @@ export function discoverResources(base = root) {
       if (entry.isDirectory()) {
         visitPrompts(full, key);
       } else if (entry.isFile() && entry.name.endsWith(".md")) {
-        const description = frontmatterDescription(full) || basename(entry.name, ".md");
-        items.push({ kind: "prompts", name: basename(entry.name, ".md"), source: full, description });
+        const name = basename(entry.name, ".md");
+        if (prompts.has(name)) throw new Error(`Ambiguous prompt: ${prompts.get(name)} and ${key}`);
+        prompts.set(name, key);
+        items.push({ kind: "prompts", name, source: full, description: frontmatterDescription(full) || name });
       }
     }
   }

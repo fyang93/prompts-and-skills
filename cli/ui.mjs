@@ -2,7 +2,7 @@ import { styleText } from "node:util";
 import { GroupMultiSelectPrompt } from "@clack/core";
 import { cancel, confirm, intro, isCancel, note, outro, select } from "@clack/prompts";
 import { removedResources } from "./files.mjs";
-import { installation } from "./install.mjs";
+import { installation, removalState } from "./install.mjs";
 
 const categories = { skills: "Skills", prompts: "Prompts", packages: "Packages" };
 const absent = new Set(["new", "unknown", "different source"]);
@@ -172,11 +172,12 @@ export async function choose(resources, scopes, options) {
   for (const [action, items] of [["Install", selected], ["Uninstall", remove]]) {
     if (!items.length) continue;
     const summary = items.map(item => {
-      const { status, path, error } = installation(item, scope);
+      const { status, path, error, locks } = action === "Uninstall" ? removalState(item, scope) : installation(item, scope);
       if (scope.label === "Project" && item.kind === "packages" && ["new", "registered"].includes(status)) {
         localPackages = true;
       }
-      return `${categories[item.kind]} · ${item.name} (${status})\n  ${error?.message ?? path}`;
+      const warning = locks?.length ? ` (also removes ${locks.join(", ")})` : "";
+      return `${categories[item.kind]} · ${item.name} (${status})\n  ${error?.message ?? path}${warning}`;
     });
     note(summary.join("\n"), `${action} · ${scope.label}`);
   }

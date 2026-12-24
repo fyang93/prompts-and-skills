@@ -87,6 +87,15 @@ test("skills and prompts are discovered from the filesystem with frontmatter fal
   ]);
 });
 
+test("ambiguous nested prompts cannot target the same installed filename", t => {
+  const root = mkdtempSync(join(tmpdir(), "pibuff-duplicate-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "prompts/nested"), { recursive: true });
+  writeFileSync(join(root, ".gitmodules"), "");
+  for (const file of ["demo.md", "nested/demo.md"]) writeFileSync(join(root, "prompts", file), "test");
+  assert.throws(() => discoverResources(root), /[Aa]mbiguous.*demo\.md.*demo\.md/);
+});
+
 test("cli discovers and installs added, removed, or renamed resources from upstream without republishing", t => {
   const root = mkdtempSync(join(tmpdir(), "pibuff-upstream-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

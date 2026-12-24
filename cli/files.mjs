@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
+  constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -187,7 +187,7 @@ export function fileStatus(item, scope, settings) {
         return { path: target, status: "unknown", managed: false };
       }
       const status = check.match ? "removed upstream" : "modified";
-      return { path: target, status, managed: true, skillsManaged: true };
+      return { path: target, status, managed: true, skillsManaged: true, ref: lock.ref };
     }
     return { path: target, status: "unknown" };
   }
@@ -199,7 +199,7 @@ export function fileStatus(item, scope, settings) {
     const skillsManaged = !!(isTargetLock && repositories.has(lock.source) &&
       (!lock.skillPath || lock.skillPath === `skills/${name}/SKILL.md`));
     const managed = isTarget && (skillsManaged || !skill);
-    return { path, status, managed, ...(skillsManaged ? { skillsManaged: true } : {}) };
+    return { path, status, managed, ...(skillsManaged ? { skillsManaged: true, ref: lock.ref } : {}) };
   }
   if (lock) return { path: scope.lock, status: "unknown" };
   return { status: "new", path: target };
@@ -255,9 +255,7 @@ export function updateFile(item, state) {
   let restore = false;
   try {
     const stat = inspect(item.source);
-    if (!(item.kind === "skills" ? stat?.isDirectory() : stat?.isFile())) {
-      throw new Error(`Invalid ${item.kind} source: ${item.source}`);
-    }
+    if (item.kind !== "prompts" || !stat?.isFile()) throw new Error(`Invalid prompt source: ${item.source}`);
     const hash = fingerprint(item.source);
     copyNew(item.source, staged);
     // The source may have changed between reading its hash and copying the bytes.
@@ -265,14 +263,24 @@ export function updateFile(item, state) {
         fingerprint(staged, { includeCaches: true }) !== state.targetHash)) {
       return false;
     }
+    // Both publish and rollback require exclusive links. Fail before moving
+    // the original on filesystems that do not support them.
+    linkSync(staged, join(dir, "probe"));
     verifyFile(item, state);
     renameSync(path, backup);
     restore = true;
-    renameSync(staged, path);
+    // Check the actual file we moved, not an earlier observation of the path.
+    if (fingerprint(backup) !== state.installedHash) return false;
+    linkSync(staged, path); // Never overwrite an edit created during the swap.
     restore = false;
     return true;
   } finally {
-    if (restore) renameSync(backup, path);
+    if (restore) {
+      try { linkSync(backup, path); }
+      catch (cause) {
+        throw new Error(`Cannot restore ${path} without risking a conflict; original retained at ${backup}`, { cause });
+      }
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 }

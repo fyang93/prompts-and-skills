@@ -1,78 +1,12 @@
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { fingerprint, inspect, readJson, updateFile } from "./files.mjs";
 import { git, gitAsync } from "./git.mjs";
 import { installation } from "./install.mjs";
-import { gitRepository } from "./packages.mjs";
+import { installDependencies, localCheckout } from "./packages.mjs";
 import { skillsUpdate } from "./skills.mjs";
-
-const packageManagers = {
-  npm: {
-    command: "npm",
-    args: ["install", "--no-save", "--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund"],
-    lockfiles: new Set(["? package-lock.json"]),
-  },
-  pnpm: {
-    command: "pnpm",
-    args: [
-      "install", "--prod", "--config.auto-install-peers=false",
-      "--config.strict-peer-dependencies=false", "--config.strict-dep-builds=false",
-    ],
-    lockfiles: new Set(["? pnpm-lock.yaml"]),
-  },
-  bun: {
-    command: "bun",
-    args: ["install", "--omit=dev", "--omit=peer"],
-    lockfiles: new Set(["? bun.lock", "? bun.lockb"]),
-  },
-};
-
-function packageManagerName(configured) {
-  if (configured === undefined) return "npm";
-  if (!Array.isArray(configured) || !configured.length) {
-    if (Array.isArray(configured)) return "npm";
-    throw new Error("Invalid npmCommand setting");
-  }
-  const [command, ...args] = configured;
-  if (typeof command !== "string" || !command || args.some(arg => typeof arg !== "string")) {
-    throw new Error("Invalid npmCommand: expected non-empty command array");
-  }
-  const normalize = name => basename(name).replace(/\.(cmd|exe)$/i, "");
-  const supported = new Set(Object.keys(packageManagers));
-  const direct = normalize(command);
-  const sep = args.lastIndexOf("--");
-  let chosen;
-  if (sep >= 0 && args[sep + 1]) {
-    chosen = normalize(args[sep + 1]);
-  } else if (supported.has(direct)) {
-    chosen = direct;
-  } else {
-    const wrapped = [...new Set(args.map(normalize).filter(name => supported.has(name)))];
-    if (wrapped.length > 1) {
-      throw new Error(`Ambiguous npmCommand package managers: ${wrapped.join(", ")}`);
-    }
-    chosen = wrapped[0] ?? direct;
-  }
-  if (!supported.has(chosen)) {
-    throw new Error(`Unsupported npmCommand package manager: ${chosen}`);
-  }
-  return chosen;
-}
-
-function packageManager(scope) {
-  // A project can choose a known manager, never its executable path, wrapper or flags.
-  const globalDir = scope.globalDir ?? scope.dir;
-  if (scope.dir !== globalDir) {
-    const local = readJson(join(scope.dir, "settings.json")).npmCommand;
-    if (Array.isArray(local) && local.length === 1 && typeof local[0] === "string" &&
-        Object.hasOwn(packageManagers, local[0])) return packageManagers[local[0]];
-  }
-  const settings = readJson(join(globalDir, "settings.json"));
-  return packageManagers[packageManagerName(settings.npmCommand)];
-}
 
 function fetchTip(path, url, branch) {
   // No destination ref: do not advance origin/<branch> before a successful merge.
@@ -113,40 +47,12 @@ async function fastForwardAsync(path, from, to) {
 }
 
 function prepareCheckout(scope, source, expected) {
-  const repo = gitRepository(source);
-  let path = scope.dir;
-  for (const part of ["git", ...repo.path.split("/")]) {
-    path = join(path, part);
-    if (!inspect(path)?.isDirectory()) return { done: { path, status: "missing checkout" } };
-  }
-  if (!inspect(join(path, ".git"))?.isDirectory() ||
-      realpathSync(git(path, "rev-parse", "--show-toplevel")) !== realpathSync(path)) {
-    return { done: { path, status: "unknown" } };
-  }
-  const originUrl = git(path, "config", "--local", "--get-all", "remote.origin.url");
-  const origin = gitRepository(originUrl);
-  if (origin?.ref || origin?.path.toLowerCase() !== repo.path.toLowerCase()) {
-    return { done: { path, status: "different source" } };
-  }
-  const piMarker = join(dirname(path), "." + basename(path) + ".pi-update-incomplete");
-  if (inspect(piMarker)) return { done: { path, status: "incomplete update (repair with Pi)" } };
-  const pm = packageManager(scope);
-  const lines = git(path, "status", "--porcelain=v2", "--branch", "--ahead-behind", "--untracked-files=normal",
-    "--ignore-submodules=none").split("\n");
-  // The active package manager's install can leave an untracked lockfile. Never clean or overwrite it.
-  if (lines.some(line => !line.startsWith("# ") && !pm.lockfiles.has(line))) {
-    return { done: { path, status: "modified" } };
-  }
-  const field = key => lines.find(line => line.startsWith("# branch." + key + " "))?.split(" ")[2];
-  const branch = field("head");
-  if (branch === "(detached)") return { done: { path, status: "pinned" } };
-  if (!branch || field("upstream") !== "origin/" + branch) return { done: { path, status: "unknown upstream" } };
-  const head = field("oid");
-  const tracking = git(path, "rev-parse", "--verify", "refs/remotes/origin/" + branch);
-  const url = "https://" + repo.path;
+  const checkout = localCheckout(scope, source);
+  if (checkout.status) return { done: checkout };
+  const { path, originUrl, branch, head, tracking, url } = checkout;
   // Keep our own journal: Pi's marker authorizes a destructive git clean on retry.
   const marker = join(path, ".git", "pibuff-update.json");
-  const state = { path, source, originUrl, branch, head, tracking, url, marker, manager: pm.command };
+  const state = { path, source, originUrl, branch, head, tracking, url, marker, manager: checkout.manager };
   if (inspect(marker)) {
     const pending = readJson(marker);
     const { remote } = pending;
@@ -164,7 +70,7 @@ function prepareCheckout(scope, source, expected) {
     }
     // Pre-merge journal: HEAD and tracking ref never moved, so fall through to replan cleanly.
   }
-  if (field("ab") !== "+0") return { done: { path, status: "modified" } };
+  if (checkout.ahead) return { done: { path, status: "modified" } };
   if (expected) return { done: { ...state, remote: expected, status: "update available" } };
   return { state };
 }
@@ -222,47 +128,36 @@ async function checkoutAsync(scope, source, expected) {
   }
 }
 
-export function checkUpdate(item, scope, expected) {
+function planUpdate(item, scope, expected, inspectCheckout) {
   const state = installation(item, scope);
   if (state.error) throw state.error;
   if (state.status === "registered") {
     if (!state.managed) return { ...state, status: "externally managed" };
-    return checkout(scope, state.registeredSource, expected);
+    return inspectCheckout(scope, state.registeredSource, expected);
   }
-  if (item.kind === "skills" && state.skillsManaged && state.status === "update available") {
-    return state;
+  if (state.ref && ["current", "update available", "removed upstream"].includes(state.status)) {
+    return { ...state, status: "pinned" };
   }
   if (state.status === "update available" && !state.managed) {
     return { ...state, status: "update available (externally managed)" };
   }
-  if (item.kind !== "packages" && state.status === "update available") {
-    return { ...state, targetHash: fingerprint(item.source) };
+  if (state.status === "update available") {
+    return { ...state, installedHash: fingerprint(state.path), targetHash: fingerprint(item.source) };
   }
   return state;
 }
 
+export function checkUpdate(item, scope, expected) {
+  return planUpdate(item, scope, expected, checkout);
+}
+
 export async function checkUpdateAsync(item, scope, expected) {
-  const state = installation(item, scope);
-  if (state.error) throw state.error;
-  if (state.status === "registered") {
-    if (!state.managed) return { ...state, status: "externally managed" };
-    return checkoutAsync(scope, state.registeredSource, expected);
-  }
-  if (item.kind === "skills" && state.skillsManaged && state.status === "update available") {
-    return state;
-  }
-  if (state.status === "update available" && !state.managed) {
-    return { ...state, status: "update available (externally managed)" };
-  }
-  if (item.kind !== "packages" && state.status === "update available") {
-    return { ...state, targetHash: fingerprint(item.source) };
-  }
-  return state;
+  return planUpdate(item, scope, expected, checkoutAsync);
 }
 
 function changed(state, plan) {
   if (state.status !== "update available" && state.status !== "incomplete update") return "skipped: " + state.status;
-  for (const key of ["status", "path", "source", "originUrl", "branch", "head", "tracking", "remote", "manager", "targetHash", "skillsManaged"]) {
+  for (const key of ["status", "path", "source", "originUrl", "branch", "head", "tracking", "remote", "manager", "targetHash", "installedHash", "skillsManaged"]) {
     if (state[key] !== plan[key]) return "skipped: changed since confirmation";
   }
 }
@@ -274,10 +169,17 @@ export function update(item, scope, plan) {
   if (item.kind === "skills" && state.skillsManaged) {
     skillsUpdate(item, scope);
     const after = checkUpdate(item, scope);
-    if (after.status !== "current") {
-      throw new Error(`npx skills did not update ${item.name} (${after.status})`);
+    // skills resolves the live upstream independently of our catalog. Report
+    // a changed, lock-verified installation even if the two snapshots differ.
+    if (after.path === state.path && after.skillsManaged &&
+        (after.status === "current" || after.status === "update available")) {
+      const actual = fingerprint(after.path);
+      if (actual === state.targetHash) return "updated";
+      if (actual !== state.installedHash) {
+        return `updated (installed content ${actual.slice(0, 12)} differs from catalog ${state.targetHash.slice(0, 12)}; run check again)`;
+      }
     }
-    return "updated";
+    throw new Error(`npx skills did not update ${item.name} (${after.status})`);
   }
   if (item.kind !== "packages") {
     return updateFile(item, state) === false ? "skipped: changed since confirmation" : "updated";
@@ -305,12 +207,7 @@ export function update(item, scope, plan) {
   if (tracking !== remote) {
     git(path, "update-ref", "--no-deref", "refs/remotes/origin/" + branch, remote, tracking);
   }
-  const pkg = readJson(join(path, "package.json"));
-  if (Object.keys(pkg.dependencies ?? {}).length || Object.keys(pkg.optionalDependencies ?? {}).length) {
-    inspect(join(path, "node_modules"));
-    const pm = packageManagers[state.manager];
-    execFileSync(pm.command, pm.args, { cwd: path, stdio: "pipe", timeout: 120000 });
-  }
+  installDependencies(path, state.manager);
   rmSync(marker);
   return "updated";
 }

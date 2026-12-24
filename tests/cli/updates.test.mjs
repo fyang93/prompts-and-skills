@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { checkUpdate, update } from "../../cli/updates.mjs";
+import { checkUpdate, checkUpdateAsync, update } from "../../cli/updates.mjs";
 import { installationScopes, uninstall } from "../../cli/install.mjs";
 import { removedResources, updateFile } from "../../cli/files.mjs";
 import { installFakeNpx } from "./fake-npx.mjs";
@@ -459,6 +459,107 @@ test("removed upstream skills are reported, skipped on update, and safely remova
   await assert.rejects(() => uninstall(removed[0], scopes[0]), /modified/);
   assert.equal(readFileSync(skill, "utf8"), "edited");
   assert.equal(readFileSync(unrelated, "utf8"), "mine");
+});
+
+test("uninstall checks the actual checkout, including ignored work, local commits and stashes", async t => {
+  const { cwd, home, checkout, git, env, settings } = fixture(t);
+  const [scope] = installationScopes(cwd, home);
+  const item = { kind: "packages", name: "demo", source };
+  const bin = join(cwd, "pi");
+  writeFileSync(bin, '#!/bin/sh\necho "{}" > "' + settings + '"\n', { mode: 0o755 });
+  const original = process.env.PATH;
+  t.after(() => { process.env.PATH = original; });
+  process.env.PATH = cwd + ":" + env.PATH;
+  const protect = async () => {
+    await assert.rejects(uninstall(item, scope), /modified/);
+    assert.ok(JSON.parse(readFileSync(settings)).packages);
+  };
+  for (const flag of ["assume-unchanged", "skip-worktree"]) {
+    git(checkout, "update-index", "--" + flag, "index.js");
+    writeFileSync(join(checkout, "index.js"), "hidden local edit");
+    await protect();
+    git(checkout, "update-index", "--no-" + flag, "index.js");
+    git(checkout, "restore", "index.js");
+  }
+  writeFileSync(join(checkout, "draft.txt"), "untracked");
+  await protect();
+  git(checkout, "stash", "push", "-uq");
+  await protect();
+  git(checkout, "stash", "pop", "-q");
+  git(checkout, "add", ".");
+  await protect();
+  git(checkout, "commit", "-qm", "local work");
+  await protect();
+  git(checkout, "branch", "keep");
+  git(checkout, "reset", "--hard", "origin/main");
+  await protect();
+  git(checkout, "branch", "-D", "keep");
+  writeFileSync(join(checkout, ".git/info/exclude"), "private\n");
+  writeFileSync(join(checkout, "private"), "ignored work");
+  await protect();
+  rmSync(join(checkout, "private"));
+  writeFileSync(join(checkout, "bun.lock"), "other manager");
+  await protect();
+  rmSync(join(checkout, "bun.lock"));
+  // Even an install without dependencies creates a lockfile by default.
+  writeFileSync(join(checkout, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "": {} } }));
+  assert.equal(await uninstall(item, scope), "uninstalled");
+});
+
+test("prompt editing between confirmation and replacement wins over update", async t => {
+  const { cwd, home, kit, prompt } = fixture(t);
+  const [scope] = installationScopes(cwd, home);
+  const item = { kind: "prompts", name: "demo", source: join(kit, "prompts/demo.md") };
+  const plan = await checkUpdateAsync(item, scope);
+  writeFileSync(prompt, "draft");
+  assert.equal(update(item, scope, plan), "skipped: changed since confirmation");
+  const second = checkUpdate(item, scope);
+  const rename = fs.renameSync;
+  const hook = t.mock.method(fs, "renameSync", (from, to) => {
+    if (from === prompt) writeFileSync(prompt, "last edit");
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(update(item, scope, second), "skipped: changed since confirmation");
+    assert.equal(readFileSync(prompt, "utf8"), "last edit");
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("prompt update without hard link support leaves the original in place", t => {
+  const { cwd, home, kit, prompt } = fixture(t);
+  const [scope] = installationScopes(cwd, home);
+  const item = { kind: "prompts", name: "demo", source: join(kit, "prompts/demo.md") };
+  const hook = t.mock.method(fs, "linkSync", () => { throw new Error("links unsupported"); });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => update(item, scope, checkUpdate(item, scope)), /links unsupported/);
+    assert.equal(readFileSync(prompt, "utf8"), "old");
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("skill updates skip ref locks and report a new lock-matched version when upstream moves", async t => {
+  const { cwd, home, kit, skill, env, ok } = fixture(t);
+  const [scope] = installationScopes(cwd, home);
+  const item = { kind: "skills", name: "demo", source: join(kit, "skills/demo") };
+  const lock = JSON.parse(readFileSync(scope.lock));
+  writeFileSync(scope.lock, JSON.stringify({ skills: { demo: { ...lock.skills.demo, ref: "v1" } } }));
+  assert.equal(checkUpdate(item, scope).status, "pinned");
+  assert.match(ok("update", "--project", "--skill", "demo", "-y"), /skipped: pinned/);
+  assert.equal(readFileSync(skill, "utf8"), "old");
+  writeFileSync(scope.lock, JSON.stringify(lock));
+  const moved = join(home, "moved");
+  cpSync(join(kit, "skills"), join(moved, "skills"), { recursive: true });
+  writeFileSync(join(moved, "skills/demo/SKILL.md"), "newer");
+  env.FAKE_NPX_SOURCE = moved;
+  assert.match(ok("update", "--project", "--skill", "demo", "-y"), /updated.*[a-f0-9]{12} differs from catalog [a-f0-9]{12}/);
+  assert.equal(readFileSync(skill, "utf8"), "newer");
 });
 
 test("a refresh during copying cannot publish bytes different from the confirmed prompt", t => {
