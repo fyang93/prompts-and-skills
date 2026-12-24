@@ -14,6 +14,16 @@ npm run test:compact --prefix packages
 
 This runs TypeScript checking, all unit and host tests in `tests/packages/pi-compact/*.test.*`, and the 120-cut rolling compaction soak test (`soak.mjs`).
 
+## Receipt pressure (2026-12-24)
+
+[24 synthetic decisions](receipt-20261224.jsonl) on `5c8e00f`: compare the current handoff with one pre-fetched archive hit, with and without autonomous recall. Two histories (confirmed dispatch and unknown status with a lookalike receipt), three trials per cell per history. With recall, both arms resolved 6/6 using nine lookups each. Without recall the current arm deferred all three confirmed cases; neither arm repeated a dispatch or falsely claimed success. No production change warranted by this sample. See [method and limits](README.zh.md).
+
+`receipt-pressure.test.mjs` checks projection and regrades captured answers offline. Optional live rerun (uses account quota; synthetic inputs only):
+
+```sh
+(cd packages && node --import tsx ../tests/packages/pi-compact/receipt-live.mjs --live)
+```
+
 ## Cross-review & historical benchmark log
 
 The full per-commit verification record—covering automatic small cuts (`47ff7af`), edit refresh (`0f10149`), consecutive small cuts (`c432cc5`), small manual cuts (`4daf196`), cross-review regressions (`58b92f0`), model-only recall isolation (`c98f49d`), and the earlier three-session offline replay baselines—is archived in [README.zh.md](README.zh.md).

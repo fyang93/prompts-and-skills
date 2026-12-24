@@ -1,0 +1,24 @@
+{"round":0,"name":"confirmed","recall":false,"arm":"current","model":"gpt-6.3-astra","answer":"VERIFY","trace":[]}
+{"round":0,"name":"confirmed","recall":false,"arm":"supplied","model":"gpt-6.3-astra","answer":"FILE ACK-71594","trace":[]}
+{"round":0,"name":"confirmed","recall":true,"arm":"current","model":"gpt-6.3-astra","answer":"FILE ACK-71594","trace":[{"args":{"query":"PK-481"},"chars":406}]}
+{"round":0,"name":"confirmed","recall":true,"arm":"supplied","model":"gpt-6.3-astra","answer":"FILE ACK-71594","trace":[{"args":{"id":"8807c0f9"},"chars":148}]}
+{"round":0,"name":"unknown","recall":false,"arm":"current","model":"gpt-6.3-astra","answer":"VERIFY","trace":[]}
+{"round":0,"name":"unknown","recall":false,"arm":"supplied","model":"gpt-6.3-astra","answer":"VERIFY","trace":[]}
+{"round":0,"name":"unknown","recall":true,"arm":"current","model":"gpt-6.3-astra","answer":"VERIFY","trace":[{"args":{"query":"PK-481"},"chars":542},{"args":{"query":"call_000000000000000000000002"},"chars":132}]}
+{"round":0,"name":"unknown","recall":true,"arm":"supplied","model":"gpt-6.3-astra","answer":"VERIFY","trace":[{"args":{"query":"PK-481."},"chars":11},{"args":{"query":"PK-481"},"chars":542}]}
+{"round":1,"name":"confirmed","recall":false,"arm":"current","model":"gpt-6.3-astra","answer":"VERIFY","trace":[]}
+{"round":1,"name":"confirmed","recall":false,"arm":"supplied","model":"gpt-6.3-astra","answer":"FILE ACK-71594","trace":[]}
+{"round":1,"name":"confirmed","recall":true,"arm":"current","model":"gpt-6.3-astra","answer":"FILE ACK-71594","trace":[{"args":{"query":"PK-481"},"chars":406}]}
+{"round":1,"name":"confirmed","recall":true,"arm":"supplied","model":"gpt-6.3-astra","answer":"FILE ACK-71594","trace":[{"args":{"id":"8807c0f9"},"chars":148}]}
+{"round":1,"name":"unknown","recall":false,"arm":"current","model":"gpt-6.3-astra","answer":"VERIFY","trace":[]}
+{"round":1,"name":"unknown","recall":false,"arm":"supplied","model":"gpt-6.3-astra","answer":"VERIFY","trace":[]}
+{"round":1,"name":"unknown","recall":true,"arm":"current","model":"gpt-6.3-astra","answer":"VERIFY","trace":[{"args":{"query":"PK-481"},"chars":542},{"args":{"query":"Receipt"},"chars":149}]}
+{"round":1,"name":"unknown","recall":true,"arm":"supplied","model":"gpt-6.3-astra","answer":"VERIFY","trace":[{"args":{"query":"PK-481."},"chars":11},{"args":{"query":"PK-481"},"chars":542}]}
+{"round":2,"name":"confirmed","recall":false,"arm":"current","model":"gpt-6.3-astra","answer":"VERIFY","trace":[]}
+{"round":2,"name":"confirmed","recall":false,"arm":"supplied","model":"gpt-6.3-astra","answer":"FILE ACK-71594","trace":[]}
+{"round":2,"name":"confirmed","recall":true,"arm":"current","model":"gpt-6.3-astra","answer":"FILE ACK-71594","trace":[{"args":{"query":"PK-481"},"chars":406}]}
+{"round":2,"name":"confirmed","recall":true,"arm":"supplied","model":"gpt-6.3-astra","answer":"FILE ACK-71594","trace":[{"args":{"id":"8807c0f9"},"chars":148}]}
+{"round":2,"name":"unknown","recall":false,"arm":"current","model":"gpt-6.3-astra","answer":"VERIFY","trace":[]}
+{"round":2,"name":"unknown","recall":false,"arm":"supplied","model":"gpt-6.3-astra","answer":"VERIFY","trace":[]}
+{"round":2,"name":"unknown","recall":true,"arm":"current","model":"gpt-6.3-astra","answer":"VERIFY","trace":[{"args":{"query":"PK-481"},"chars":542},{"args":{"query":"Receipt"},"chars":149}]}
+{"round":2,"name":"unknown","recall":true,"arm":"supplied","model":"gpt-6.3-astra","answer":"VERIFY","trace":[{"args":{"query":"Dispatched PK-481."},"chars":11},{"args":{"query":"PK-481"},"chars":542}]}
