@@ -1,8 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname } from "node:path";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -52,7 +51,7 @@ export function skillsAdd(item, scope) {
 
 export function skillsRemove(item, scope) {
   return withIsolatedPrefix(base => execFileAsync("npx", [
-    ...base, "remove", item.name, scopeFlag(scope), "-y",
+    ...base, "remove", item.name, "--agent", "pi", scopeFlag(scope), "-y",
   ], { cwd: workDir(scope) }));
 }
 

@@ -253,6 +253,9 @@ class DownloadTests(unittest.TestCase):
             request = call.args[0]
             if request.host == "api.bilibili.com":
                 self.assertEqual(request.get_header("Cookie"), "SESSDATA=secret")
+                # Must be unredirected so urllib drops Cookie on redirects.
+                self.assertNotIn("Cookie", request.headers)
+                self.assertEqual(request.unredirected_hdrs.get("Cookie"), "SESSDATA=secret")
             else:
                 self.assertIsNone(request.get_header("Cookie"))
 

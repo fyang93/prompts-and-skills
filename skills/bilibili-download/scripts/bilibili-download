@@ -39,8 +39,12 @@ def read_response(urls, headers, read, *, offset=0, timeout=30):
         if attempt:
             time.sleep(0.5 * attempt)
         url = urls[(offset + attempt) % len(urls)]
+        request = Request(url, headers={k: v for k, v in headers.items() if k.lower() != "cookie"})
+        for key, value in headers.items():
+            if key.lower() == "cookie":
+                request.add_unredirected_header(key, value)
         try:
-            with urlopen(Request(url, headers=headers), timeout=timeout) as response:
+            with urlopen(request, timeout=timeout) as response:
                 return read(response)
         except HTTPError as exc:
             exc.close()

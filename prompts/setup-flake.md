@@ -31,6 +31,6 @@ Use this conventional generic shape unless the project already uses something el
 
 - In a Git repo, make sure new flake inputs are tracked before checking them. Ask before using `git add -N` on new files.
 - Run `nix flake check --no-build` (or `nix flake show`) to catch evaluation errors.
-- Test the shell non-interactively, e.g. `nix develop --command bash -lc 'echo $PATH'`, and confirm the tools I asked for are available and runnable.
-- If `direnv` is available, run `direnv allow` so the environment is ready in the current shell.
+- Test the shell non-interactively, e.g. `nix develop --command bash -lc 'echo $PATH'`, and confirm the tools I asked for are available and runnable. If `flake.nix` already existed and defines a `shellHook`, show it and ask before running `nix develop`.
+- If `direnv` is available: run `direnv allow` only when `.envrc` was newly created and contains only `use flake`; if `.envrc` already existed, show its full contents and ask before running `direnv allow`.
 - Fix any errors before finishing; report what was created/changed and which tools are available in the shell.
