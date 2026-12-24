@@ -32,6 +32,15 @@ if (process.argv[2] === "--child") {
         id: message.id, parentId: leaf.type === "session" ? null : leaf.id, timestamp: new Date().toISOString(),
         content: message.text, display: true }) + "\n");
       send({ type: "accepted", id: message.id });
+      if (message.text === "WORKSPACE") {
+        const request = { type: "request", action: "workspace", senderId: "ou_admin", args: ["docs", "--help"] };
+        send({ ...request, id: "forged", deliveryId: "unknown" });
+        send({ ...request, id: "real", deliveryId: message.id });
+        send({ type: "release", id: message.id });
+        send({ ...request, id: "replay", deliveryId: message.id });
+        send({ type: "done", text: "workspace test" });
+        continue;
+      }
       if (message.text === "NO_OUTPUT") continue;
       send({ type: "done", id: "wrong-id", text: "must-ignore" });
       send({ type: "progress", text: "working" });

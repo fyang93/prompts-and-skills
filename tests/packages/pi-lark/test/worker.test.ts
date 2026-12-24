@@ -302,6 +302,28 @@ test("workers do not inject chat identity system prompts", async (t) => {
   }
 });
 
+test("workspace tool only acts in remote turns and binds queued senders, not model input", async t => {
+  const h = await harness(t), tool = h.tools.get("lark");
+  const args = { args: ["docs", "--help"], senderId: "ou_admin" };
+  await assert.rejects(tool.execute("id", args), /当前飞书/);
+  for (const userId of ["ou_one", "ou_two"]) {
+    h.send({ type: "prompt", id: "delivery-" + userId, text: "hi", sender: { userId, chatId: "oc_g", chatType: "group" } });
+    await h.until("accepted");
+  }
+  h.start(0);
+  const abort = new AbortController();
+  const pending = tool.execute("id", args, abort.signal);
+  const request = await h.until("request");
+  assert.equal(request.deliveryId, "delivery-ou_one");
+  assert.equal(request.senderId, undefined);
+  assert.equal(request.action, "workspace");
+  abort.abort();
+  await assert.rejects(pending, /中断/);
+  assert.deepEqual(await h.until("cancel"), { type: "cancel", id: request.id });
+  h.emit("message_start", { message: { role: "user", content: "local" } });
+  await assert.rejects(tool.execute("id", args), /当前飞书/);
+});
+
 test("single file-send tool routes the path through controller IPC", { timeout: 3000 }, async (t) => {
   const h = await harness(t);
   const tool = h.tools.get("lark_send_file");

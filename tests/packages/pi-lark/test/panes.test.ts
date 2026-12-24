@@ -44,6 +44,24 @@ async function fixture(settings: Record<string, string> = {}) {
   return { root, options, cleanup };
 }
 
+test("workspace IPC binds a group sender to a live controller delivery, not worker claims", { timeout: 6000 }, async () => {
+  const f = await fixture();
+  const seen: string[] = [];
+  const workers = new HerdrWorkers({ ...f.options, onRequest: async (key, request) => {
+    if (request.action === "workspace") seen.push(key + "/" + request.senderId);
+    return { ok: true, text: "ok" };
+  } });
+  try {
+    const worker = await workers.open("group:oc_test");
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    await worker.run("WORKSPACE", event => { if (event.type === "done") finish(); }, undefined,
+      { userId: "ou_actual", chatId: "oc_test", chatType: "group" });
+    await done;
+    assert.deepEqual(seen, ["group:oc_test/ou_actual"]);
+  } finally { await workers.close(); await f.cleanup(); }
+});
+
 test("model choices persist in native Pi history, including before the first prompt", { timeout: 10000 }, async () => {
   const f = await fixture(), chosen = { provider: "p", id: "chosen" };
   const options = { ...f.options, model: { provider: "p", id: "default" } };
