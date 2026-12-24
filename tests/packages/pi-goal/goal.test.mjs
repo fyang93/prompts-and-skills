@@ -40,6 +40,15 @@ test("ordinary prompts unaffected; continue a partial answer and settle on evide
   assert.doesNotMatch(calls[3], /Goal stopped:/);
 });
 
+test("starting and resuming both display [goal] without repeating the objective", async t => {
+  const { session, send, calls } = await fixture(t, ["Goal stopped: pending", "Goal met: done"]);
+  await send("/goal run checks");
+  await send("/goal resume");
+  const visible = session.messages.filter(m => m.role === "custom" && m.display);
+  assert.deepEqual(visible.map(m => m.customType), ["goal", "goal"]);
+  assert.equal(calls[1].match(/run checks/g)?.length, 1);
+});
+
 test("blockers, provider errors and no progress terminate without polling", async t => {
   const { send, calls } = await fixture(t, [
     "Cannot proceed. Goal stopped: missing credentials",
