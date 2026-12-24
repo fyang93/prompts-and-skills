@@ -31,7 +31,12 @@ function fakeSdk() {
     get: async (payload: unknown) => { calls.resource.push(payload); return { headers: {}, getReadableStream: () => Readable.from([]) }; },
   };
   const file = { create: async (payload: unknown) => { calls.uploads.push(payload); return { file_key: "uploaded-file-key" }; } };
+  const cardkit = {
+    card: { create: async (_: any) => ({ code: 0, data: { card_id: "card1" } }), settings: async (_: any) => ({ code: 0 }) },
+    cardElement: { content: async (_: any) => ({ code: 0 }) },
+  };
   class Client {
+    cardkit = { v1: cardkit };
     constructor(options: any) { clientOptions = options; }
     im = { v1: { message: api, messageResource, file } };
     async request(payload: any) { assert.equal(payload.url, "/open-apis/bot/v3/info"); return { code: 0, bot: { open_id: "ou_bot" } }; }
@@ -48,11 +53,82 @@ function fakeSdk() {
   };
   return {
     sdk: { Client, EventDispatcher, WSClient, defaultHttpInstance, Domain: { Feishu: "feishu", Lark: "lark" } } as unknown as LarkSdk,
-    calls, api, messageResource, file, clientOptions: () => clientOptions, emit: async (event: unknown) => handler?.(event),
+    calls, api, cardkit, messageResource, file, clientOptions: () => clientOptions, emit: async (event: unknown) => handler?.(event),
     ready: async () => { await startEvent; callbacks.onReady?.(); }, error: () => callbacks.onError?.(),
     reconnecting: () => callbacks.onReconnecting?.(), reconnected: () => callbacks.onReconnected?.(),
   };
 }
+
+test("native reply uses one entity and ordered full snapshots through explicit close", async () => {
+  const fake = fakeSdk(), calls: any[] = [];
+  fake.cardkit.card.create = async p => {
+    calls.push(JSON.parse(p.data.data));
+    return { code: 0, data: { card_id: "card1" } };
+  };
+  fake.cardkit.card.settings = fake.cardkit.cardElement.content = async p => { calls.push(p); return { code: 0 }; };
+  const stream = await new LarkTransport(config, undefined, fake.sdk).startStream("oc_1", "working");
+  await stream.update("a"); await stream.update("ab"); await stream.close();
+  assert.equal(calls[0].config.streaming_mode, true);
+  assert.equal(calls[0].body.elements[0].element_id, calls[1].path.element_id);
+  assert.deepEqual(JSON.parse(fake.calls.create[0].data.content), { type: "card", data: { card_id: "card1" } });
+  assert.deepEqual(calls.slice(1).map(p => [p.path.card_id, p.data.sequence, p.data.content]),
+    [["card1", 1, "a"], ["card1", 2, "ab"], ["card1", 3, undefined]]);
+  assert.equal(JSON.parse(calls[3].data.settings).config.streaming_mode, false);
+  assert.equal(fake.calls.patch.length, 0);
+});
+
+test("a long tool pause reactivates the stream before the next snapshot", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const fake = fakeSdk(), order: unknown[] = [];
+  fake.cardkit.card.settings = async p => { order.push(JSON.parse(p.data.settings).config.streaming_mode); return { code: 0 }; };
+  fake.cardkit.cardElement.content = async p => { order.push(p.data.content); return { code: 0 }; };
+  const stream = await new LarkTransport(config, undefined, fake.sdk).startStream("chat", "busy");
+  t.mock.timers.tick(11 * 60_000);
+  await stream.update("final"); await stream.close();
+  assert.deepEqual(order, [true, "final", false]);
+});
+
+test("fallback only before sending a card, never after an uncertain send", async () => {
+  const fake = fakeSdk();
+  const transport = new LarkTransport(config, undefined, fake.sdk);
+  fake.api.create = async () => { fake.calls.create.push({}); return { code: 230001 }; };
+  await assert.rejects(transport.startStream("chat", "busy"));
+  assert.equal(fake.calls.create.length, 1);
+  const legacy = fakeSdk();
+  legacy.cardkit.card.create = async () => ({ code: 99991672, data: { card_id: "" } });
+  const stream = await new LarkTransport(config, undefined, legacy.sdk).startStream("chat", "busy");
+  await stream.update("final"); await stream.close();
+  assert.equal(legacy.calls.create.length, 1);
+  assert.equal(legacy.calls.patch.length, 1);
+});
+
+test("HTTP permission denial is cached, silent except one notice and recovers on grant", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const fake = fakeSdk();
+  let attempts = 0, notices = 0, errors = 0;
+  fake.cardkit.card.create = async () => {
+    if (++attempts === 1) throw { response: { status: 400, data: { code: 99991672 } } };
+    return { code: 0, data: { card_id: "granted" } };
+  };
+  const transport = new LarkTransport(config, () => errors++, fake.sdk, undefined, undefined, () => notices++);
+  for (let i = 0; i < 2; i++) await (await transport.startStream("chat", "busy")).update("ok");
+  assert.equal(attempts, 1); assert.equal(errors, 0); assert.equal(notices, 1);
+  assert.equal(fake.calls.patch.length, 2);
+  t.mock.timers.tick(61_000);
+  await (await transport.startStream("chat", "busy")).close();
+  assert.equal(attempts, 2);
+  assert.equal(JSON.parse(fake.calls.create[2].data.content).data.card_id, "granted");
+});
+
+test("settings retries rate limits with the original sequence and UUID", async () => {
+  const fake = fakeSdk(), calls: any[] = [];
+  fake.cardkit.card.settings = async p => {
+    calls.push(p.data);
+    return { code: calls.length === 1 ? 230020 : 0 };
+  };
+  await (await new LarkTransport(config, undefined, fake.sdk).startStream("chat", "busy")).close();
+  assert.equal(calls.length, 2); assert.deepEqual(calls[0], calls[1]);
+});
 
 const textEvent = { sender: { sender_type: "user", sender_id: { open_id: "ou_1" } }, message: {
   message_id: "om_1", chat_id: "oc_1", chat_type: "p2p", message_type: "text", content: '{"text":"hello"}',

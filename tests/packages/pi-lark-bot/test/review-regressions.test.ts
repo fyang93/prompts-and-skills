@@ -23,6 +23,10 @@ class FakeTransport implements BotTransport {
   stopped = 0;
   receiver?: (message: IncomingMessage) => Promise<void>;
   onStart?: (receiver: (message: IncomingMessage) => Promise<void>) => Promise<void> | void;
+  async startStream(chat: string, text: string) {
+    const id = await this.send(chat, text);
+    return { update: (value: string) => this.update(id, value), close: async () => {} };
+  }
   async start(receiver: (message: IncomingMessage) => Promise<void>) {
     this.started++;
     this.receiver = receiver;
@@ -30,7 +34,7 @@ class FakeTransport implements BotTransport {
   }
   async stop() { this.stopped++; }
   async send(chatId: string, text: string, replyTo?: string) { this.sends.push({ chatId, text, replyTo }); return `out_${this.sends.length}`; }
-  async update() {}
+  async update(_id: string, _text: string) {}
 }
 
 class FakeWorkers implements WorkerFactory {

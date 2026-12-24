@@ -82,7 +82,7 @@ test("busy Pi accepts successive follow-ups without waiting for any answer, even
   assert.equal(h.messages.some((m) => m.type === "done"), false);
 });
 
-test("output is chat-wide: subagent results inside a turn or later both finish without special lifecycle guesses", { timeout: 3000 }, async (t) => {
+test("background continuations cannot inherit a completed Lark turn", { timeout: 3000 }, async (t) => {
   const h = await harness(t);
   h.send({ type: "prompt", id: "first", text: "question" }); await h.until("accepted"); h.start();
   h.emit("tool_execution_start", { toolName: "subagent" }); await h.until("progress");
@@ -90,10 +90,74 @@ test("output is chat-wide: subagent results inside a turn or later both finish w
   h.finish("final answer");
   assert.deepEqual(await h.until("done"), { type: "done", text: "final answer", error: false });
   h.emit("before_agent_start", { prompt: "background continuation" }); h.finish("later answer");
-  assert.equal((await h.until("done")).text, "later answer");
+  // The next accepted remote input acts as an IPC barrier.
   h.send({ type: "prompt", id: "next", text: "next question" }); await h.until("accepted"); h.start();
   h.finish("next answer"); assert.equal((await h.until("done")).text, "next answer");
-  assert(!h.messages.some((m) => m.text?.includes("private payload")));
+  assert(!JSON.stringify(h.messages).match(/private payload|later answer/));
+});
+
+test("a custom agent follow-up takes over before settlement, including pending text", async t => {
+  const h = await harness(t);
+  h.send({ type: "prompt", id: "remote", text: "question" }); await h.until("accepted"); h.start();
+  h.emit("message_start", { message: { role: "assistant" } });
+  h.emit("message_start", { message: { role: "custom", customType: "subagent_result", content: "private input" } });
+  h.emit("tool_execution_start", { toolName: "private tool" });
+  h.finish("private answer");
+  h.send({ type: "abort", id: "barrier" }); await h.until("accepted");
+  assert(!JSON.stringify(h.messages).includes("private"));
+  assert.equal(h.messages.filter(m => m.type === "done").length, 0);
+});
+
+test("retry succeeds without a new input; only terminal failure is reported", async t => {
+  const h = await harness(t);
+  const fail = () => {
+    const message = { role: "assistant", content: [], stopReason: "error" };
+    h.emit("message_start", { message }); h.emit("message_end", { message });
+    h.emit("agent_end", { messages: [message] });
+  };
+  h.send({ type: "prompt", id: "remote", text: "question" }); await h.until("accepted"); h.start();
+  fail(); h.emit("agent_start"); h.finish("recovered");
+  assert.equal((await h.until("done")).text, "recovered");
+  h.send({ type: "prompt", id: "again", text: "question" }); await h.until("accepted"); h.start();
+  fail(); h.emit("agent_settled");
+  assert.equal((await h.until("done")).error, true);
+});
+
+test("custom context appended to the Lark trigger does not take over", async t => {
+  const h = await harness(t);
+  h.send({ type: "prompt", id: "remote", text: "question" }); await h.until("accepted");
+  h.emit("before_agent_start", { messageType: "custom", message: h.prompts[0]!.message });
+  h.start();
+  h.emit("message_start", { message: { role: "custom", customType: "memory", content: "context" } });
+  h.finish("answer");
+  assert.equal((await h.until("done")).text, "answer");
+});
+
+test("a queued input closes the preceding failure before answering the new question", async t => {
+  const h = await harness(t);
+  h.send({ type: "prompt", id: "q1", text: "first" }); await h.until("accepted"); h.start();
+  h.send({ type: "prompt", id: "q2", text: "second" }); await h.until("accepted");
+  const message = { role: "assistant", stopReason: "error", content: [] };
+  h.emit("message_start", { message }); h.emit("message_end", { message });
+  h.start(); h.finish("second answer");
+  assert.equal((await h.until("done")).error, true);
+  assert.equal((await h.until("done")).text, "second answer");
+});
+
+test("length recovery and tool calls without toolUse keep the real final answer", async t => {
+  const h = await harness(t);
+  for (const [stopReason, tool] of [["length", false], ["length", true], ["stop", true]] as const) {
+    h.send({ type: "prompt", id: stopReason + tool, text: "question" }); await h.until("accepted"); h.start();
+    const message = { role: "assistant", stopReason, content: [
+      { type: "text", text: "partial" }, ...(tool ? [{ type: "toolCall", name: "test" }] : []),
+    ] };
+    h.emit("message_start", { message }); h.emit("message_end", { message });
+    h.finish("recovered");
+    assert.equal((await h.until("done")).text, "recovered");
+  }
+  h.send({ type: "prompt", id: "end", text: "question" }); await h.until("accepted"); h.start();
+  h.finish("partial", "length");
+  assert.match((await h.until("done")).text, /partial.*已截断/s);
 });
 
 const signed = (text: string, phase: "commentary" | "final_answer", id: string) =>
@@ -173,7 +237,7 @@ test("local steering closes remote progress without forwarding local output or t
   h.send({ type: "prompt", id: "remote", text: "from Lark" }); await h.until("accepted"); h.start();
   h.emit("tool_execution_start", { toolName: "read" }); await h.until("progress");
   h.emit("message_start", { message: { role: "user", content: "local steering" } });
-  assert.equal(h.messages.some((m) => m.type === "done"), false);
+  assert.equal((await h.until("done")).text, "本次回复已结束。");
   h.emit("message_end", { message: { role: "toolResult", content: "secret tool body" } });
   h.emit("message_update", { message: { role: "assistant", content: [{ type: "thinking", thinking: "secret thought" }] } });
   h.finish("private local reply");

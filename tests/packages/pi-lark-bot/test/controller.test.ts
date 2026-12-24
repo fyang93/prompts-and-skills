@@ -36,6 +36,10 @@ class FakeTransport implements BotTransport {
   async start(receiver: (message: IncomingMessage) => Promise<void>) { this.receiver = receiver; }
   async stop() { this.stopped = true; }
   async send(chat: string, text: string, reply?: string) { this.sends.push({ chat, text, reply }); return `id_${this.sends.length}`; }
+  async startStream(chat: string, text: string) {
+    const id = await this.send(chat, text);
+    return { update: (value: string) => this.update(id, value), close: async () => {} };
+  }
   async update(_id: string, text: string) { this.updates.push(text); }
 }
 
@@ -607,7 +611,7 @@ test("worker failures are reported, next message still runs", async () => {
 test("stream updates coalesce and final cannot be overwritten by an earlier in-flight edit", async () => {
   const transport = new FakeTransport(); const started = deferred(); const gate = deferred();
   transport.update = async (_id, text) => { if (text === "first") { started.resolve(); await gate.promise; } transport.updates.push(text); };
-  const progress = new ProgressMessage(transport, "card", 1);
+  const progress = new ProgressMessage(await transport.startStream("chat", ""), 1);
   progress.set("first"); await started.promise;
   for (let i = 0; i < 1000; i++) progress.set(`chunk ${i}`);
   const finished = progress.finish("final"); gate.resolve(); await finished;
@@ -615,11 +619,25 @@ test("stream updates coalesce and final cannot be overwritten by an earlier in-f
   progress.set("late"); assert.equal(transport.updates.at(-1), "final");
 });
 
-test("final card PATCH observes the progress edit interval", async () => {
+test("close the stream exactly once after success, failure or cancellation", async () => {
+  for (const mode of ["success", "failure", "cancel"]) {
+    const events: string[] = [];
+    const progress = new ProgressMessage({
+      async update(text) { events.push(text); if (mode === "failure") throw new Error("failed"); },
+      async close() { events.push("closed"); },
+    });
+    const result = progress.finish(mode === "cancel" ? undefined : "answer");
+    if (mode === "failure") await assert.rejects(result); else await result;
+    await progress.finish("late");
+    assert.deepEqual(events, mode === "cancel" ? ["closed"] : ["answer", "closed"]);
+  }
+});
+
+test("final card update observes the progress edit interval", async () => {
   const transport = new FakeTransport(), started = deferred();
   const times: number[] = [];
   transport.update = async () => { times.push(Date.now()); started.resolve(); };
-  const progress = new ProgressMessage(transport, "card", 50);
+  const progress = new ProgressMessage(await transport.startStream("chat", ""), 50);
   progress.set("progress"); await started.promise;
   await progress.finish("final");
   assert.equal(times.length, 2);
@@ -634,7 +652,7 @@ test("rate-limited progress yields to final after cooldown; no stale snapshot is
     times.push(Date.now()); transport.updates.push(text);
     if (times.length === 1) { started.resolve(); throw new CardUpdateRateLimit(); }
   };
-  const progress = new ProgressMessage(transport, "card", 1, error => errors.push(error));
+  const progress = new ProgressMessage(await transport.startStream("chat", ""), 1, error => errors.push(error));
   progress.set("first"); await started.promise;
   progress.set("stale"); await progress.finish("final");
   assert.deepEqual(transport.updates, ["first", "final"]);
@@ -940,6 +958,40 @@ test("long final replies are delivered losslessly in bounded cards", async () =>
     assert.equal(parts.join(""), answer);
     assert(parts.length > 1 && parts.every((part) => Buffer.byteLength(part) <= 12_000));
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("close failure does not discard continuation cards or send false failures", async () => {
+  const { dir, config } = await fixture("lark-close-failure-");
+  const transport = new FakeTransport(), answer = "x".repeat(30_000);
+  transport.startStream = async () => ({
+    async update(value) { transport.updates.push(value); }, async close() { throw new Error("close failed"); },
+  });
+  const bot = new BotController({ config, stateDir: dir, transport, workers: {
+    async open() { return { async run(_text, emit) { emit({ type: "done", text: answer }); }, async close() {} }; }, async close() {},
+  } });
+  try {
+    await bot.start(); await bot.receive(msg("question")); await bot.drain();
+    assert.equal([...transport.updates, ...transport.sends.map(m => m.text)].join(""), answer);
+  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("stop waits for active stream cleanup", async () => {
+  const { dir, config } = await fixture("lark-stop-cleanup-");
+  const transport = new FakeTransport(), gate = deferred(), closing = deferred();
+  transport.startStream = async () => ({
+    async update() {}, async close() { closing.resolve(); await gate.promise; },
+  });
+  const bot = new BotController({ config, stateDir: dir, transport, workers: {
+    async open() { return { async run(_text, emit) { emit({ type: "progress", text: "busy" }); }, async close() {} }; }, async close() {},
+  } });
+  try {
+    await bot.start(); await bot.receive(msg("question")); await bot.drain();
+    let stopped = false;
+    const stop = bot.stop().then(() => { stopped = true; });
+    await closing.promise; await new Promise(resolve => setImmediate(resolve));
+    assert.equal(stopped, false);
+    gate.resolve(); await stop;
+  } finally { gate.resolve(); await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test("failed final delivery is reported in Chinese without resending the answer", async () => {

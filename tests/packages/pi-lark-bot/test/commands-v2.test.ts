@@ -14,10 +14,14 @@ class FakeTransport implements BotTransport {
   sends: Array<{ chatId: string; text: string; replyTo?: string }> = [];
   prepared: string[] = [];
   stopped = false;
+  async startStream(chat: string, text: string) {
+    const id = await this.send(chat, text);
+    return { update: (value: string) => this.update(id, value), close: async () => {} };
+  }
   async start() {}
   async stop() { this.stopped = true; }
   async send(chatId: string, text: string, replyTo?: string) { this.sends.push({ chatId, text, replyTo }); return `out_${this.sends.length}`; }
-  async update() {}
+  async update(_id: string, _text: string) {}
   async prepareMessage(message: IncomingMessage) {
     this.prepared.push(message.id);
     return { ...message, quotedText: "quoted", attachments: [{ status: "ready" as const, type: "file" as const, path: "/tmp/none", name: "x.csv", size: 1, sourceMessageId: "p" }] };

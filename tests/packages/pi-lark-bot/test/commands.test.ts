@@ -19,10 +19,14 @@ async function fixture(prefix: string, allowlist: string[]) {
 
 class Transport implements BotTransport {
   sent: string[] = [];
+  async startStream(chat: string, text: string) {
+    const id = await this.send(chat, text);
+    return { update: (value: string) => this.update(id, value), close: async () => {} };
+  }
   async start() {}
   async stop() {}
   async send(_chat: string, text: string) { this.sent.push(text); return `m_${this.sent.length}`; }
-  async update() {}
+  async update(_id: string, _text: string) {}
 }
 
 function message(id: string, text: string, userId = "ou_user", chatId = `chat_${userId}`): IncomingMessage {
