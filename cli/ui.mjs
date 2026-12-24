@@ -75,7 +75,7 @@ export function picker(resources, scopes, target) {
   for (const item of [...resources, ...removedResources(resources, target)]) {
     const snapshot = states(item, scopes);
     const inTarget = snapshot.find(s => s.scope === target && !absent.has(s.status));
-    const external = inTarget?.managed === false;
+    const external = inTarget?.managed === false || (item.kind === "prompts" && inTarget?.status === "update available");
     const inOther = snapshot.some(s => s.scope !== target && !absent.has(s.status));
     const group = (options[categories[item.kind]] ??= []);
     group.push({

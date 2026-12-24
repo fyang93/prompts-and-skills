@@ -53,7 +53,7 @@ export async function uninstall(item, scope) {
   if (status === "registered") {
     if (!state.managed) throw new Error(`Externally managed: local package ${registeredSource} in ${path}`);
     await runPi("remove", scope, registeredSource);
-  } else if (status === "current" || status === "update available" || status === "removed upstream") {
+  } else if (status === "current" || (item.kind === "skills" && skillsManaged && (status === "update available" || status === "removed upstream"))) {
     if (item.kind === "skills" && skillsManaged) {
       await skillsRemove(item, scope);
     } else {

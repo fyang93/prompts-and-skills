@@ -111,7 +111,7 @@ test("check is read-only; selective then bulk updates are scoped and idempotent"
   assert.match(next, /skills\/demo — current/);
   assert.equal(next.match(/update available/g).length, 2);
   const allResult = ok("update", "--project", "--all", "-y");
-  assert.match(allResult, /prompts\/demo — skipped: no lockfile \(use -p --prompt demo to overwrite\)/);
+  assert.match(allResult, /prompts\/demo — skipped: no lockfile \(use update -p --prompt demo -y\)/);
   assert.equal(allResult.match(/— updated/g).length, 1, allResult);
   assert.equal(readFileSync(prompt, "utf8"), "old");
   const result = ok("update", "--project", "--yes");
@@ -146,6 +146,8 @@ test("check and update without scope cover both project and global scopes", t =>
   assert.match(report, /^Project:\n[\s\S]*skills\/demo — update available[\s\S]*^Global:\n[\s\S]*packages\/demo — update available/m);
   const result = ok("update", "-y");
   assert.match(result, /\[Project\] skills\/demo — updated/);
+  assert.match(result, /prompts\/demo — skipped: no lockfile \(use update -p --prompt demo -y\)/);
+  assert.match(result, /prompts\/demo — skipped: no lockfile \(use update -g --prompt demo -y\)/);
   assert.equal(result.match(/prompts\/demo — skipped: no lockfile/g)?.length, 2, result);
   assert.match(result, /\[Project\] packages\/demo — updated/);
   assert.match(result, /\[Global\] packages\/demo — updated/);

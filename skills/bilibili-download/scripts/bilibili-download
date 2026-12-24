@@ -24,7 +24,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 
-DEFAULT_OUTPUT_DIR = Path("/storage/disk1/videos/cooking")
+DEFAULT_OUTPUT_DIR = Path.home() / "Downloads"
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
 VIDEO_ID = re.compile(r"(BV[0-9a-z]+)|av([0-9]+)", re.IGNORECASE | re.ASCII)
 
@@ -149,8 +149,6 @@ def media_urls(playurl: dict) -> list[str]:
 
 def probe_size(urls: list[str], page_url: str, cookie: str | None) -> int:
     headers = {"User-Agent": USER_AGENT, "Referer": page_url, "Range": "bytes=0-0"}
-    if cookie:
-        headers["Cookie"] = cookie
 
     def read_size(response):
         if response.status == 206:
@@ -193,8 +191,6 @@ def download_parallel(
             "Referer": page_url,
             "Range": f"bytes={start}-{end}",
         }
-        if cookie:
-            headers["Cookie"] = cookie
 
         def read_chunk(response):
             if response.status != 206:

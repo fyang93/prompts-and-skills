@@ -247,6 +247,15 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), winner * 8)
         self.assertEqual(list(self.directory.iterdir()), [self.output])
 
+    def test_cookie_only_sent_to_bilibili_api(self):
+        self.cli("12345", "--cookie", "SESSDATA=secret", ok=True)
+        for call in self.urlopen.call_args_list:
+            request = call.args[0]
+            if request.host == "api.bilibili.com":
+                self.assertEqual(request.get_header("Cookie"), "SESSDATA=secret")
+            else:
+                self.assertIsNone(request.get_header("Cookie"))
+
 
 if __name__ == "__main__":
     unittest.main()

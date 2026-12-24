@@ -9,7 +9,7 @@ An index of [Pi](https://pi.dev/) extensions, skills, and prompts (tested in Pi 
 
 ## Quick start
 
-Run `npx pibuff` or `bunx pibuff` in the target project (Node.js 20.12+; extensions also need Pi and Git).
+Run `npx pibuff` or `bunx pibuff` in the target project (Node.js 22.20+; extensions also need Pi and Git).
 
 - Skills install to `.agents/skills/` (Project) or `~/.agents/skills/` (Global).
 - Prompts and extensions use `.pi/` or `~/.pi/agent/` (override with `PI_CODING_AGENT_DIR`).

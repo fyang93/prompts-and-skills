@@ -55,6 +55,7 @@ async function manageUpdates(options, scopes, interactive, catalog, out) {
   const progress = promptSelect ? out.spinner("Checking for updates...") : null;
   const pending = [];
   const skipped = [];
+  let skippedUpdates = 0;
   function fail(label, error) {
     process.exitCode = 1;
     out.error(`${label} — failed: ${error.message}`);
@@ -100,7 +101,8 @@ async function manageUpdates(options, scopes, interactive, catalog, out) {
       const status = state.status === "new" ? "not installed" : state.status;
       if (updating && !promptSelect && (!options.selected || options.all) && item.kind === "prompts" && status === "update available") {
         const flag = scope.label === "Project" ? "-p" : "-g";
-        out.write(`${label} — skipped: no lockfile (use ${flag} --prompt ${item.name} to overwrite)`);
+        skippedUpdates++;
+        out.write(`${label} — skipped: no lockfile (use update ${flag} --prompt ${item.name} -y)`);
       } else if (updating && (status === "update available" || status === "incomplete update")) {
         pending.push({ scope, item, state, label });
         if (!promptSelect) {
@@ -118,7 +120,7 @@ async function manageUpdates(options, scopes, interactive, catalog, out) {
   progress?.stop(pending.length ? `Found ${pending.length} update${pending.length === 1 ? "" : "s"}.` : "Up to date.");
   if (!pending.length) {
     if (promptSelect && skipped.length) out.warn(`Skipped:\n${skipped.map(line => `  ${line}`).join("\n")}`);
-    out.outro(updating ? "No updates available." : "Check complete.");
+    out.outro(updating ? (skippedUpdates ? "No updates applied." : "No updates available.") : "Check complete.");
     return;
   }
   let chosen = pending;

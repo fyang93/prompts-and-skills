@@ -294,3 +294,39 @@ test("a project install from the home directory cannot accidentally become globa
   await assert.rejects(install(skill, local), /would be global/);
   assert.ok(!existsSync(join(project, ".agents")));
 });
+
+test("global skills with 40-char git tree SHA skillFolderHash detect updates and edits", async t => {
+  const { global, skill, write } = fixture(t);
+  const target = join(global.agents, "skills/demo");
+  write(target, "original");
+  write(skill.source, "upstream");
+  // Compute real git tree SHA-1 in an isolated temp repo so this repo's .git is never touched.
+  const repo = mkdtempSync(join(tmpdir(), "pibuff-tree-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync("git", ["init", "--bare", "-q", repo]);
+  const env = { ...process.env, GIT_DIR: repo };
+  const blob = execFileSync("git", ["hash-object", "--stdin"], { input: "original", encoding: "utf8", env }).trim();
+  const tree = execFileSync("git", ["mktree", "--missing"], { input: `100644 blob ${blob}\tSKILL.md\n`, encoding: "utf8", env }).trim();
+  mkdirSync(join(global.agents), { recursive: true });
+  writeFileSync(global.lock, JSON.stringify({
+    version: 3,
+    skills: { demo: { source: "norepfy/pi-buff", skillPath: "skills/demo/SKILL.md", skillFolderHash: tree } },
+  }));
+  assert.equal(installation(skill, global).status, "update available");
+  write(target, "edited");
+  assert.equal(installation(skill, global).status, "modified");
+});
+
+test("differing prompts are unchecked in picker and refused by uninstall", async t => {
+  const { scopes, local, project } = fixture(t);
+  const source = join(project, "..", "prompt-demo.md");
+  writeFileSync(source, "upstream prompt");
+  const prompt = { name: "demo", description: "Example", kind: "prompts", source };
+  const target = join(local.dir, "prompts/demo.md");
+  mkdirSync(join(local.dir, "prompts"), { recursive: true });
+  writeFileSync(target, "my custom prompt");
+  assert.equal(installation(prompt, local).status, "update available");
+  assert.deepEqual(picker([prompt], scopes, local).initialValues, []);
+  await assert.rejects(uninstall(prompt, local), /Conflict \(update available\): refusing to remove/);
+  assert.equal(readFileSync(target, "utf8"), "my custom prompt");
+});

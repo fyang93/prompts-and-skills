@@ -55,6 +55,48 @@ export function fingerprint(root, { skillsLock = false, includeCaches = false } 
   return hash.digest("hex");
 }
 
+function gitTreeHash(root) {
+  const stat = inspect(root);
+  if (stat?.isFile()) {
+    const data = readFileSync(root);
+    return createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex");
+  }
+  if (!stat?.isDirectory()) throw new Error(`Unsupported asset: ${root}`);
+  const entries = [];
+  for (const name of assets(root)) {
+    const path = join(root, name);
+    const child = inspect(path);
+    if (child?.isDirectory()) {
+      const hash = gitTreeHash(path);
+      if (hash) entries.push({ mode: "40000", name, hash, sort: name + "/" });
+    } else if (child?.isFile()) {
+      entries.push({ mode: child.mode & 0o100 ? "100755" : "100644", name, hash: gitTreeHash(path), sort: name });
+    } else {
+      throw new Error(`Unsupported asset: ${path}`);
+    }
+  }
+  if (!entries.length) return null;
+  entries.sort((a, b) => Buffer.compare(Buffer.from(a.sort), Buffer.from(b.sort)));
+  const body = Buffer.concat(entries.map(e => Buffer.concat([
+    Buffer.from(`${e.mode} ${e.name}\0`), Buffer.from(e.hash, "hex"),
+  ])));
+  return createHash("sha1").update(`tree ${body.length}\0`).update(body).digest("hex");
+}
+
+function matchSkillLockHash(path, lock) {
+  if (lock.computedHashScope) return null;
+  if (typeof lock.computedHash === "string" && /^[a-f0-9]{64}$/.test(lock.computedHash)) {
+    return { hash: lock.computedHash, kind: "sha256", match: lock.computedHash === fingerprint(path, { skillsLock: true }) };
+  }
+  if (typeof lock.skillFolderHash === "string" && /^[a-f0-9]{40}$/.test(lock.skillFolderHash)) {
+    return { hash: lock.skillFolderHash, kind: "tree", match: lock.skillFolderHash === gitTreeHash(path) };
+  }
+  if (typeof lock.skillFolderHash === "string" && /^[a-f0-9]{64}$/.test(lock.skillFolderHash)) {
+    return { hash: lock.skillFolderHash, kind: "sha256", match: lock.skillFolderHash === fingerprint(path, { skillsLock: true }) };
+  }
+  return null;
+}
+
 const repositories = new Set(["norepfy/pi-buff", "norepfy/pi-kit", "norepfy/agent-kit", "fyang93/agent-kit", "fyang93/my-skills"]);
 
 function existingStatus(item, path, lock, isTarget) {
@@ -67,10 +109,11 @@ function existingStatus(item, path, lock, isTarget) {
   if (installed === fingerprint(item.source)) return "current";
 
   if (lock) {
-    const hash = lock.computedHash ?? lock.skillFolderHash;
-    if (lock.computedHashScope || !/^[a-f0-9]{64}$/.test(hash)) return "unknown";
-    if (hash !== fingerprint(path, { skillsLock: true })) return "modified";
-    return hash === fingerprint(item.source, { skillsLock: true }) ? "unknown" : "update available";
+    const check = matchSkillLockHash(path, lock);
+    if (!check) return "unknown";
+    if (!check.match) return "modified";
+    const sourceHash = check.kind === "tree" ? gitTreeHash(item.source) : fingerprint(item.source, { skillsLock: true });
+    return check.hash === sourceHash ? "unknown" : "update available";
   }
   // Prompts installed directly in the scope's prompts dir have no lockfile;
   // differing copies are unchecked by default in interactive update and skipped by bulk update -y.
@@ -139,11 +182,11 @@ export function fileStatus(item, scope, settings) {
           (lock.skillPath && lock.skillPath !== `skills/${name}/SKILL.md`)) {
         return { path: target, status: "different source", managed: false };
       }
-      const hash = lock.computedHash ?? lock.skillFolderHash;
-      if (lock.computedHashScope || !/^[a-f0-9]{64}$/.test(hash)) {
+      const check = matchSkillLockHash(target, lock);
+      if (!check) {
         return { path: target, status: "unknown", managed: false };
       }
-      const status = fingerprint(target, { skillsLock: true }) === hash ? "removed upstream" : "modified";
+      const status = check.match ? "removed upstream" : "modified";
       return { path: target, status, managed: true, skillsManaged: true };
     }
     return { path: target, status: "unknown" };

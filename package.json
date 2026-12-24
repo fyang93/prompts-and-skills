@@ -22,7 +22,7 @@
     "test": "node --test tests/cli/*.test.mjs"
   },
   "engines": {
-    "node": ">=20.12.0"
+    "node": ">=22.20.0"
   },
   "dependencies": {
     "@clack/core": "^1.5.1",

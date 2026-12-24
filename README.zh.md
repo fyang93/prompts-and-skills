@@ -9,7 +9,7 @@
 
 ## 快速开始
 
-在目标项目目录运行 `npx pibuff` 或 `bunx pibuff`（需要 Node.js 20.12+；安装扩展还需要 Pi 和 Git）。
+在目标项目目录运行 `npx pibuff` 或 `bunx pibuff`（需要 Node.js 22.20+；安装扩展还需要 Pi 和 Git）。
 
 - 技能安装到 `.agents/skills/`（Project）或 `~/.agents/skills/`（Global）。
 - 提示词和扩展使用 `.pi/` 或 `~/.pi/agent/`（可用 `PI_CODING_AGENT_DIR` 覆盖）。

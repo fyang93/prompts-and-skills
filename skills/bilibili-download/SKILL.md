@@ -27,12 +27,12 @@ Useful options:
 - `--force`: overwrite an existing output file.
 - `--json`: emit a single JSON line with `ok`, `output`, `bytes`, and timing fields; on failure emit `{"ok": false, "error": ...}` and exit 1.
 
-The default output directory is `/storage/disk1/videos/cooking`. Pass `--output-dir` on machines without that path, for example `--output-dir ./downloads`.
+The default output directory is `~/Downloads`. Pass `--output-dir` to choose another destination.
 
 ## Behavior and boundaries
 
 - Only download media the user is authorized to access. Report login, VIP, region, or access-rights failures accurately; do not attempt to bypass them.
-- Existing output files are reused/reported instead of overwritten unless `--force` is passed.
+- Existing output files cause an error unless `--force` is passed.
 - DASH-only streams and videos split into multiple progressive segments are reported as errors rather than silently producing an incomplete file. Use a DASH-capable/ffmpeg tool for those cases.
 - Keep cookies and full signed media URLs out of responses and repository files.
 

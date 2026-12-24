@@ -273,6 +273,10 @@ export function update(item, scope, plan) {
   if (reason) return reason;
   if (item.kind === "skills" && state.skillsManaged) {
     skillsUpdate(item, scope);
+    const after = checkUpdate(item, scope);
+    if (after.status !== "current") {
+      throw new Error(`npx skills did not update ${item.name} (${after.status})`);
+    }
     return "updated";
   }
   if (item.kind !== "packages") {
