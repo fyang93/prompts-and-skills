@@ -29,7 +29,7 @@ npx pibuff@latest update -y
 - **无交互终端：** `update` 需加 `-y`；安装还需指定范围（`-p`/`--project` 或 `-g`/`--global`）、`-y` 和资源参数。
 - **范围与更新：** `check` 只读。`check` 和 `update` 默认扫描 Project 与 Global 中已安装的资源，可用 `-p`/`--project`、`-g`/`--global` 或资源参数缩小范围。
 - **目录刷新：** 通过 Git 从上游刷新资源列表（`--help` 也会刷新）。失败时回退到缓存或内置资源，此时不会用可能过期的副本更新技能和提示词。
-- **技能与提示词：** 技能通过 `npx skills` 管理（共用 `skills-lock.json` / `.skill-lock.json`），跳过本地修改、来源不明及锁定版本的资源。提示词不用 lockfile，交互式 `update` 中默认不勾选。
+- **技能与提示词：** 技能通过 `npx skills` 管理（共用 `skills-lock.json` / `.skill-lock.json`），跳过本地修改、来源不明及锁定版本的资源。提示词不用 lockfile，交互式 `update` 中默认不勾选，批量 `update -y` 默认跳过（需显式传 `--prompt` 才会覆盖）。
 - **扩展：** 通过 `pi install` / `pi remove` 管理，更新时只快进干净的 Git 工作树。Git 和依赖安装可能执行代码，请只更新信任的项目和扩展。
 - **从源码运行：** `npm ci && node /path/to/pi-buff/cli/pibuff.mjs`。
 

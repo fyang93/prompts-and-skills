@@ -98,7 +98,10 @@ async function manageUpdates(options, scopes, interactive, catalog, out) {
         continue;
       }
       const status = state.status === "new" ? "not installed" : state.status;
-      if (updating && (status === "update available" || status === "incomplete update")) {
+      if (updating && !promptSelect && (!options.selected || options.all) && item.kind === "prompts" && status === "update available") {
+        const flag = scope.label === "Project" ? "-p" : "-g";
+        out.write(`${label} — skipped: no lockfile (use ${flag} --prompt ${item.name} to overwrite)`);
+      } else if (updating && (status === "update available" || status === "incomplete update")) {
         pending.push({ scope, item, state, label });
         if (!promptSelect) {
           const action = status === "incomplete update" ? "resume update" : "update";

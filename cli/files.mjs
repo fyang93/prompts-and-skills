@@ -73,7 +73,7 @@ function existingStatus(item, path, lock, isTarget) {
     return hash === fingerprint(item.source, { skillsLock: true }) ? "unknown" : "update available";
   }
   // Prompts installed directly in the scope's prompts dir have no lockfile;
-  // differing copies are offered for update (unchecked by default in interactive mode).
+  // differing copies are unchecked by default in interactive update and skipped by bulk update -y.
   if (!skill && isTarget) return "update available";
   return "unknown";
 }

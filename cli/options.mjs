@@ -59,5 +59,5 @@ export function parseOptions(args, catalog = resources) {
   }
   if (all && chosen.size) throw new Error("Use --all or individual resource selectors, not both.");
   const selected = all ? catalog : chosen.size ? catalog.filter(r => chosen.has(r)) : undefined;
-  return { command, selected, scope, yes };
+  return { command, selected, all, scope, yes };
 }
