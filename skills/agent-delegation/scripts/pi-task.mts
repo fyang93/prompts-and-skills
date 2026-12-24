@@ -9,7 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Grant } from './config.mts';
 import { digest, guardPane, sessionMarker } from './state.mts';
 import { forget, pointer, remember, replay, type Pointer, type PiTab } from './pi-recovery.mts';
-import { failedTurnEnd, piAnchor, piReply, piSize } from './pi-reply.mts';
+import { failedTurnEnd, piAnchor, piReply, PiReplyError, piSize } from './pi-reply.mts';
 import { wakeIfPending, wakeSession } from './wake.mts';
 
 export type PiTerminal = {
@@ -139,7 +139,7 @@ async function launch(host: PiTerminal, job: Submission, session: string) {
 
 export async function collect(host: PiTerminal, receipt: string, keep = false, closing = false, direct = false) {
   const answer = await replay(receipt, direct);
-  if (!closing && answer.reason === 'draft_present') return answer;
+  if (!closing && (answer.status === 'unconfirmed' || answer.reason === 'draft_present')) return answer;
   if (answer.cleanup !== 'kept') {
     check(!closing, 'not_kept');
     return answer;
@@ -228,9 +228,18 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
     try {
       const result = await piReply(path, anchor, async size => { end = size; }, model);
       answerHash = digest(result);
-      // Persist verified proof before attempting cleanup.
-      remember({ ...bound, end, answerHash, cleanup: 'pending' });
-    } catch { end = await failedTurnEnd(path, anchor); }
+    } catch (error) {
+      const failure = error instanceof PiReplyError ? error : undefined;
+      reason = failure?.message ?? 'reply_unverified';
+      if (failure?.failedEnd === undefined) {
+        end = await failedTurnEnd(path, anchor);
+        cleanup = 'kept';
+        return;
+      }
+      end = failure.failedEnd;
+    }
+    // Persist verified proof before attempting cleanup.
+    if (answerHash) remember({ ...bound, end, answerHash, cleanup: 'pending' });
     if (keep) cleanup = 'kept';
     else {
       await close(host, target, end);

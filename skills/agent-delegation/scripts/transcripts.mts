@@ -82,7 +82,7 @@ export function claudeLinks(previous: string | null = null) {
   return { append, settled: () => !pendingTools.size };
 }
 
-export type ClaudeTurnResult = { text: string; hasTurnDuration: boolean; backgroundPending: boolean };
+export type ClaudeTurnResult = { text: string; hasTurnDuration: boolean; backgroundPending: boolean; followUp: boolean };
 export type ClaudeTurnOptions = { requireTurnDuration?: boolean; allowBackgroundPending?: boolean };
 
 function taskNotificationId(content: unknown): string | undefined {
@@ -93,8 +93,10 @@ function taskNotificationId(content: unknown): string | undefined {
   // Require the notification envelope rather than matching an incidental snippet.
   const trimmed = raw.trim();
   if (!trimmed.startsWith('<task-notification>') || !trimmed.endsWith('</task-notification>')) return undefined;
-  const match = trimmed.match(/<task-id>([^<\s]+)<\/task-id>/);
-  return match?.[1];
+  const id = trimmed.match(/^<task-notification>\s*<task-id>([^<\s]+)<\/task-id>/)?.[1];
+  const status = trimmed.match(/<status>([^<]*)<\/status>/)?.[1];
+  if (status !== undefined && !['completed', 'failed', 'killed', 'stopped', 'cancelled'].includes(status)) return undefined;
+  return id;
 }
 
 function attachmentNotificationId(r: { attachment?: { type?: string; prompt?: unknown; content?: unknown } }): string | undefined {
@@ -125,7 +127,13 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
   const bgToolIds = new Set<string>();
   const pendingTaskStopIds = new Map<string, string>();
   const bgTaskIds = new Set<string>();
-  const knownBgTaskIds = new Set<string>();
+  let followUp = false;
+  let resumed = false;
+  function finishTask(id: string) {
+    if (!bgTaskIds.delete(id)) return false;
+    if (backgroundAgentCount > 0) backgroundAgentCount--;
+    return true;
+  }
   const parts: { type: string; text: string }[] = [];
   for (const r of records(raw)) {
     if (!['user', 'assistant', 'attachment', 'progress', 'system'].includes(r.type)) continue;
@@ -157,16 +165,21 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
       justCompacted = false;
       continue;
     }
-    if (r.type === 'attachment') {
-      const attId = started ? attachmentNotificationId(r) : undefined;
-      if (attId && (bgTaskIds.has(attId) || knownBgTaskIds.has(attId) || sawBgLaunchWithoutId || backgroundAgentCount > 0)) {
-        const wasPending = bgTaskIds.delete(attId);
-        if (!wasPending && !knownBgTaskIds.has(attId) && backgroundAgentCount > 0) backgroundAgentCount--;
-        if (bgTaskIds.size === 0 && backgroundAgentCount === 0) sawBgLaunchWithoutId = false;
-        parts.length = 0;
-        finalId = undefined;
-        hasTurnDuration = false;
-      }
+    // Consume each launch only once. A count isn't an identity: an unrelated
+    // notification must never advance the transcript to a different answer.
+    // Older logs omit origin. Never interpret a known human's pasted XML as a task event.
+    const automatic = r.type === 'user' && r.origin?.kind === 'task-notification';
+    const notification = r.type === 'attachment' ? attachmentNotificationId(r)
+      : r.type === 'user' && (!r.origin || automatic) ? taskNotificationId(r.message.content) : undefined;
+    if (started && notification && finishTask(notification)) {
+      parts.length = 0;
+      finalId = undefined;
+      hasTurnDuration = false;
+      resumed = true;
+      justCompacted = false;
+      continue;
+    }
+    if (r.type === 'attachment' || automatic) {
       justCompacted = false;
       continue;
     }
@@ -181,20 +194,12 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
         continue;
       }
       justCompacted = false;
-      // Only a verified notification matching a known background task may reset the turn.
-      const notifiedId = started ? taskNotificationId(body) : undefined;
-      if (notifiedId && (bgTaskIds.has(notifiedId) || knownBgTaskIds.has(notifiedId) || sawBgLaunchWithoutId)) {
-        const wasPending = bgTaskIds.delete(notifiedId);
-        if (wasPending && backgroundAgentCount > 0) backgroundAgentCount--;
-        if (bgTaskIds.size === 0 && backgroundAgentCount === 0) sawBgLaunchWithoutId = false;
-        parts.length = 0;
-        finalId = undefined;
-        hasTurnDuration = false;
-        continue;
-      }
       // Mid-turn injected meta records are allowed only before the final reply.
       if (started && !parts.length && r.isMeta === true) continue;
-      if (parts.length && (typeof body === 'string' || Array.isArray(body) && body.some(p => p.type === 'text'))) break;
+      if (parts.length && (typeof body === 'string' || Array.isArray(body) && body.some(p => p.type === 'text'))) {
+        followUp = true;
+        break;
+      }
       if (!started) {
         requireData(matches(Array.isArray(body) && body.length === 1 ? text(body) : body, task));
         started = true;
@@ -205,7 +210,7 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
           if (pendingTaskStopIds.has(p.tool_use_id)) {
             const stopId = pendingTaskStopIds.get(p.tool_use_id)!;
             pendingTaskStopIds.delete(p.tool_use_id);
-            if (p.is_error !== true) bgTaskIds.delete(stopId);
+            if (p.is_error !== true) finishTask(stopId);
             continue;
           }
           if (p.is_error === true) continue;
@@ -213,7 +218,6 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
             const tid = extractBackgroundTaskId(r.toolUseResult, p.content);
             if (tid) {
               bgTaskIds.add(tid);
-              knownBgTaskIds.add(tid);
             } else {
               sawBgLaunchWithoutId = true;
             }
@@ -251,9 +255,11 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
     }
   }
   const backgroundPending = backgroundAgentCount > 0 || bgTaskIds.size > 0 || sawBgLaunchWithoutId;
+  if (backgroundPending && followUp) throw Error('user_active');
+  if (options.allowBackgroundPending && !parts.length && (backgroundPending || resumed)) throw Error('background_pending');
   if (options.requireTurnDuration) requireData(hasTurnDuration);
   if (backgroundPending && !options.allowBackgroundPending) throw new Error('session_unconfirmed');
-  return { text: text(parts), hasTurnDuration, backgroundPending };
+  return { text: text(parts), hasTurnDuration, backgroundPending, followUp };
 }
 
 export function claude(raw: string, id: string, task: Task) {
@@ -314,7 +320,7 @@ export function opencode(raw: string, id: string, task: Task, model?: string) {
   return text(messages.at(-1).parts);
 }
 
-export function agy(raw: string, task: Task, model?: string) {
+export function agy(raw: string, task: Task, model: string | undefined, session: string) {
   const all = records(raw);
   const first = all.findIndex(s => s.type === 'USER_INPUT');
   const next = all.findIndex((s, i) => i > first && s.type === 'USER_INPUT');
@@ -332,9 +338,30 @@ export function agy(raw: string, task: Task, model?: string) {
   requireData(typeof input.content === 'string' && input.content.startsWith(request));
   const suffix = input.content.slice(request.length);
   requireData((!suffix || suffix.startsWith('\n<ADDITIONAL_METADATA>\n')) && !/<\/?USER_REQUEST>/.test(suffix));
+  // Agy leaves RUNNING steps in the append-only log. Even a DONE planner
+  // response may be interim. Only the matching system sender can finish a task.
+  const pending = new Set<string>();
+  let resumed = false;
+  for (const step of steps.slice(first + 1)) {
+    if (step.status === 'RUNNING') {
+      const id = session + '/task-' + step.step_index;
+      if (step.source !== 'MODEL' || step.type !== 'GENERIC' ||
+          !step.content?.split('\n').includes('Tool is running as a background task with task id: ' + id))
+        throw Error('background_pending');
+      pending.add(id);
+    } else if (pending.size && step.source === 'SYSTEM' && step.type === 'SYSTEM_MESSAGE' && step.status === 'DONE') {
+      const header = step.content?.split('\n<SYSTEM_MESSAGE>\n', 2)[1]?.split('\n', 1)[0];
+      const sender = header?.match(/^\[Message\] timestamp=\S+ sender=(\S+) priority=\S+ content=Task id "\1" (?:finished|was canceled) with result:$/)?.[1];
+      if (sender && pending.delete(sender)) resumed = true;
+    }
+  }
   const last = steps.at(-1);
+  if (pending.size || (resumed && last.type !== 'PLANNER_RESPONSE')) {
+    throw Error(next < 0 ? 'background_pending' : 'user_active');
+  }
   requireData(last.step_index > input.step_index && (!model || last.model === model) &&
     last.type === 'PLANNER_RESPONSE' && last.source === 'MODEL' && last.status === 'DONE' &&
+    (last.tool_calls === undefined || Array.isArray(last.tool_calls) && last.tool_calls.length === 0) &&
     typeof last.content === 'string' && last.content.trim());
-  return last.content as string;
+  return { text: last.content as string, followUp: next >= 0 };
 }

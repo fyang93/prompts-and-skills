@@ -1,7 +1,7 @@
 // node --test tests/skills/agent-delegation/herdr-robustness.test.mts
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -203,7 +203,7 @@ test('bounded reads files larger than 8 MiB and respects maxBytes cutoff', t => 
 
 async function createFakeEnv(t: test.TestContext, options: {
   initialStatus?: string;
-  transcriptMode?: 'turn_duration' | 'end_turn_only' | 'unparseable' | 'idle_ok';
+  transcriptMode?: 'turn_duration' | 'end_turn_only' | 'unparseable' | 'idle_ok' | 'background' | 'resuming';
   keepWake?: boolean;
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'hd-native-sim-'));
@@ -297,11 +297,41 @@ if (cmd === 'pane current') {
       { sessionId: sid, cwd, type: 'user', uuid: 'u1', parentUuid: null, message: { content: task } },
       { sessionId: sid, cwd, type: 'assistant', uuid: 'a1', parentUuid: 'u1', message: { id: 'm1', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'claude-done' }] } },
     ];
+    if (mode === 'resuming') {
+      rows.splice(1, 1,
+        { sessionId: sid, cwd, type: 'assistant', uuid: 'b1', parentUuid: 'u1', message: { role: 'assistant',
+          stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'Bash', id: 't1', input: {} }] } },
+        { sessionId: sid, cwd, type: 'user', uuid: 'r1', parentUuid: 'b1', toolUseResult: { backgroundTaskId: 'task1' },
+          message: { content: [{ type: 'tool_result', tool_use_id: 't1' }] } },
+        { sessionId: sid, cwd, type: 'assistant', uuid: 'a1', parentUuid: 'r1', message: { role: 'assistant',
+          stop_reason: 'end_turn', content: [{ type: 'text', text: 'waiting' }] } });
+      state.log = tpath;
+      state.poll = 0;
+      fs.writeFileSync(statePath, JSON.stringify(state));
+    }
+    if (mode === 'background') rows.push({ sessionId: sid, cwd, type: 'system', subtype: 'turn_duration',
+      uuid: 'd1', parentUuid: 'a1', pendingBackgroundAgentCount: 1 });
     if (mode === 'turn_duration') rows.push({ sessionId: sid, cwd, type: 'system', subtype: 'turn_duration', uuid: 'd1', parentUuid: 'a1' });
     fs.writeFileSync(tpath, rows.map(r => JSON.stringify(r) + '\\n').join(''));
   }
   process.exit(0);
 } else if (cmd === 'agent get') {
+  if (state.log) {
+    const n = state.poll++;
+    const steps = [
+      { type: 'user', message: { content: '<task-notification><task-id>task1</task-id><status>completed</status></task-notification>' } },
+      { type: 'progress' },
+      { type: 'assistant', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'resumed' }] } },
+    ];
+    if (n && n <= steps.length) {
+      // A transient blocked classification amid real transcript growth is not
+      // an invitation to press a key or to abandon the rest of the turn.
+      state.agentStatus = n === steps.length ? 'idle' : n === 2 ? 'blocked' : 'working';
+      fs.appendFileSync(state.log, JSON.stringify({ sessionId: state.sessionId, cwd, parentUuid: 'a' + n,
+        uuid: 'a' + (n + 1), ...steps[n - 1] }) + '\\n');
+    }
+    fs.writeFileSync(statePath, JSON.stringify(state));
+  }
   ok({ agent: { pane_id: state.childPane, agent: 'claude', agent_status: state.agentStatus, cwd, agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: state.sessionId } } });
 } else if (cmd === 'pane close') {
   state.closed = true;
@@ -396,6 +426,57 @@ test('reply_unverified keeps tab open instead of calling pane close', async t =>
   assert.equal(output.reason, 'reply_unverified');
   assert.equal(output.cleanup, 'kept');
   assert.equal(existsSync(sim.closedLog), false);
+});
+
+function shortBackgroundBudget(sim: Awaited<ReturnType<typeof createFakeEnv>>) {
+  const copy = join(sim.dir, 'scripts');
+  cpSync(join(delegateBin, '..'), copy, { recursive: true });
+  const path = join(copy, 'native.mts');
+  writeFileSync(path, readFileSync(path, 'utf8').replace('backgroundPendingMs: 15 * 60_000', 'backgroundPendingMs: 300')
+    .replace('wakeDelayMs: 5_000', 'wakeDelayMs: 50'));
+  return (...args: string[]) => exec(join(copy, 'delegate'), args, { cwd: sim.cwd, env: sim.env, timeout: 15000 });
+}
+
+test('a completed background job cannot time out the ongoing work that follows it', async t => {
+  const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'resuming' });
+  const cli = shortBackgroundBudget(sim);
+  const { stdout } = await cli('run', '--user-requested', '--kind', 'claude', '--task', 'resume');
+  const answer = JSON.parse(stdout);
+  assert.equal(answer.result, 'resumed');
+  assert.equal(answer.cleanup, 'closed');
+  assert.ok(existsSync(sim.closedLog));
+});
+
+test('background deadline keeps the live client; no partial proof or result wake', async t => {
+  const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'background', keepWake: true });
+  const cli = shortBackgroundBudget(sim);
+  const { receipt } = JSON.parse((await cli('run', '--async', '--user-requested', '--kind', 'claude', '--task', 'pending')).stdout);
+  const event = join(sim.cache, 'pi-wake', 'inbox', 'pi-sess-1', digest(receipt).slice(0, 32) + '.json');
+  for (let i = 0; i < 50 && !existsSync(event); i++) await new Promise(r => setTimeout(r, 100));
+  assert.equal(JSON.parse(readFileSync(event, 'utf8')).kind, 'unconfirmed');
+  await assert.rejects(cli('collect', receipt), (error: any) => {
+    const answer = JSON.parse(error.stdout);
+    assert.equal(answer.status, 'unconfirmed');
+    assert.equal(answer.reason, 'background_pending');
+    assert.equal(answer.cleanup, 'kept');
+    assert.ok(!answer.result && !answer.candidate);
+    return true;
+  });
+  assert.ok(!existsSync(sim.closedLog));
+});
+
+test('a persistent blocked session with a transcript reports failure without closing', async t => {
+  const sim = await createFakeEnv(t, { initialStatus: 'blocked', transcriptMode: 'end_turn_only' });
+  const copy = join(sim.dir, 'scripts');
+  cpSync(join(delegateBin, '..'), copy, { recursive: true });
+  const path = join(copy, 'native.mts');
+  writeFileSync(path, readFileSync(path, 'utf8').replace('startupMs: 30_000', 'startupMs: 300'));
+  const result = await exec(join(copy, 'delegate'), ['run', '--user-requested', '--kind', 'claude', '--task', 'blocked'],
+    { cwd: sim.cwd, env: sim.env, timeout: 10000 }).catch(error => error);
+  const answer = JSON.parse(result.stdout);
+  assert.equal(answer.reason, 'agent_blocked');
+  assert.equal(answer.cleanup, 'kept');
+  assert.ok(!answer.result && !existsSync(sim.closedLog));
 });
 
 test('stuck unknown status completes via turn_duration and keeps tab safely', async t => {

@@ -23,6 +23,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = json.dumps(body.get("messages"))
         reply = "second-ok" if "Next-" in messages else "interactive-ok"
+        background = "KeptBash-" in messages
+        if background:
+            reply = "resumed-ok" if "<task-notification>" in messages else "waiting"
         msg = dict(id="msg_" + uuid4().hex, role="assistant", type="message",
                    content=[dict(type="text", text=reply)], model=body.get("model"),
                    stop_reason="end_turn", usage=dict(input_tokens=30, output_tokens=4))
@@ -33,10 +36,11 @@ class Provider(http.server.BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(msg).encode())
             return
         # A short foreground timeout exercises Claude's own shell lifecycle.
-        if ("TimedBash-" in messages and "toolu_sleep" not in messages
+        if ((background or "TimedBash-" in messages) and "toolu_sleep" not in messages
                 and any(t.get("name") == "Bash" for t in body.get("tools", []))):
             block = dict(type="tool_use", id="toolu_sleep", name="Bash", input={})
-            delta = dict(type="input_json_delta", partial_json=json.dumps(dict(command="sleep 30", timeout=1000)))
+            args = dict(command="sleep 6", run_in_background=True) if background else dict(command="sleep 30", timeout=1000)
+            delta = dict(type="input_json_delta", partial_json=json.dumps(args))
             reason = "tool_use"
         else:
             block = dict(type="text", text="")
@@ -227,6 +231,9 @@ class NativeTests(unittest.TestCase):
         self.assertTrue(os.environ["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:"))
         self.hd = Path(__file__).resolve().parents[3] / "skills/agent-delegation/scripts/delegate"
         self.options = dict(cwd=self.root / "empty", env=request_fixture(self.root, "claude", "agy"))
+        # The scripts under test can live in an isolated worktree. Use an
+        # already trusted checkout for live agy; never approve a trust dialog.
+        self.agy_cwd = Path(os.environ.get("HD_AGY_CWD", self.hd.parents[3])).resolve()
 
     def call(self, *args, code=0):
         if args[0] == "run" and "thirdparty" not in args:
@@ -304,6 +311,22 @@ class NativeTests(unittest.TestCase):
         job = next(p for p in self.call("pending") if p["recovered"])
         self.closed(job["pane"])
         self.assertEqual(self.call("collect", job["receipt"])["result"], "interactive-ok")
+
+    def test_kept_claude_waits_for_background_completion_before_proof(self):
+        job = self.call("run", "--async", "--kind", "claude", "--keep", "--task", "KeptBash-" + uuid4().hex)
+        pane = job["pane"]
+        try:
+            result = self.call("collect", job["receipt"])
+            self.assertEqual((result["result"], result["cleanup"]), ("resumed-ok", "kept"))
+            [log] = (self.root / "projects").glob("*/" + result["session"] + ".jsonl")
+            rows = list(map(json.loads, log.read_text().splitlines()))
+            self.assertTrue(any(r.get("toolUseResult", {}).get("backgroundTaskId") for r in rows))
+            answers = [p["text"] for r in rows if r["type"] == "assistant"
+                       for p in r["message"]["content"] if p["type"] == "text"]
+            self.assertEqual(answers, ["waiting", "resumed-ok"])
+        finally:
+            herdr("pane", "close", pane)
+            self.closed(pane)
 
     def test_interactive_followup_and_explicit_keep(self):
         job = self.call("run", "--kind", "claude", "--keep", "--task", "First prompt")
@@ -417,7 +440,7 @@ class NativeTests(unittest.TestCase):
                 self.assertTrue(job["result"] == answer["content"], "agy transcript mismatch")
 
     def test_agy_visit_closes_tab_and_returns_reply(self):
-        self.options["cwd"] = self.hd.parents[3]
+        self.options["cwd"] = self.agy_cwd
         task = "Do not use tools. Briefly acknowledge probe " + uuid4().hex
         job = self.call("run", "--async", "--kind", "agy", "--task", task)
         pane, parent = job["pane"], os.environ["HERDR_TAB_ID"]
@@ -453,7 +476,7 @@ class NativeTests(unittest.TestCase):
             self.closed(pane)
 
     def test_agy_live_handoff_and_cleanup(self):
-        self.options["cwd"] = self.hd.parents[3]
+        self.options["cwd"] = self.agy_cwd
 
         task = "Do not use tools. Briefly acknowledge probe "
         first = task + uuid4().hex
@@ -505,7 +528,7 @@ class NativeTests(unittest.TestCase):
     def test_client_exits_after_proof(self):
         scripts = shutil.copytree(self.hd.parent, self.root / "after-proof")
         native = scripts / "native.mts"
-        line = "pendingSince = 0;\n            saveProof(ref, turn.text, Buffer.byteLength(raw, 'utf8'));"
+        line = "saveProof(ref, turn.text, turn.end, turn.followUp ? 'user_active' : undefined);"
         self.assertIn(line, native.read_text())
         native.write_text(native.read_text().replace(line, line + """
           (await import('node:fs')).writeFileSync('verified', pane);

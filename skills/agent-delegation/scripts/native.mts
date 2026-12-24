@@ -11,14 +11,14 @@ import { digest, parentState, sessionMarker } from './state.mts';
 import { confirmGrant, foregroundMs, type Dispatch as Delivery } from './config.mts';
 import { ensureIntegration, herdr, herdrWithTimeout, openTab, watchFocus, type Pane } from './herdr.mts';
 import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
-import { agy, bounded, claudeTurn, codex, opencode, requireData, type ClaudeTurnOptions } from './transcripts.mts';
+import { agy, bounded, claudeTurn, codex, opencode, requireData } from './transcripts.mts';
 import { wakeIfPending, wakeSession } from './wake.mts';
 
 const exec = promisify(execFile);
 const safeFailures = new Set(['user_active', 'focus_unavailable', 'agent_blocked', 'agent_not_ready', 'native_timeout', 'session_changed',
   'authorization_changed', 'authorization_spent', 'native_session_required', 'timeout', 'claude_auth_failed', 'claude_rate_limited',
   'reply_unverified', 'still_active', 'background_pending']);
-const fatalObserveErrors = new Set(['claude_auth_failed', 'claude_rate_limited', 'session_changed']);
+const fatalObserveErrors = new Set(['claude_auth_failed', 'claude_rate_limited', 'session_changed', 'user_active']);
 export const nativeTimings = {
   observeMs: 5_000,
   cleanupWaitMs: 10_000,
@@ -89,24 +89,30 @@ function source(kind: string, agent: Agent, assigned: string, start: number): So
   return { session: id };
 }
 
-async function readTurn({ kind, task, model }: Pointer, { session, path }: Source, options?: ClaudeTurnOptions, maxBytes?: number) {
+async function readTurn({ kind, task, model }: Pointer, { session, path }: Source, requireTurnDuration = false, maxBytes?: number):
+  Promise<{ text: string; end?: number; followUp?: boolean }> {
   if (kind === 'opencode') {
     requireData(/^ses_[\w-]+$/.test(session));
     // export is read-only, not a prompt or a second agent.
     const { stdout } = await exec(kind, ['export', session, '--pure'], { timeout: 15000, maxBuffer: 8 * 1024 * 1024 });
-    return { text: opencode(stdout, session, task, model), end: undefined as number | undefined };
+    return { text: opencode(stdout, session, task, model) };
   }
   requireData(path && uuid.test(session));
   const raw = bounded(path, 64 * 1024 * 1024, maxBytes);
   const end = Buffer.byteLength(raw, 'utf8');
-  if (kind === 'agy') return { text: agy(raw, task, model), end };
-  if (kind === 'claude') return { text: claudeTurn(raw, session, task, options).text, end };
+  if (kind === 'agy') return { ...agy(raw, task, model, session), end };
+  if (kind === 'claude') {
+    const turn = claudeTurn(raw, session, task, { allowBackgroundPending: true });
+    if (turn.backgroundPending) throw Error('background_pending');
+    if (requireTurnDuration) requireData(turn.hasTurnDuration);
+    return { text: turn.text, followUp: turn.followUp, end };
+  }
   requireData(kind === 'codex');
   return { text: codex(raw, session, task, model), end };
 }
 
 async function readProof(pointer: Pointer, proof: Proof) {
-  const { text: result } = await readTurn(pointer, proof, { allowBackgroundPending: true }, proof.end);
+  const { text: result } = await readTurn(pointer, proof, false, proof.end);
   requireData(digest(result) === proof.answerHash);
   return result;
 }
@@ -164,6 +170,7 @@ function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string, 
     if (current.tab_id !== tab || (workspace && current.workspace_id !== workspace) ||
         !terminal || current.terminal_id !== terminal ||
         current.cwd !== process.cwd() || shell <= 0 || info.shell_pid !== shell) throw Error('session_changed');
+    if (cleanup && current.focused) throw Error('user_active');
     visited ||= current.focused !== false;
     if (!pid) {
       focus.check(pane);
@@ -217,7 +224,6 @@ export async function supervise(parent: Pane) {
     state.write(key, pointer);
   };
   let opening = false;
-  let keepOnBackground = false;
   try {
     await confirmGrant(job, herdr);
     focus = await watchFocus();
@@ -237,7 +243,7 @@ export async function supervise(parent: Pane) {
     let lastObserve = 0;
     let lastSize = -1;
     let lastGrowthAt = start;
-    let pendingSince = 0;
+    let pendingSince = 0, blockedSince = 0;
     for (;;) {
       let current;
       try {
@@ -262,80 +268,69 @@ export async function supervise(parent: Pane) {
         pointer.deadline = Date.now() + nativeTimings.leaseMs;
         state.write(key, pointer);
       }
-      if (current.agent_status === 'blocked') throw Error('agent_blocked');
       const now = Date.now();
-      if (claudeTranscript) {
-        const size = fileSize(claudeTranscript);
+      let transcript = claudeTranscript;
+      if (kind === 'agy' && current.agent_session) {
+        try { transcript = source(kind, current, assigned, start).path; }
+        catch { /* The first observation may precede creation of the brain directory. */ }
+      }
+      if (transcript) {
+        const size = fileSize(transcript);
         if (size > lastSize) {
           lastSize = size;
           lastGrowthAt = now;
+          // These are inactivity windows, not deadlines for all future work.
+          // A background completion can be followed by a long, active turn.
+          pendingSince = settled = 0;
         }
       }
+      // Screen classification can briefly say "blocked" during a live turn.
+      // Never answer a dialog; allow an established transcript to make progress.
+      if (current.agent_status === 'blocked') {
+        blockedSince ||= now;
+        if (lastSize <= 0 || now - Math.max(blockedSince, lastGrowthAt) >= nativeTimings.startupMs)
+          throw Error('agent_blocked');
+      } else blockedSince = 0;
       // The synchronous wait budget is not a license to kill active work,
       // but stagnant working/unknown states must eventually converge.
       if (!current.agent_session && current.agent_status !== 'working' && lastSize < 0 &&
           now - start >= nativeTimings.unacceptedMs) throw Error('native_timeout');
-      if (claudeTranscript && ['unknown', 'working'].includes(current.agent_status) &&
+      if ((kind === 'claude' || kind === 'agy') && ['unknown', 'working'].includes(current.agent_status) &&
           now - lastGrowthAt >= nativeTimings.stallMs) throw Error('native_timeout');
       // Renew at half-life so slow lookups or cleanup never look like a dead owner.
       if (pointer.deadline - now < nativeTimings.leaseMs / 2) {
         pointer.deadline = now + nativeTimings.leaseMs;
         state.write(key, pointer);
       }
-      if (['idle', 'done'].includes(current.agent_status)) {
-        settled ||= now;
+      const idle = ['idle', 'done'].includes(current.agent_status);
+      if (!idle) settled = 0;
+      // Claude can prove completion even with stale Herdr status. Other
+      // clients need an idle signal as well as a verified native answer.
+      if (idle || (kind === 'claude' && now - lastObserve >= nativeTimings.observeMs)) {
+        lastObserve = now;
         try {
           const ref = source(kind, current, assigned, start);
-          if (kind === 'claude') {
-            const raw = bounded(ref.path!);
-            const turn = claudeTurn(raw, ref.session, pointer.task, { allowBackgroundPending: true });
-            if (turn.backgroundPending) {
-              // Track background pending window independently from initial startup deadline.
-              pendingSince ||= now;
-              if (now - pendingSince < nativeTimings.backgroundPendingMs) {
-                settled = 0;
-                await sleep(400);
-                continue;
-              }
-              keepOnBackground = true;
-              saveProof(ref, turn.text, Buffer.byteLength(raw, 'utf8'), 'background_pending');
-              break;
-            }
-            pendingSince = 0;
-            saveProof(ref, turn.text, Buffer.byteLength(raw, 'utf8'));
-          } else {
-            const { text: result, end } = await readTurn(pointer, ref);
-            saveProof(ref, result, end);
-          }
+          const turn = await readTurn(pointer, ref, !idle);
+          saveProof(ref, turn.text, turn.end, turn.followUp ? 'user_active' : undefined);
           break;
         } catch (error) {
-          const missingTranscript = kind === 'claude' && claudeTranscript && !existsSync(claudeTranscript);
-          if (missingTranscript && now - start <= nativeTimings.startupMs) {
+          if (error instanceof Error && fatalObserveErrors.has(error.message)) throw error;
+          if (error instanceof Error && error.message === 'background_pending') {
+            pendingSince ||= now;
             settled = 0;
-          } else if (now - settled > nativeTimings.idleVerifyMs) {
-            if (!(error instanceof Error && safeFailures.has(error.message))) {
+          } else if (idle) {
+            const starting = (kind === 'claude' || kind === 'agy') && lastSize < 0 && now - start <= nativeTimings.startupMs;
+            if (!starting) settled ||= now;
+            if (settled && now - settled > nativeTimings.idleVerifyMs) {
+              if (kind === 'agy' && !current.agent_session) throw Error('native_session_required');
               throw Error('reply_unverified');
             }
-            throw error;
-          }
-        }
-      } else {
-        settled = 0;
-        pendingSince = 0;
-        // Periodically verify Claude's transcript even if Herdr status is stuck
-        // at working/unknown, requiring both end_turn and turn_duration.
-        if (kind === 'claude' && now - lastObserve >= nativeTimings.observeMs) {
-          lastObserve = now;
-          try {
-            const ref = source(kind, current, assigned, start);
-            const { text: result, end } = await readTurn(pointer, ref, { requireTurnDuration: true });
-            saveProof(ref, result, end);
-            break;
-          } catch (error) {
-            if (error instanceof Error && fatalObserveErrors.has(error.message)) throw error;
           }
         }
       }
+      // Do not reset this window on working/idle flicker, or turn an interim
+      // answer into proof when the budget runs out. Leave a live client intact.
+      if (pendingSince && now - pendingSince >= nativeTimings.backgroundPendingMs) throw Error('background_pending');
       await sleep(400);
     }
   } catch (error) {
@@ -358,12 +353,12 @@ export async function supervise(parent: Pane) {
       try {
         let current = await verify(pid, true, remaining());
         // Never close a live client without a verified proof.
-        if (current && !pointer.proof) {
+        if (current && (!pointer.proof || pointer.error === 'user_active' || job.keep)) {
           pointer.cleanup = 'kept';
           break;
         }
         // The user may have typed into the same client during final flush.
-        while (pointer.proof && !job.keep && !keepOnBackground && current && ['working', 'unknown'].includes(current.agent_status)) {
+        while (pointer.proof && current && ['working', 'unknown'].includes(current.agent_status)) {
           if (remaining() === 0) {
             pointer.cleanup = 'kept';
             pointer.error ??= 'still_active';
@@ -373,9 +368,13 @@ export async function supervise(parent: Pane) {
           current = await verify(pid, true, remaining());
         }
         if (pointer.cleanup === 'kept') break;
-        if (current && (job.keep || keepOnBackground) && pid) {
-          pointer.cleanup = 'kept';
-        } else if (!current || (pointer.proof && ['idle', 'done'].includes(current.agent_status))) {
+        if (!current || (pointer.proof && ['idle', 'done'].includes(current.agent_status))) {
+          // A new prompt or a resumed task during final flush is not ours to close.
+          const proof = pointer.proof;
+          if (current && proof && (kind === 'agy' || kind === 'claude') && fileSize(proof.path) !== proof.end) {
+            const latest = await readTurn(pointer, proof);
+            if (latest.followUp || digest(latest.text) !== proof.answerHash) throw Error('user_active');
+          }
           await herdrWithTimeout(['pane', 'close', pointer.target.pane], remaining());
           pointer.cleanup = 'closed';
         } else {

@@ -62,9 +62,16 @@ test('turn delivery and safe cleanup have different acceptance criteria', async 
   turn(user, error, retry, stop);
   assert.equal(await reply(), 'answer');
 
+  for (const stopReason of ['aborted', 'error']) {
+    const failed = { ...assistant, stopReason };
+    const end = turn(user, failed);
+    await assert.rejects(reply(), { message: 'pi_turn_' + stopReason, failedEnd: end });
+    // A new turn during recheck invalidates even an explicit failure.
+    await assert.rejects(piReply(path, anchor, async () => turn(user, failed, user), 'p/m'), /pi_turn_unconfirmed/);
+  }
   for (const records of [
-    [user, error], [user, error, stop], [user, error, { ...retry, targetId: '0' }, stop],
-    [user, { ...assistant, stopReason: 'aborted' }], [user, { ...stop, model: 'other' }],
+    [user, error, stop], [user, error, { ...retry, targetId: '0' }, stop],
+    [user, { ...assistant, stopReason: 'aborted' }, stop], [user, { ...stop, model: 'other' }],
     [user, { role: 'system', content: 'unknown instruction' }, stop],
   ]) {
     const end = turn(...records);

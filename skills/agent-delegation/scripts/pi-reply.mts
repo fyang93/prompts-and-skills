@@ -9,6 +9,15 @@ const metadata = new Set(['usage', 'model_change', 'thinking_level_change', 'cus
 // Interactive Pi trims the submitted input. Never normalize internal whitespace or the answer.
 const promptHash = (text: string) => createHash('sha256').update(text.trim()).digest('hex').slice(0, 24);
 
+// Only a terminal failure validated against the entire turn permits cleanup without proof.
+export class PiReplyError extends Error {
+  readonly failedEnd?: number;
+  constructor(reason: string, failedEnd?: number) {
+    super(reason);
+    this.failedEnd = failedEnd;
+  }
+}
+
 function requireTurn(ok: unknown): asserts ok {
   if (!ok) throw new Error('pi_turn_unconfirmed');
 }
@@ -39,8 +48,7 @@ function matches(content: unknown, expected: string) {
   return typeof text === 'string' && promptHash(text) === expected;
 }
 
-// Failed, cancelled or oversized turns need no valid answer to be cleaned up.
-// Still reject a different prompt or a second turn (e.g. manual takeover).
+// Pin a boundary for explicit close only. Matching the prompt does not prove failure.
 export async function failedTurnEnd(path: string, anchor: string, requirePrompt = false) {
   const [start, expected] = anchor.slice(1).split('-');
   const before = lstatSync(path, { throwIfNoEntry: false });
@@ -69,10 +77,11 @@ export async function failedTurnEnd(path: string, anchor: string, requirePrompt 
   return after.size;
 }
 
-function answer(data: Buffer, expected: string, model?: string, followUp = false): string {
+function answer(data: Buffer, expected: string, model?: string, followUp = false) {
   requireTurn(data.at(-1) === 10);
   const records = new TextDecoder('utf-8', { fatal: true }).decode(data).slice(0, -1).split('\n');
-  let started = false, previous: string | undefined, result: string | undefined;
+  let started = false, previous: string | undefined;
+  let result: string | { failure: string } | undefined;
   let retry: string | undefined;
   let currentModel: string | undefined;
   for (const line of records) {
@@ -89,6 +98,7 @@ function answer(data: Buffer, expected: string, model?: string, followUp = false
       continue;
     }
     if (metadata.has(type)) continue;
+    if (type === 'custom_message') throw new PiReplyError('pi_custom_message');
     requireTurn(type === 'message' && result === undefined);
     const { role, content, stopReason } = message;
     if (!started && role === 'system') continue;
@@ -101,16 +111,24 @@ function answer(data: Buffer, expected: string, model?: string, followUp = false
     if (role === 'toolResult') continue;
     if (role === 'system' && content === '' &&
       (Array.isArray(message.toolsAdded) || Array.isArray(message.toolsRemoved))) continue;
+    requireTurn(role === 'assistant');
     if (model) requireTurn(message.provider + '/' + message.model === model);
-    if (role === 'assistant' && stopReason === 'toolUse') continue;
-    if (role === 'assistant' && stopReason === 'error') {
+    if (stopReason === 'toolUse') continue;
+    if (stopReason === 'error') {
       retry = id;
       continue;
     }
-    requireTurn(role === 'assistant' && stopReason === 'stop' && Array.isArray(content));
+    if (stopReason === 'aborted') {
+      result = { failure: 'pi_turn_aborted' };
+      continue;
+    }
+    if (stopReason === 'length') throw new PiReplyError('pi_turn_truncated');
+    requireTurn(stopReason === 'stop' && Array.isArray(content));
     requireTurn(content.every(p => p.type === 'thinking' || (p.type === 'text' && typeof p.text === 'string')));
     result = content.filter(p => p.type === 'text').map(p => p.text).join('');
   }
+  if (retry) return { failure: 'pi_turn_error' };
+  if (typeof result === 'object') return result;
   requireTurn(result && result.trim());
   if (followUp && model && currentModel !== undefined && currentModel !== model) throw Error('model_changed');
   return result;
@@ -124,7 +142,8 @@ export async function piReply(path: string, anchor: string, recheck: (end: numbe
   try {
     const before = fstatSync(fd);
     const length = before.size - offset;
-    requireTurn(before.isFile() && Number.isSafeInteger(offset) && offset >= 0 && length > 0 && length <= maxTurn);
+    requireTurn(before.isFile() && Number.isSafeInteger(offset) && offset >= 0 && length > 0);
+    if (length > maxTurn) throw new PiReplyError('pi_turn_too_large');
     if (offset > 0) {
       const boundary = Buffer.alloc(1);
       requireTurn(readSync(fd, boundary, 0, 1, offset - 1) === 1 && boundary[0] === 10);
@@ -136,6 +155,7 @@ export async function piReply(path: string, anchor: string, recheck: (end: numbe
     const after = lstatSync(path);
     requireTurn(after.dev === before.dev && after.ino === before.ino && after.size === before.size &&
       after.mtimeMs === before.mtimeMs && after.ctimeMs === before.ctimeMs);
+    if (typeof result !== 'string') throw new PiReplyError(result.failure, before.size);
     return result;
   } finally {
     closeSync(fd);

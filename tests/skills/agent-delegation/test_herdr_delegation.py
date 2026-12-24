@@ -260,7 +260,7 @@ fi
         self.assertEqual(results[1]["status"], "unconfirmed")
         self.assertNotIn("result", results[1])
 
-    def test_unreadable_answer_does_not_leave_a_pane(self):
+    def test_unreadable_answer_keeps_the_pane_until_explicit_close(self):
         # Fault-inject only the decoder in a private installation; no edits to
         # real sessions and no test-only flags in the production launcher.
         with tempfile.TemporaryDirectory() as tmp:
@@ -274,11 +274,17 @@ fi
             job = json.loads(subprocess.check_output([
                 scripts / "delegate", "run", "--async", "--task", "Briefly acknowledge the decoder probe.", *PI_ARGS,
             ], timeout=60))
+            try:
+                result = self.call("collect", job["receipt"], code=1)
+                self.assertEqual(result["status"], "unconfirmed")
+                self.assertEqual(result["reason"], "reply_unverified")
+                self.assertEqual(result["cleanup"], "kept")
+                self.assertNotIn("result", result)
+                self.assertIn(job["pane"], {p["pane_id"] for p in snapshot()["panes"]})
+                self.assertIn(job["receipt"], [row["receipt"] for row in self.call("pending")])
+            finally:
+                self.call("close", job["receipt"])
             self.wait_closed(job["pane"])
-            result = self.call("collect", job["receipt"], code=1)
-            self.assertEqual(result["status"], "unconfirmed")
-            self.assertEqual(result["cleanup"], "recovered")
-            self.assertNotIn("result", result)
 
     recovery_task = "Briefly acknowledge the recovery probe."
 
