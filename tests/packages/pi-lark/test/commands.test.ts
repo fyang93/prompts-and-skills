@@ -93,7 +93,7 @@ test("failed resets and model changes reply in-chat and leave the worker and pic
       async close() {},
     },
   });
-  const click = () => bot.handleModelCardAction("picker", "chat_ou_user", "ou_user", { action: "set_model", key: "p/fast" });
+  const click = () => bot.handleCardAction("picker", "chat_ou_user", "ou_user", { action: "set_model", key: "p/fast" });
   try {
     await bot.start();
     await bot.receive(message("work", "hello"));
@@ -143,7 +143,7 @@ test("a failed /new or /model after pane closure drops the channel but keeps the
       assert.equal(interrupts, 0);
       assert.equal(transport.sent.at(-1), "当前没有会话。");
     }
-    await bot.handleModelCardAction("picker", "chat_ou_user", "ou_user", { action: "set_model", key: "p/fast" });
+    await bot.handleCardAction("picker", "chat_ou_user", "ou_user", { action: "set_model", key: "p/fast" });
     assert(selected);
   } finally { await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });
@@ -162,7 +162,7 @@ test("/new invalidates old model cards including queued clicks without affecting
     onStatus() { if (bot.status.queued === 2) enqueued(); },
     workers: { async open() { throw Error("not a prompt"); }, async close() {},
       async reset() { begin(); await gate; }, async setModel(key) { changed.push(key); } } });
-  const click = (id: string, who: string) => bot.handleModelCardAction(id, "chat_" + who, who, { action: "set_model", key: "p/fast" });
+  const click = (id: string, who: string) => bot.handleCardAction(id, "chat_" + who, who, { action: "set_model", key: "p/fast" });
   try {
     await bot.start();
     for (const who of ["ou_a", "ou_b"]) { await bot.receive(message(who, "/model", who)); await bot.drain(); }
@@ -197,7 +197,7 @@ test("queued model callbacks wait for handoff and recheck revoked authorization"
   try {
     await bot.start(); await bot.receive(message("picker", "/model", "ou_owner000")); await bot.drain();
     await bot.receive(message("busy", "work", "ou_owner000")); await started;
-    const action = bot.handleModelCardAction("picker", "chat_ou_owner000", "ou_owner000", { action: "set_model", key: "p/fast" });
+    const action = bot.handleCardAction("picker", "chat_ou_owner000", "ou_owner000", { action: "set_model", key: "p/fast" });
     await Promise.race([queued, action]);
     assert.equal(bot.status.queued, 2, "the callback shares the chat's handoff queue");
     await updateConfig(stateDir, (draft) => { draft.allowlist = []; });
@@ -227,22 +227,22 @@ test("model cards require a live listener, an authorized operator and the correc
     await bot.receive(message("private", "/model", "ou_owner000"));
     await bot.drain();
     for (const operator of [undefined, "ou_unknown"]) {
-      await bot.handleModelCardAction("card_1", "oc_group", operator, choose);
-      await bot.handleModelCardAction("card_1", "oc_group", operator, { action: "providers" });
+      await bot.handleCardAction("card_1", "oc_group", operator, choose);
+      await bot.handleCardAction("card_1", "oc_group", operator, { action: "providers" });
     }
-    await bot.handleModelCardAction("card_1", "oc_other", "ou_owner000", choose);
+    await bot.handleCardAction("card_1", "oc_other", "ou_owner000", choose);
     assert.equal(cards, 2);
     assert.equal(changes, 0); assert.equal(updates, 0);
     await updateConfig(stateDir, (draft) => { draft.allowlist.push("ou_member000"); });
-    await bot.handleModelCardAction("card_2", "chat_ou_owner000", "ou_member000", choose);
+    await bot.handleCardAction("card_2", "chat_ou_owner000", "ou_member000", choose);
     assert.equal(changes, 0, "authorized users still cannot change somebody else's private session");
-    await bot.handleModelCardAction("card_1", "oc_group", "ou_member000", choose);
+    await bot.handleCardAction("card_1", "oc_group", "ou_member000", choose);
     assert.equal(changes, 1, "an authorized group member may change the shared model");
     await updateConfig(stateDir, (draft) => { draft.allowlist = ["ou_member000"]; });
-    await bot.handleModelCardAction("card_2", "chat_ou_owner000", "ou_owner000", choose);
+    await bot.handleCardAction("card_2", "chat_ou_owner000", "ou_owner000", choose);
     assert.equal(changes, 1, "revocation also applies to old cards");
     await bot.stop();
-    await bot.handleModelCardAction("card_1", "oc_group", "ou_member000", choose);
+    await bot.handleCardAction("card_1", "oc_group", "ou_member000", choose);
     assert.equal(changes, 1, "a stopped listener cannot act on an old callback");
   } finally { await bot.stop(); await rm(stateDir, { recursive: true, force: true }); }
 });

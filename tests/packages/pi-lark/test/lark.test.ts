@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import * as ActualLark from "@larksuiteoapi/node-sdk";
 import { LarkTransport, type LarkSdk } from "../../../../packages/pi-lark/src/lark.ts";
+import { ApprovalCards } from "../../../../packages/pi-lark/src/approval.ts";
 import { BotController } from "../../../../packages/pi-lark/src/controller.ts";
 import { readConfigSnapshot, validateConfig, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
 import type { BotConfigV1, BotConfigV2, IncomingMessage } from "../../../../packages/pi-lark/src/types.ts";
@@ -14,6 +15,7 @@ const config: BotConfigV1 = { version: 1, brand: "lark", appId: "cli_123", appSe
 
 function fakeSdk() {
   let handler: ((event: unknown) => Promise<void>) | undefined;
+  let action: ((event: unknown) => Promise<void>) | undefined;
   let clientOptions: any;
   const calls: { create: any[]; reply: any[]; patch: any[]; get: any[]; resource: any[]; uploads: any[]; start: number; close: any[]; http: any[] } = {
     create: [], reply: [], patch: [], get: [], resource: [], uploads: [], start: 0, close: [], http: [],
@@ -41,7 +43,7 @@ function fakeSdk() {
     im = { v1: { message: api, messageResource, file } };
     async request(payload: any) { assert.equal(payload.url, "/open-apis/bot/v3/info"); return { code: 0, bot: { open_id: "ou_bot" } }; }
   }
-  class EventDispatcher { constructor(_options?: any) {} register(handles: any) { handler = handles["im.message.receive_v1"]; } }
+  class EventDispatcher { constructor(_options?: any) {} register(handles: any) { handler = handles["im.message.receive_v1"]; action = handles["card.action.trigger"]; } }
   class WSClient {
     constructor(options: any) { callbacks = options; }
     async start(_options: any) { calls.start++; started(); }
@@ -54,10 +56,44 @@ function fakeSdk() {
   return {
     sdk: { Client, EventDispatcher, WSClient, defaultHttpInstance, Domain: { Feishu: "feishu", Lark: "lark" } } as unknown as LarkSdk,
     calls, api, cardkit, messageResource, file, clientOptions: () => clientOptions, emit: async (event: unknown) => handler?.(event),
+    action: async (event: unknown) => action?.(event),
     ready: async () => { await startEvent; callbacks.onReady?.(); }, error: () => callbacks.onError?.(),
     reconnecting: () => callbacks.onReconnecting?.(), reconnected: () => callbacks.onReconnected?.(),
   };
 }
+
+test("approval uses card.action.trigger operator, message and chat, not IDs in the button", { timeout: 3000 }, async () => {
+  const fake = fakeSdk(), transport = new LarkTransport(config, undefined, fake.sdk);
+  const approvals = new ApprovalCards();
+  transport.setCardActionHandler(async (...args) => { approvals.handle(...args); });
+  let executions = 0;
+  const result = approvals.run(transport, { chat: "oc_1", sender: "ou_one", title: "确认删除", button: "确认", details: "File" },
+    new AbortController().signal, async () => { executions++; return { status: "已删除", text: "done" }; });
+  await new Promise(resolve => setImmediate(resolve));
+  const sent = JSON.parse(fake.calls.create[0].data.content);
+  const value = sent.body.elements.find((el: any) => el.type === "danger").behaviors[0].value;
+  const click = (id: string) => fake.action({ operator: { open_id: id },
+    context: { open_message_id: "out-1", open_chat_id: "oc_1" }, action: { value: { ...value, operatorId: "ou_one" } } });
+  await click("ou_other");
+  assert.equal(executions, 0);
+  await click("ou_one");
+  assert.equal(await result, "done");
+  assert.equal(executions, 1);
+  assert.match(fake.calls.patch[0].data.content, /已删除/);
+});
+
+test("unanswered approval expires without a click and removes buttons", async t => {
+  const fake = fakeSdk(), transport = new LarkTransport(config, undefined, fake.sdk);
+  const approvals = new ApprovalCards();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const result = approvals.run(transport, { chat: "oc_1", sender: "ou_one", title: "确认", button: "确认", details: "File" },
+    new AbortController().signal, async () => assert.fail("expired operation executed"));
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(120_001);
+  await assert.rejects(result, /超时/);
+  assert.match(fake.calls.patch[0].data.content, /超时/);
+  assert.doesNotMatch(fake.calls.patch[0].data.content, /button/);
+});
 
 test("native reply uses one entity and ordered full snapshots through explicit close", async () => {
   const fake = fakeSdk(), calls: any[] = [];

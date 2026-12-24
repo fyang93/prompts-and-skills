@@ -47,8 +47,13 @@ async function fixture(settings: Record<string, string> = {}) {
 test("workspace IPC binds a group sender to a live controller delivery, not worker claims", { timeout: 6000 }, async () => {
   const f = await fixture();
   const seen: string[] = [];
-  const workers = new HerdrWorkers({ ...f.options, onRequest: async (key, request) => {
-    if (request.action === "workspace") seen.push(key + "/" + request.senderId);
+  let lifetime: AbortSignal | undefined;
+  const workers = new HerdrWorkers({ ...f.options, onRequest: async (key, request, signal) => {
+    if (request.action === "workspace") {
+      seen.push(key + "/" + request.senderId);
+      lifetime = signal;
+      if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    }
     return { ok: true, text: "ok" };
   } });
   try {
@@ -59,6 +64,7 @@ test("workspace IPC binds a group sender to a live controller delivery, not work
       { userId: "ou_actual", chatId: "oc_test", chatType: "group" });
     await done;
     assert.deepEqual(seen, ["group:oc_test/ou_actual"]);
+    assert.ok(lifetime?.aborted, "local takeover releases the pending workspace call");
   } finally { await workers.close(); await f.cleanup(); }
 });
 

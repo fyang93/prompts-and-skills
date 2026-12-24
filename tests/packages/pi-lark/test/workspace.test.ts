@@ -25,6 +25,21 @@ async function fixture(t: TestContext, replies: unknown[] = []) {
   const save = () => writePrivateJson(join(stateDir, "config.json"), config);
   await save();
   const sent: { chat: string; text: string }[] = [];
+  const cards: { chat: string; id: string; card: any }[] = [];
+  const updates = new Map<string, string>();
+  const journal = join(stateDir, "deletes");
+  const titleFile = join(stateDir, "title");
+  await writeFile(journal, "");
+  await writeFile(titleFile, "权限测试文档");
+  const deletes = () => readFile(journal, "utf8");
+  const nextCard = async (index = 0) => {
+    for (let attempt = 0; !cards[index] && attempt < 400; attempt++) await new Promise(r => setTimeout(r, 10));
+    const card = cards[index];
+    assert.ok(card, "expected confirmation card");
+    const buttons = card.card.body.elements.filter((element: any) => element.tag === "button");
+    assert.equal(buttons.length, 2);
+    return { ...card, confirm: buttons[0].behaviors[0].value, cancel: buttons[1].behaviors[0].value };
+  };
   const calls: { url: string; init: RequestInit }[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     calls.push({ url, init });
@@ -37,9 +52,14 @@ async function fixture(t: TestContext, replies: unknown[] = []) {
     transport: {
       async start() {}, async stop() {}, async tenantToken() { return "private_bot"; },
       async send(chat, text) { sent.push({ chat, text }); return "message"; },
+      async sendCard(chat, card) {
+        const id = "card-" + cards.length;
+        cards.push({ chat, id, card }); return id;
+      },
+      async updateCard(id, card) { updates.set(id, JSON.stringify(card)); },
       async startStream() { return { async update() {}, async close() {} }; },
     },
-    workers: { async open() { return { async run() {}, async close() {} }; }, async close() {} },
+    workers: { async open() { return { async run() {}, async close() {} }; }, async close() {}, async reset() {} },
   });
   const env = { ...process.env };
   t.after(async () => {
@@ -57,6 +77,20 @@ async function fixture(t: TestContext, replies: unknown[] = []) {
   // Exercise lazy install and the actual subprocess environment without a network.
   const cli = `#!${process.execPath}
 const e = process.env;
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "drive" && args[1] === "metas" && args[2] === "batch_query") {
+  const doc = JSON.parse(args[args.indexOf("--data") + 1]).request_docs[0];
+  if (doc.doc_token === "wrong") doc.doc_token = "different";
+  console.log(JSON.stringify({ok:true,data:{metas:[{...doc,title:fs.readFileSync(${JSON.stringify(titleFile)}, "utf8")}]}}));
+  process.exit(0);
+}
+if (args[0] === "drive" && args[1] === "+delete" && !args.includes("--dry-run")) {
+  fs.appendFileSync(${JSON.stringify(journal)}, JSON.stringify({args,identity:e.LARKSUITE_CLI_STRICT_MODE})+"\\n");
+  const file_token = args[args.indexOf("--file-token")+1];
+  console.log(JSON.stringify({ok:true,data:{deleted:file_token!=="async",file_token,type:args[args.indexOf("--type")+1]}}));
+  process.exit(0);
+}
 if (process.argv.includes("oversize")) { console.log("x".repeat(100000)); }
 if (process.argv.includes("confirm")) {
   console.error(JSON.stringify({error:{type:"confirmation_required"}}));
@@ -97,7 +131,7 @@ fs.writeFileSync(root + "bin/lark-cli", ${JSON.stringify(cli)}, {mode:0o700});`,
   await controller.drain();
   const run = (key: string, senderId: string, command: { args: string[]; userScopes?: string[] }, signal?: AbortSignal) =>
     controller.handleWorkerRequest(key, { action: "workspace", senderId, ...command }, signal);
-  return { calls, sent, run, save, config, personal, controller };
+  return { calls, sent, run, save, config, personal, controller, cards, nextCard, updates, deletes, titleFile };
 }
 
 test("workspace: bot only in groups, isolated native CLI, no inherited login or CLI management", async t => {
@@ -126,6 +160,98 @@ test("workspace: bot only in groups, isolated native CLI, no inherited login or 
   assert.match(partial.text, /部分成功.*\n.*item1/);
   assert.doesNotMatch(partial.text, /private|time zone warning/);
 });
+
+const removeDoc = (id = "docxABC") => ({ args: ["drive", "+delete", "--file-token", id, "--type", "docx"] });
+
+test("workspace: Luna's --yes and broad scope cannot skip a sender-bound one-shot personal delete", async t => {
+  const scopes = "space:document:delete drive:drive.metadata:readonly";
+  const f = await fixture(t, [device, { ...token, scope: scopes }, account("ou_a")]);
+  const command = { args: [...removeDoc().args, "--yes", "--format", "json"], userScopes: ["drive:drive"] };
+  const result = f.run("ou_a", "ou_a", command);
+  const card = await f.nextCard();
+  assert.equal((f.calls[0].init.body as URLSearchParams).get("scope"), scopes);
+  assert.equal(card.chat, "dm-ou_a");
+  assert.match(JSON.stringify(card.card), /权限测试文档.*docxABC.*个人账号/);
+  assert.doesNotMatch(JSON.stringify(card.card), /private_|drive:drive|--yes/);
+  assert.deepEqual(Object.keys(card.confirm).sort(), ["action", "approval"]);
+  const click = f.controller.handleCardAction.bind(f.controller);
+  await click(card.id, card.chat, "ou_admin", card.confirm);
+  await click(card.id, card.chat, undefined, card.confirm);
+  await click(card.id, "oc_group", "ou_a", card.confirm);
+  await click("other-message", card.chat, "ou_a", card.confirm);
+  await click(card.id, card.chat, "ou_a", { ...card.confirm, approval: "forged" });
+  assert.equal(await f.deletes(), "");
+  command.args[3] = "swapped";
+  const approve = () => click(card.id, card.chat, "ou_a", { ...card.confirm, target: "swapped" });
+  await Promise.all([approve(), approve()]);
+  assert.equal((await result).ok, true);
+  await approve();
+  assert.deepEqual(JSON.parse(await f.deletes()), { args: [...removeDoc().args, "--yes"], identity: "user" });
+  assert.match(f.updates.get(card.id)!, /已删除/);
+  assert.doesNotMatch(f.updates.get(card.id)!, /button/);
+});
+
+test("workspace: two group deletions have distinct approvals; others cannot approve or cancel", async t => {
+  const f = await fixture(t);
+  const run = (file: string) => f.run("group:oc_group", "ou_a", removeDoc(file));
+  const first = run("one"), a = await f.nextCard();
+  const second = run("async"), b = await f.nextCard(1);
+  assert.match(JSON.stringify(a.card), /机器人/);
+  const click = f.controller.handleCardAction.bind(f.controller);
+  await click(a.id, a.chat, "ou_b", a.confirm);
+  await click(b.id, b.chat, "ou_admin", b.cancel);
+  await click(a.id, a.chat, "ou_a", b.confirm);
+  await click(a.id, a.chat, "ou_a", a.cancel);
+  assert.match((await first).text, /已取消/);
+  await click(a.id, a.chat, "ou_a", a.confirm);
+  assert.equal(await f.deletes(), "");
+  await click(b.id, b.chat, "ou_a", b.confirm);
+  assert.equal((await second).ok, true);
+  assert.match(f.updates.get(b.id)!, /尚未确认完成/);
+  assert.deepEqual(JSON.parse(await f.deletes()), { args: [...removeDoc("async").args, "--yes"], identity: "bot" });
+});
+
+test("workspace: invalid targets and changes after the prompt fail closed", async t => {
+  const f = await fixture(t);
+  for (const args of [
+    removeDoc("wrong").args, removeDoc("@file").args, [...removeDoc().args, "--file-token=hidden"],
+    [...removeDoc().args, "--type=folder"], ["drive", "+delete", "--file-token=folder", "--type=folder"],
+    [...removeDoc().args, "--jq", "."], ["drive", "files", "delete", "--yes"], ["task", "delete", "--yes"],
+  ]) assert.equal((await f.run("ou_a", "ou_a", { args })).ok, false);
+  assert.equal(f.cards.length, 0);
+  const pending = f.run("ou_a", "ou_a", removeDoc());
+  const card = await f.nextCard();
+  await writeFile(f.titleFile, "different");
+  await f.controller.handleCardAction(card.id, card.chat, "ou_a", card.confirm);
+  assert.match((await pending).text, /变化/);
+  assert.equal(await f.deletes(), "");
+});
+
+for (const reason of ["timeout", "stop", "new", "revoke", "disconnect", "shutdown"]) {
+  test("workspace: stale delete approval rejected after " + reason, { timeout: 6000 }, async t => {
+    const f = await fixture(t);
+    const abort = new AbortController();
+    const pending = f.run("ou_a", "ou_a", removeDoc(), abort.signal);
+    const card = await f.nextCard();
+    if (reason === "timeout") {
+      const future = Date.now() + 121_000;
+      t.mock.method(Date, "now", () => future);
+    } else if (reason === "revoke") {
+      f.config.allowlist = []; await f.save();
+    } else if (reason === "disconnect") abort.abort();
+    else if (reason === "shutdown") await f.controller.stop();
+    else {
+      await f.controller.receive({ id: reason, userId: "ou_a", chatId: card.chat, chatType: "p2p", text: "/" + reason });
+      await f.controller.drain();
+    }
+    await f.controller.handleCardAction(card.id, card.chat, "ou_a", card.confirm);
+    const result = await pending;
+    assert.equal(result.ok, false);
+    if (reason === "timeout") assert.match(result.text, /超时/);
+    assert.doesNotMatch(f.updates.get(card.id)!, /button/);
+    assert.equal(await f.deletes(), "");
+  });
+}
 
 test("workspace: default agenda uses the DM user's read-only grant, never an empty bot calendar", async t => {
   const f = await fixture(t, [device, { ...token, scope: "auth:user.id:read " + scope }, account("ou_a")]);
