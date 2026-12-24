@@ -39,14 +39,14 @@ npx pibuff@latest update -y
 
 | Extension | Purpose | Install |
 | --- | --- | --- |
+| [pi-browse](https://github.com/norepfy/pi-browse) | Signed-in Chrome access ([trust boundary](https://github.com/norepfy/pi-browse#readme)) | `pi install git:github.com/norepfy/pi-browse` |
 | [pi-codex-plan](https://github.com/norepfy/pi-codex-plan) | Codex limits and resets | `pi install git:github.com/norepfy/pi-codex-plan` |
-| [pi-goal](https://github.com/norepfy/pi-goal) | Run a goal with `/goal`, Esc to stop | `pi install git:github.com/norepfy/pi-goal` |
+| [pi-compact](https://github.com/norepfy/pi-compact) | Local checkpoints and recall for long sessions (no model calls) | `pi install git:github.com/norepfy/pi-compact` |
 | [pi-flex-footer](https://github.com/norepfy/pi-flex-footer) | Responsive terminal footer | `pi install git:github.com/norepfy/pi-flex-footer` |
-| [pi-wake](https://github.com/norepfy/pi-wake) | Timers and background events (Python 3.8+) | `pi install git:github.com/norepfy/pi-wake` |
+| [pi-goal](https://github.com/norepfy/pi-goal) | Run a goal with `/goal`, Esc to stop | `pi install git:github.com/norepfy/pi-goal` |
 | [pi-lark-bot](https://github.com/norepfy/pi-lark-bot) | Feishu / Lark bot (trusted projects only) | `pi install --local git:github.com/norepfy/pi-lark-bot` |
 | [pi-search](https://github.com/norepfy/pi-search) | Search the web and read pages and PDFs | `pi install git:github.com/norepfy/pi-search` |
-| [pi-browse](https://github.com/norepfy/pi-browse) | Signed-in Chrome access ([trust boundary](https://github.com/norepfy/pi-browse#readme)) | `pi install git:github.com/norepfy/pi-browse` |
-| [pi-compact](https://github.com/norepfy/pi-compact) | Local checkpoints and recall for long sessions (no model calls) | `pi install git:github.com/norepfy/pi-compact` |
+| [pi-wake](https://github.com/norepfy/pi-wake) | Timers and background events (Python 3.8+) | `pi install git:github.com/norepfy/pi-wake` |
 
 To install a single skill without `pibuff`: `bunx skills add norepfy/pi-buff --skill transcribe` (or `npx skills ...`).
 
