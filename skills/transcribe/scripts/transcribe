@@ -15,6 +15,7 @@ import ctypes.util
 import difflib
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -306,12 +307,36 @@ def resolve_libopus(value: str | None) -> str | None:
     return None
 
 
+def probe_audio_duration(media: Path, timeout: float) -> float | None:
+    """Only compare against an unambiguous audio track, never the video duration."""
+    if timeout <= 0:
+        return None
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+             "stream=start_time,duration:stream_tags=duration", "-of", "json", "-i", str(media)],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=min(timeout, 10),
+        )
+        # With multiple tracks ffmpeg's automatic selection may not be the first.
+        (track,) = json.loads(result.stdout)["streams"]
+        if "duration" in track:
+            duration = float(track["duration"])
+        else:
+            # Matroska's DURATION tag records the end timestamp.
+            hours, minutes, seconds = track["tags"]["DURATION"].split(":")
+            duration = int(hours) * 3600 + int(minutes) * 60 + float(seconds) - float(track.get("start_time", 0))
+        return duration if math.isfinite(duration) and duration > 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, OverflowError):
+        return None
+
+
 def extract_pcm(media: Path, ffmpeg: str, timeout: float = FFMPEG_TIMEOUT_SECONDS) -> bytes:
+    deadline = time.monotonic() + timeout
     command = [
         ffmpeg,
         "-hide_banner",
         "-loglevel",
-        "error",
+        "level+warning",
         "-i",
         str(media),
         "-vn",
@@ -337,11 +362,26 @@ def extract_pcm(media: Path, ffmpeg: str, timeout: float = FFMPEG_TIMEOUT_SECOND
             raise
     except OSError as exc:
         raise TranscriptionError(f"启动 ffmpeg 失败: {exc}") from exc
+    diagnostics = stderr.decode("utf-8", errors="replace").strip()
     if process.returncode != 0:
-        error = stderr.decode("utf-8", errors="replace").strip()
-        raise TranscriptionError(f"ffmpeg 提取音频失败: {error or process.returncode}")
+        raise TranscriptionError(f"ffmpeg 提取音频失败: {diagnostics or process.returncode}")
     if not stdout:
         raise TranscriptionError("媒体文件中没有可读取的音频")
+
+    actual = len(stdout) / PCM_BYTES_PER_SECOND
+    expected = None
+    if "estimating duration from bitrate" not in diagnostics.lower():
+        expected = probe_audio_duration(media, deadline - time.monotonic())
+    # Allow for codec delay, padding and rounding at packet boundaries.
+    if expected is not None and expected - actual > 0.5:
+        raise TranscriptionError(f"音频提取不完整：PCM 仅 {actual:.2f} 秒，源音轨约 {expected:.2f} 秒")
+    decode_error = re.search(r"\[error\]|error while decoding|error submitting packet to decoder", diagnostics, re.IGNORECASE)
+    if re.search(r"partial file|file ended prematurely", diagnostics, re.IGNORECASE) or (expected is None and decode_error):
+        raise TranscriptionError(f"ffmpeg 报告文件截断或解码错误，音频可能缺失: {diagnostics[:512]}")
+    if expected is None:
+        report_progress("请核对: 无可靠源音轨时长，无法确认提取完整性")
+    if decode_error or re.search(r"corrupt|truncat|decoding error", diagnostics, re.IGNORECASE):
+        report_progress("请核对: ffmpeg 报告数据损坏，可能有音频缺失")
     return stdout
 
 
@@ -750,7 +790,7 @@ def main() -> int:
         print(f"完成: {output}")
         seconds, millis = divmod(len(pcm) * 1000 // PCM_BYTES_PER_SECOND, 1000)
         end = format_timestamp(seconds) + (f".{millis:03d}" if millis else "")
-        print(f"音频覆盖范围: 00:00:00 - {end}（{len(records)}/{total_segments} 段，时间为近似值）")
+        print(f"已提取 PCM 覆盖范围: 00:00:00 - {end}（{len(records)}/{total_segments} 段，时间为近似值）")
         for record in records:
             if not record["raw_text"].strip():
                 print(f"请核对: 第 {record['index']} 段无文本")

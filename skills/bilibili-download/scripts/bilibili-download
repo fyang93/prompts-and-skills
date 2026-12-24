@@ -166,6 +166,35 @@ def probe_size(urls: list[str], page_url: str, cookie: str | None) -> int:
     return read_response(urls, headers, read_size)
 
 
+def validate_mp4(path: Path, size: int) -> None:
+    """Check the top-level MP4 boxes without loading the media payload."""
+    missing = {b"ftyp", b"moov", b"mdat"}
+    with path.open("rb") as stream:
+        while stream.tell() < size:
+            start = stream.tell()
+            header = stream.read(8)
+            length = int.from_bytes(header[:4], "big")
+            kind = header[4:]
+            if length == 1:  # extended size
+                length = int.from_bytes(stream.read(8), "big")
+                if length < 16:
+                    raise DownloadError("MP4 扩展块长度无效")
+            elif length == 0:  # last box extends to EOF
+                length = size - start
+            end = start + length
+            if len(header) != 8 or not stream.tell() <= end <= size:
+                raise DownloadError("下载内容不是完整的 MP4 文件")
+            payload = end - stream.tell()
+            if kind == b"ftyp":
+                if payload < 8 or not re.fullmatch(rb"isom|iso[2-9]|mp4[12]|avc1|M4V ", stream.read(4)):
+                    raise DownloadError("下载内容不是支持的 MP4 格式，请使用 ffmpeg 工具")
+            if payload:
+                missing.discard(kind)
+            stream.seek(end)
+    if missing:
+        raise DownloadError("下载内容缺少 MP4 文件类型、影片信息或媒体数据")
+
+
 def download_parallel(
     urls: list[str],
     output: Path,
@@ -245,6 +274,7 @@ def download_parallel(
             print()
         if completed != size or part.stat().st_size != size:
             raise DownloadError("下载文件大小不符")
+        validate_mp4(part, size)
         if force:
             os.replace(part, output)
         else:
@@ -288,18 +318,19 @@ def main() -> int:
         if args.workers < 1 or args.chunk_size_mib < 1:
             raise DownloadError("--workers 和 --chunk-size-mib 必须为正数")
         video_kind, video_id = identify_video(args.url)
-        parsed = urlparse(args.url)
+        requested_page = args.page
+        if requested_page is None:
+            values = parse_qs(urlparse(args.url).query, keep_blank_values=True).get("p", ["1"])
+            if len(values) != 1 or not re.fullmatch(r"[0-9]+", values[0]):
+                raise DownloadError("分 P 参数 p 必须是单个正整数")
+            requested_page = int(values[0])
+        if requested_page < 1:
+            raise DownloadError("分 P 必须从 1 开始")
         reference = f"av{video_id}" if video_kind == "aid" else video_id
         page_url = f"https://www.bilibili.com/video/{reference}/"
         cookie = args.cookie
         pages = get_pages(video_kind, video_id, page_url, cookie)
-        requested_page = args.page
-        if requested_page is None:
-            try:
-                requested_page = int(parse_qs(parsed.query).get("p", ["1"])[0])
-            except ValueError:
-                requested_page = 1
-        if requested_page < 1 or requested_page > len(pages):
+        if requested_page > len(pages):
             raise DownloadError(f"分 P 不存在：共有 {len(pages)} 个分 P")
         page = pages[requested_page - 1]
         cid = int(page["cid"])
@@ -313,7 +344,11 @@ def main() -> int:
             if playurl.get("dash"):
                 raise DownloadError("该清晰度只提供 DASH 音视频流；当前工具需要 ffmpeg 才能合并，暂未下载。请降低 --quality 或安装 yt-dlp/ffmpeg。")
             raise DownloadError("Bilibili 没有返回可下载的媒体地址，可能需要登录或视频无权访问")
-        size = int((playurl.get("durl") or [{}])[0].get("size") or 0)
+        entry = durl_entries[0]
+        for declared in (playurl.get("format"), entry.get("format")):
+            if declared and not re.fullmatch(r"(?:hd)?mp4(?:_?[0-9]+)?", declared, re.IGNORECASE):
+                raise DownloadError("当前工具仅支持单段渐进式 MP4，请使用 ffmpeg 工具处理其他格式")
+        size = int(entry.get("size") or 0)
         if size <= 0:
             size = probe_size(urls, page_url, cookie)
         actual_quality = int(playurl.get("quality") or args.quality)

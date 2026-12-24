@@ -3,6 +3,8 @@ import json
 import importlib.machinery
 import importlib.util
 import io
+import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -31,6 +33,49 @@ class OverlapTests(unittest.TestCase):
 
 
 class FfmpegTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires local ffmpeg and ffprobe")
+    def test_incomplete_audio_is_rejected_even_on_successful_decode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for ext, options in (("m4a", ["-c:a", "aac", "-movflags", "+faststart"]), ("mkv", ["-c:a", "pcm_s16le"])):
+                with self.subTest(ext=ext):
+                    media = Path(directory) / f"silence.{ext}"
+                    subprocess.run(
+                        ["ffmpeg", "-v", "error", "-f", "s16le", "-ar", "16000", "-ac", "1", "-i", "pipe:0", *options, media],
+                        input=bytes(120 * module.PCM_BYTES_PER_SECOND), check=True, timeout=10,
+                    )
+                    pcm = module.extract_pcm(media, "ffmpeg")
+                    self.assertAlmostEqual(len(pcm) / module.PCM_BYTES_PER_SECOND, 120, delta=0.1)
+                    data = bytearray(media.read_bytes())
+                    if ext == "m4a":
+                        # Keep the faststart index intact; cut only the media payload in half.
+                        del data[(data.index(b"mdat") + 4 + len(data)) // 2:]
+                    else:
+                        third = len(data) // 3
+                        data[third:2 * third] = bytes(third)
+                    media.write_bytes(data)
+                    with self.assertRaises(module.TranscriptionError):
+                        module.extract_pcm(media, "ffmpeg")
+
+    def test_duration_check_does_not_depend_on_decode_errors(self):
+        pcm = bytes(module.PCM_BYTES_PER_SECOND)
+        with patch.object(module.subprocess, "Popen") as ffmpeg, patch.object(module.subprocess, "run") as probe:
+            ffmpeg.return_value.returncode = 0
+            ffmpeg.return_value.communicate.return_value = pcm, b""
+            probe.return_value.stdout = b'{"streams":[{"duration":"10"}]}'
+            with self.assertRaisesRegex(module.TranscriptionError, "1.00.*10.00"):
+                module.extract_pcm(Path("media"), "ffmpeg")
+            # A longer video is not evidence of missing audio.
+            probe.return_value.stdout = b'{"streams":[{"duration":"1.02"}],"format":{"duration":"10"}}'
+            ffmpeg.return_value.communicate.return_value = pcm, b"[warning] Guessed Channel Layout: mono"
+            self.assertEqual(module.extract_pcm(Path("media"), "ffmpeg"), pcm)
+
+    def test_premature_eof_is_rejected_without_duration(self):
+        with patch.object(module.subprocess, "Popen") as ffmpeg, patch.object(module, "probe_audio_duration", return_value=None):
+            ffmpeg.return_value.returncode = 0
+            ffmpeg.return_value.communicate.return_value = b"pcm", b"[warning] File ended prematurely"
+            with self.assertRaisesRegex(module.TranscriptionError, "截断"):
+                module.extract_pcm(Path("media"), "ffmpeg")
+
     def test_extract_pcm_reaps_mock_ffmpeg(self):
         with tempfile.TemporaryDirectory() as directory:
             ffmpeg = Path(directory) / "ffmpeg"
@@ -38,7 +83,10 @@ class FfmpegTests(unittest.TestCase):
             ffmpeg.chmod(0o755)
             video = Path(directory) / "video.mp4"
             video.write_bytes(b"not used")
-            self.assertEqual(module.extract_pcm(video, str(ffmpeg), timeout=2), b"pcm")
+            stdout = io.StringIO()
+            with patch.object(module.subprocess, "run", side_effect=FileNotFoundError()), contextlib.redirect_stdout(stdout):
+                self.assertEqual(module.extract_pcm(video, str(ffmpeg), timeout=2), b"pcm")
+            self.assertIn("无法确认", stdout.getvalue())
 
 
 class ProgressTests(unittest.TestCase):
@@ -427,7 +475,7 @@ class CheckpointTests(unittest.TestCase):
             output = Path(directory) / "video.txt"
             result, stdout, _, _ = self.invoke_main(directory, output, ["第一段", "", "末段"])
             self.assertEqual(result, 0)
-            self.assertIn("覆盖范围: 00:00:00 - 00:00:24", stdout)
+            self.assertIn("PCM 覆盖范围: 00:00:00 - 00:00:24", stdout)
             self.assertIn("3/3 段", stdout)
             self.assertIn("第 2 段无文本", stdout)
             self.assertIn("重叠", stdout)
