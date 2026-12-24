@@ -1,34 +1,49 @@
-# pi-buff
+<p align="center">
+  <a href="assets/pi-buff.png"><img src="assets/pi-buff.svg" width="144" height="144" alt="Pi power-up potion"></a>
+</p>
 
-[简体中文](README.zh.md)
+<h1 align="center">pi-buff</h1>
 
-An index of [Pi](https://pi.dev/) extensions, skills, and prompts (tested in Pi only).
+<p align="center">
+  Extensions, skills, and prompts for long-running tasks in <a href="https://pi.dev/">Pi</a>.<br>
+  <a href="README.zh.md">简体中文</a>
+</p>
 
-> [!IMPORTANT]
-> Do not install `pi-buff` with `pi install` — it is not a Pi package. Use `pibuff` below or install items individually.
+> `/goal` Fix the dashboard filters that reset on refresh. Verify the fix in my signed-in Chrome session. Run the tests in the background with pi-wake and report back here. Don't push.
+
+**pi-goal** keeps Pi on task. **pi-browse** lets it reproduce the bug and verify the fix in Chrome. If the context fills up, **pi-compact** creates a [local checkpoint](https://github.com/norepfy/pi-buff/blob/main/tests/packages/pi-compact/README.md) without a model call. Pi can still look up the original tool output. **pi-wake** watches the tests and sends their exit status back to the same session.
 
 ## Quick start
 
-Run `npx pibuff` or `bunx pibuff` in the target project (Node.js 22.20+; extensions also need Pi and Git).
+Run `npx pibuff` or `bunx pibuff` in the target project (Node.js 22.20+; extensions also need Pi and Git). Check to install, uncheck to uninstall. `pi-buff` is a catalog, not a package for `pi install`.
+
+> [!IMPORTANT]
+> Project extension changes pass `--approve` to Pi, trusting project files for that command. Only use trusted projects. Before connecting signed-in Chrome, read the [pi-browse trust boundary](https://github.com/norepfy/pi-browse#readme).
+
+To select the four extensions above (Pi 1.10+, Chrome 120+, Python 3.8+):
+
+```sh
+npx pibuff --package pi-goal pi-browse pi-compact pi-wake
+```
+
+Choose a scope and confirm. Restart Pi or run `/reload`, then follow `/setup-browse` to connect Chrome.
+
+<details>
+<summary>CLI examples, paths, and updates</summary>
 
 - Skills install to `.agents/skills/` (Project) or `~/.agents/skills/` (Global).
 - Prompts and extensions use `.pi/` or `~/.pi/agent/` (override with `PI_CODING_AGENT_DIR`).
-- Check to install, uncheck to uninstall. Restart Pi or run `/reload` when done.
 
 ```sh
 npx pibuff --help
 npx pibuff --skill transcribe --prompt sharpen
-npx pibuff --all --project -y
 npx pibuff@latest check
-npx pibuff@latest update -y
+npx pibuff@latest update
 ```
-
-<details>
-<summary>CLI notes</summary>
 
 - **Non-TTY:** `update` requires `-y`; installs require `-p`/`--project` or `-g`/`--global`, `-y`, and resource selectors.
 - **Scopes & updates:** `check` is read-only. `update` checks first and by default lists only available or interrupted updates. Both commands scan installed Project and Global resources unless narrowed with `-p`/`--project`, `-g`/`--global`, or selectors.
-- **Catalog refresh:** Fetch the latest catalog via Git (including `--help`). On failure, use the cached or bundled catalog without applying stale prompt updates.
+- **Catalog refresh:** Even `--help` checks the upstream catalog via Git. Pinning `pibuff` pins the CLI, not the resources. If the refresh fails, the CLI falls back to a cached or bundled catalog and skips stale prompt updates.
 - **Skills & prompts:** Skills are managed by `npx skills`. Prompt updates are opt-in: select them interactively or pass `--prompt` to overwrite local copies. Bulk `update -y` skips them by default.
 - **Extensions:** Managed by `pi install`, `pi remove` and `pi update`. Project operations trust project settings (`--approve`), including `update -y`. Pi updates may discard local changes and run dependency installation. Only use trusted projects and extensions.
 - **From source:** `npm ci && node /path/to/pi-buff/cli/pibuff.mjs`.
