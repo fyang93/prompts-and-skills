@@ -5,8 +5,9 @@ import { digest, sessionGrants, sessionMarker } from './state.mts';
 import { nativeTargets, parentKind, sessionBinding, type RequestPane } from './parent.mts';
 
 type Resources = Record<string, { models?: string[] }>;
-export const nativeSeconds = 360;
 type Config = { harnesses?: Resources };
+// How long a caller blocks before getting `submitted`; never a limit on the work.
+export const foregroundMs = (wake: boolean) => wake ? 120_000 : 360_000;
 const filename = 'agent-delegation.json';
 const home = homedir();
 const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);

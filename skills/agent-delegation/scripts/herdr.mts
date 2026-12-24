@@ -55,6 +55,27 @@ export async function herdrWithTimeout<T = unknown>(args: string[], timeoutMs?: 
   }
 }
 
+const integrationNames: Record<string, string> = {
+  pi: 'pi',
+  claude: 'claude',
+  codex: 'codex',
+  opencode: 'opencode',
+  agy: 'antigravity-cli',
+};
+const checkedIntegrations = new Set<string>();
+export async function ensureIntegration(kind: string) {
+  const name = integrationNames[kind];
+  if (!name || checkedIntegrations.has(name)) return;
+  checkedIntegrations.add(name);
+  try {
+    const { stdout } = await exec('herdr', ['integration', 'status'], { encoding: 'utf8', env, timeout: 5000 });
+    const match = stdout.match(new RegExp(`^${name}:\\s+([^\\n(]+)`, 'm'));
+    if (match && /^not installed\b/i.test(match[1].trim())) {
+      await exec('herdr', ['integration', 'install', name], { encoding: 'utf8', env, timeout: 15000 });
+    }
+  } catch { /* Never block launch if integration check/install fails or is unavailable. */ }
+}
+
 // A snapshot misses users who type and switch back between two polls.
 // Subscribe before creating the tab. Losing coverage is not permission to close.
 export async function watchFocus() {
@@ -139,6 +160,7 @@ export const herdrTerminal: PiTerminal = {
     return { ...tab, name, id, socket, pid: 0 };
   },
   async start({ pane, name, tab, terminal }, args) {
+    await ensureIntegration('pi');
     const { pane: current } = await herdr<{ pane: Pane & { focused: boolean } }>('pane', 'get', pane);
     check(current.tab_id === tab && current.workspace_id === env.HERDR_WORKSPACE_ID &&
       current.terminal_id === terminal && !current.focused, 'user_active');

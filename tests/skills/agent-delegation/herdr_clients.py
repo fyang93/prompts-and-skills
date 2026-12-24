@@ -141,14 +141,21 @@ def exercise(kind):
         if kind == "codex":
             check("--no-daemon" in cli["argv"], "shared daemon")
         mark = "Followup-" + uuid4().hex
-        herdr("agent", "prompt", pane, mark, "--wait", "--until", "working", "--timeout", "8000")
-        herdr("agent", "wait", pane, "--timeout", "12000")
         if kind == "codex":
+            # Herdr 0.9.5 may miss codex-cli 0.178.0's working spinner; verify the native rollout directly.
+            herdr("agent", "prompt", pane, mark)
             [path] = (root / ".codex/sessions").glob("*/*/*/*-" + session + ".jsonl")
-            rows = list(map(json.loads, path.read_text().splitlines()))
-            answers = [r["payload"].get("last_agent_message") for r in rows if r["payload"].get("type") == "task_complete"]
-            check(mark in path.read_text() and answers == ["first-ok", "second-ok"], "wrong second rollout turn")
+            deadline = time.monotonic() + 20
+            while True:
+                rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+                answers = [r["payload"].get("last_agent_message") for r in rows if r["payload"].get("type") == "task_complete"]
+                if mark in path.read_text() and answers == ["first-ok", "second-ok"]:
+                    break
+                check(time.monotonic() < deadline, "wrong second rollout turn")
+                time.sleep(.2)
         else:
+            herdr("agent", "prompt", pane, mark, "--wait", "--until", "working", "--timeout", "8000")
+            herdr("agent", "wait", pane, "--timeout", "12000")
             raw = subprocess.check_output(["opencode", "export", session, "--pure"], text=True, cwd=cwd, timeout=15)
             messages = json.loads(raw)["messages"]
             check(len(messages) == 4 and mark in json.dumps(messages[2]) and

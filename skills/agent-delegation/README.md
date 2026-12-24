@@ -19,9 +19,9 @@ Replies come from the agent's own session file, so closing the tab never loses t
 flowchart LR
   A["Assign task"] --> B["Open new tab"]
   B --> C["Read reply from session file"]
-  C --> D{"Visited or has draft?"}
+  C --> D{"Pi draft or --keep?"}
   D -- "No" --> E["Auto-close tab"]
-  D -- "Yes / --keep" --> F["Keep tab open"]
+  D -- "Yes" --> F["Keep tab open"]
   E --> G["Return reply"]
   F --> G
 ```

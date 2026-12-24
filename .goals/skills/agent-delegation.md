@@ -13,7 +13,8 @@
 - **可靠交付**：基于原生记录同步或异步取回原文（关闭 Tab 不影响查收）；窗格建立后提前输出回执以防前台超时失联；校验通过后先落盘 proof 再做清理，不因状态滞留或清理阻塞丢掉答案；无法核实时说明原因并在客户端仍存活且归属一致时保留 Tab。
 - **及时唤醒**：后台或超时转为 `submitted` 的任务结束时（无论成功或失败），若父会话启用了 `pi-wake`（`PI_WAKE_ACTIVE_SESSION === PI_SESSION_ID`）且回执未被前台消费，则向其 inbox 原子写入仅含元数据的通知事件（不干扰输入与草稿）；无监听时如实返回 `wake: false`。
 - **有界收敛**：`agent_status` 卡在 `unknown`/`working` 时对 Claude 定期核对 transcript（须同时有合法 `end_turn` 与随后的 `turn_duration`），避免无限续期或无限等待；Herdr 观察调用使用短超时并沿用重试。
-- **自动清理**：任务结束后自动清理本次创建的子进程、窗格和 Tab；用户要求驻留、已接手、有草稿、仍在工作、校验失败待查或归属不明时保留并说明原因。
+- **自动清理**：任务结束后自动清理本次创建的子进程、窗格和 Tab。Pi 通过 `pi-bridge.ts` 检测未发送草稿（`draft_present`）并保留；用户要求驻留（`--keep`）、仍在工作、校验失败待查或归属不明时保留并说明原因。
+- **免审批直跑**：启动委派的 `claude`、`agy`、`codex` 时使用对应的跳过权限确认模式（`--dangerously-skip-permissions` / `--dangerously-bypass-approvals-and-sandbox`），避免子任务中途卡在审批弹窗。
 
 ## 验证
 

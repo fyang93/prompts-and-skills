@@ -18,7 +18,7 @@ batch [--label TITLE] TASK ...  (parallel; label all or none)
 ask RECEIPT --task TEXT | close RECEIPT  (kept Pi)
 pending | collect RECEIPT... [--keep]  (same parent + directory)
 revoke --kind NAME  (clear session cross-harness grant)
---async: returns submitted (with wake: true|false). If wake is true, wait for event then run pending/collect; otherwise collect later.
+--async, or a sync wait that runs out, returns submitted (with wake: true|false). If wake is true, wait for event then run pending/collect; otherwise collect later.
 Do not set a short timeout on synchronous run (stderr prints receipt= once the pane opens).
 --keep: only on explicit request. Public titles; no secrets.
 Verify replies. Never resend uncertain work or approve prompts.`;
@@ -81,7 +81,7 @@ async function main() {
   check(!worker || ['batch', 'run', 'ask'].includes(command), 'invalid_command');
   const parent: Pane = await (inTern ? ternParent() : herdrParent());
   const session = parent.agent_session?.value;
-  bindParent(session, parent.pane_id);
+  bindParent(session, parent.pane_id, parent.agent_session?.agent === 'pi');
   if (supervising) {
     check(!inTern, 'not_wrapped');
     const { supervise } = await import('./native.mts');
@@ -195,7 +195,7 @@ async function collectPi(receipt: string, keep: boolean, close: boolean, direct 
   try {
     const result = await collect(terminal, receipt, keep, close, direct);
     if (result.status === 'unconfirmed') process.exitCode = 1;
-    if (!('cleanup' in result) || !['unconfirmed', 'kept'].includes(result.cleanup)) consumed.push(receipt);
+    if (!('cleanup' in result) || !['unconfirmed', 'kept', 'pending'].includes(result.cleanup)) consumed.push(receipt);
     return result;
   } catch (error) { return failure(error, { receipt }); }
 }

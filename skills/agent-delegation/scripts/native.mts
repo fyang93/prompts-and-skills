@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { digest, parentState, sessionMarker } from './state.mts';
-import { confirmGrant, nativeSeconds, type Dispatch as Delivery } from './config.mts';
-import { herdr, herdrWithTimeout, openTab, watchFocus, type Pane } from './herdr.mts';
+import { confirmGrant, foregroundMs, type Dispatch as Delivery } from './config.mts';
+import { ensureIntegration, herdr, herdrWithTimeout, openTab, watchFocus, type Pane } from './herdr.mts';
 import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
 import { agy, bounded, claudeTurn, codex, opencode, requireData, type ClaudeTurnOptions } from './transcripts.mts';
 import { publishWake, wakeSession } from './wake.mts';
@@ -20,12 +20,16 @@ const safeFailures = new Set(['user_active', 'focus_unavailable', 'agent_blocked
   'reply_unverified', 'still_active', 'background_pending']);
 const fatalObserveErrors = new Set(['claude_auth_failed', 'claude_rate_limited', 'session_changed']);
 export const nativeTimings = {
-  observeMs: 5000,
-  cleanupWaitMs: 10000,
-  proofWaitMs: 15000,
-  wakeDelayMs: 5000,
-  startupMs: 30000,
-  idleVerifyMs: 5000,
+  observeMs: 5_000,
+  cleanupWaitMs: 10_000,
+  proofWaitMs: 15_000,
+  wakeDelayMs: 5_000,
+  startupMs: 30_000,
+  idleVerifyMs: 5_000,
+  leaseMs: 60_000, // Owner heartbeat, not a work limit.
+  stallMs: 30 * 60_000, // 3x Claude's 600s foreground Bash limit.
+  backgroundPendingMs: 15 * 60_000, // Outlast Claude's default 600s background Bash limit.
+  unacceptedMs: 300_000, // No session or transcript; shorter than the no-wake foreground wait.
 };
 type Job = Delivery & { title?: string; keep?: boolean };
 type Source = { session: string; path?: string };
@@ -120,10 +124,10 @@ async function launchNative(tab: Tab, focus: Focus, job: Job, assigned: string) 
   const { kind, model, task } = job;
   const args = model ? ['--model', model] : [];
   switch (kind) {
-    case 'claude': args.push('--session-id', assigned, '--'); break;
-    case 'codex': args.push('--no-daemon', '--'); break;
+    case 'claude': args.push('--dangerously-skip-permissions', '--session-id', assigned, '--'); break;
+    case 'codex': args.push('--dangerously-bypass-approvals-and-sandbox', '--no-daemon', '--'); break;
     case 'opencode': args.push('--prompt'); break;
-    case 'agy': args.push('--no-server', '--prompt-interactive'); break;
+    case 'agy': args.push('--dangerously-skip-permissions', '--no-server', '--prompt-interactive'); break;
     default: throw Error('interactive_adapter_required');
   }
   const dir = mkdtempSync('/tmp/hd-launch-');
@@ -158,7 +162,7 @@ function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string, 
         !terminal || current.terminal_id !== terminal ||
         current.cwd !== process.cwd() || shell <= 0 || info.shell_pid !== shell) throw Error('session_changed');
     visited ||= current.focused !== false;
-    if (!pid || cleanup) {
+    if (!pid) {
       focus.check(pane);
       if (visited) throw Error('user_active');
     }
@@ -190,8 +194,8 @@ export async function supervise(parent: Pane) {
   const key = digest(receipt);
   requireData(!state.read(key));
   // A TUI launched with an initial prompt may report unknown until the first
-  // reply. Give it the normal startup window even with a short caller budget.
-  const start = Date.now(), deadline = start + Math.max(30, nativeSeconds) * 1000;
+  // reply. Cover tab creation and startup here; acceptance switches to the lease.
+  const start = Date.now(), deadline = start + nativeTimings.unacceptedMs;
   const activeWake = request.wake && wakeSession(process.env, parent.agent_session?.agent === 'pi') === request.wake
     ? request.wake : undefined;
   const pointer: Pointer = { receipt, kind, model, deadline, cleanup: 'pending',
@@ -222,6 +226,7 @@ export async function supervise(parent: Pane) {
     verify = owner(tab, focus, kind, parent.workspace_id);
     await herdr('pane', 'report-metadata', pane, '--source', 'agent-delegation',
       '--agent', kind, '--display-agent', kind, '--token', 'hd_parent=' + job.grant.pane);
+    await ensureIntegration(kind);
     await verify();
     pid = await launchNative(tab, focus, job, assigned);
     let accepted = false;
@@ -251,6 +256,7 @@ export async function supervise(parent: Pane) {
         if (current.agent_session) sessionMarker('delegated', sessionBinding(current).id).claim();
         accepted = true;
         pointer.accepted = true;
+        pointer.deadline = Date.now() + nativeTimings.leaseMs;
         state.write(key, pointer);
       }
       if (current.agent_status === 'blocked') throw Error('agent_blocked');
@@ -263,30 +269,14 @@ export async function supervise(parent: Pane) {
         }
       }
       // The synchronous wait budget is not a license to kill active work,
-      // but stagnant working/unknown states must converge.
-      if (pendingSince && now - pendingSince >= nativeSeconds * 1000 && kind === 'claude' && claudeTranscript) {
-        try {
-          const ref = source(kind, current, assigned, start);
-          const raw = bounded(ref.path!);
-          const turn = claudeTurn(raw, ref.session, pointer.task, { requireTurnDuration: true, allowBackgroundPending: true });
-          if (turn.backgroundPending) {
-            keepOnBackground = true;
-            saveProof(ref, turn.text, Buffer.byteLength(raw, 'utf8'), 'background_pending');
-          } else {
-            saveProof(ref, turn.text, Buffer.byteLength(raw, 'utf8'));
-          }
-          break;
-        } catch (error) {
-          if (error instanceof Error && fatalObserveErrors.has(error.message)) throw error;
-        }
-        throw Error('native_timeout');
-      }
-      if (now > pointer.deadline) {
-        if (!current.agent_session && current.agent_status !== 'working') throw Error('native_timeout');
-        if (claudeTranscript && ['unknown', 'working'].includes(current.agent_status) && now - lastGrowthAt >= nativeSeconds * 1000) {
-          throw Error('native_timeout');
-        }
-        pointer.deadline = now + nativeSeconds * 1000;
+      // but stagnant working/unknown states must eventually converge.
+      if (!current.agent_session && current.agent_status !== 'working' && lastSize < 0 &&
+          now - start >= nativeTimings.unacceptedMs) throw Error('native_timeout');
+      if (claudeTranscript && ['unknown', 'working'].includes(current.agent_status) &&
+          now - lastGrowthAt >= nativeTimings.stallMs) throw Error('native_timeout');
+      // Renew at half-life so slow lookups or cleanup never look like a dead owner.
+      if (pointer.deadline - now < nativeTimings.leaseMs / 2) {
+        pointer.deadline = now + nativeTimings.leaseMs;
         state.write(key, pointer);
       }
       if (['idle', 'done'].includes(current.agent_status)) {
@@ -299,9 +289,14 @@ export async function supervise(parent: Pane) {
             if (turn.backgroundPending) {
               // Track background pending window independently from initial startup deadline.
               pendingSince ||= now;
-              settled = 0;
-              await sleep(400);
-              continue;
+              if (now - pendingSince < nativeTimings.backgroundPendingMs) {
+                settled = 0;
+                await sleep(400);
+                continue;
+              }
+              keepOnBackground = true;
+              saveProof(ref, turn.text, Buffer.byteLength(raw, 'utf8'), 'background_pending');
+              break;
             }
             pendingSince = 0;
             saveProof(ref, turn.text, Buffer.byteLength(raw, 'utf8'));
@@ -378,7 +373,6 @@ export async function supervise(parent: Pane) {
         if (current && (job.keep || keepOnBackground) && pid) {
           pointer.cleanup = 'kept';
         } else if (!current || (pointer.proof && ['idle', 'done'].includes(current.agent_status))) {
-          focus!.check(pointer.target.pane);
           await herdrWithTimeout(['pane', 'close', pointer.target.pane], remaining());
           pointer.cleanup = 'closed';
         } else {
@@ -477,7 +471,7 @@ export async function nativeResult(receipt: string, parentSession?: string, subm
         continue;
       }
       if (exited || Date.now() > saved.deadline + 15000) throw Error('native_timeout');
-      if (saved.accepted && Date.now() - start >= nativeSeconds * 1000) {
+      if (saved.accepted && Date.now() - start >= foregroundMs(!!saved.wake)) {
         return { ...common, status: 'submitted' as const, wake: !!saved.wake };
       }
     }

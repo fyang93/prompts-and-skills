@@ -75,6 +75,10 @@ def claude_fixture(root, env):
     subprocess.run(["herdr", "integration", "install", "claude"], cwd=project, check=True, timeout=15,
                    env=dict(PATH=env["PATH"], HOME=str(root), CLAUDE_CONFIG_DIR=str(root),
                             XDG_CONFIG_HOME=str(root / ".config")), capture_output=True)
+    settings_path = root / "settings.json"
+    settings = json.loads(settings_path.read_text()) if settings_path.exists() else {}
+    settings["skipDangerousModePermissionPrompt"] = True
+    settings_path.write_text(json.dumps(settings))
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
         server.fixture = root
         env.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{server.server_port}", ANTHROPIC_API_KEY="local-test",
@@ -90,6 +94,13 @@ def claude_fixture(root, env):
 def herdr(*args, **options):
     try:
         result = subprocess.check_output(["herdr", *args], text=True, timeout=15, stderr=subprocess.PIPE, **options)
+    except subprocess.CalledProcessError as err:
+        detail = ""
+        try:
+            detail = f" ({json.loads(err.stderr)['error']['code']})"
+        except Exception:
+            pass
+        raise RuntimeError(f"Herdr {args[0]} {args[1]} failed{detail}") from None
     except subprocess.SubprocessError:
         raise RuntimeError(f"Herdr {args[0]} {args[1]} failed") from None
     return json.loads(result)["result"] if result.strip() else {}
@@ -309,7 +320,7 @@ class NativeTests(unittest.TestCase):
             herdr("pane", "close", pane)
             self.closed(pane)
 
-    def test_quick_visit_keeps_native_draft_and_returns_reply(self):
+    def test_quick_visit_closes_native_tab_and_returns_reply(self):
         task = "Probe-" + uuid4().hex + " 'literal'\n$(touch must-not-run)"
         draft = "draft-" + uuid4().hex[:10]
         job = self.call("run", "--async", "--kind", "claude", "--task", task)
@@ -323,11 +334,10 @@ class NativeTests(unittest.TestCase):
             herdr("pane", "send-text", pane, draft)
             herdr("tab", "focus", parent)
             result = self.call("collect", job["receipt"])
-            self.assertEqual((result["result"], result["cleanup"], result["reason"]),
-                             ("interactive-ok", "kept", "user_active"))
+            self.assertEqual((result["result"], result["cleanup"]), ("interactive-ok", "closed"))
+            self.assertTrue(herdr("tab", "get", parent)["tab"]["focused"])
             self.assertFalse((self.options["cwd"] / "must-not-run").exists())
-            self.assertIn(draft, subprocess.check_output(
-                ["herdr", "pane", "read", pane, "--source", "visible", "--format", "text"], text=True))
+            self.closed(pane)
             [log] = (self.root / "projects").glob("*/" + result["session"] + ".jsonl")
             inputs = [r["message"]["content"] for r in map(json.loads, log.read_text().splitlines())
                       if r["type"] == "user"]
@@ -341,7 +351,9 @@ class NativeTests(unittest.TestCase):
     def test_wait_budget_does_not_kill_active_work(self):
         scripts = shutil.copytree(self.hd.parent, self.root / "budget")
         config = scripts / "config.mts"
-        config.write_text(config.read_text().replace("nativeSeconds = 360", "nativeSeconds = 1"))
+        budget = "wake ? 120_000 : 360_000"
+        self.assertEqual(config.read_text().count(budget), 1)
+        config.write_text(config.read_text().replace(budget, "1_000"))
         self.hd = scripts / "delegate"
         job = self.call("run", "--kind", "claude", "--task", "Long job")
         self.assertEqual(job["status"], "submitted")
@@ -377,7 +389,7 @@ class NativeTests(unittest.TestCase):
             if index == 0:
                 self.assertTrue(job["result"] == answer["content"], "agy transcript mismatch")
 
-    def test_agy_draft_survives_collection(self):
+    def test_agy_visit_closes_tab_and_returns_reply(self):
         self.options["cwd"] = self.hd.parents[3]
         task = "Do not use tools. Briefly acknowledge probe " + uuid4().hex
         job = self.call("run", "--async", "--kind", "agy", "--task", task)
@@ -403,15 +415,10 @@ class NativeTests(unittest.TestCase):
                                  for r in map(json.loads, log.read_text().splitlines())), "missed active turn")
 
             result = self.call("collect", job["receipt"])
-            self.assertEqual((result["session"], result["cleanup"], result["reason"]),
-                             (session, "kept", "user_active"))
+            self.assertEqual((result["session"], result["cleanup"]), (session, "closed"))
             self.verify_agy(result, task)
             self.assertTrue(herdr("tab", "get", parent)["tab"]["focused"])
-            self.assertIn(draft, visible())
-            herdr("tab", "focus", agent["tab_id"])
-            herdr("pane", "send-text", pane, "X")
-            self.wait(lambda: draft[:-1] + "XR" in visible())
-            self.verify_agy(result, task)
+            self.closed(pane)
         finally:
             herdr("tab", "focus", parent)
             if any(p["pane_id"] == pane for p in herdr("pane", "list")["panes"]):

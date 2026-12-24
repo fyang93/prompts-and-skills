@@ -3,6 +3,8 @@
 import { digest, parentState } from './state.mts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { piReply } from './pi-reply.mts';
+import { foregroundMs } from './config.mts';
+import { wakeSession } from './wake.mts';
 
 export type Target = { name: string; anchor: string; pane: string; model?: string };
 export type Binding = { target: Target; receipt: string; path: string };
@@ -13,9 +15,15 @@ export type PiTab = {
 export type Pointer = Binding & { pi: PiTab } & ({ cleanup: 'pending'; end?: number; answerHash?: string; delivered?: boolean } |
   { cleanup: 'closed' | 'unconfirmed' | 'kept'; end: number; answerHash?: string; reason?: string; delivered?: boolean });
 let state: ReturnType<typeof parentState>;
+let wake = false;
 
-export function bindParent(session?: string, pane = process.env.HERDR_PANE_ID) {
+export function bindParent(session?: string, pane = process.env.HERDR_PANE_ID, parentIsPi = false) {
   state = parentState(pane, session);
+  wake = !!wakeSession(process.env, parentIsPi);
+}
+
+function alive(pid: number) {
+  try { return process.kill(pid, 0); } catch { return false; }
 }
 
 export function remember(pointer: Pointer) {
@@ -47,7 +55,7 @@ export function pointer(receipt: string) {
 }
 
 export async function replay(receipt: string, direct = false) {
-  const deadline = Date.now() + 120000;
+  const deadline = Date.now() + foregroundMs(wake);
   let saved = read(digest(receipt));
   let proofSeenAt = 0;
   while (saved.cleanup === 'pending') {
@@ -55,7 +63,11 @@ export async function replay(receipt: string, direct = false) {
       proofSeenAt ||= Date.now();
       if (Date.now() - proofSeenAt >= 15000) break;
     }
-    if (Date.now() >= deadline) throw Error('timeout');
+    if (Date.now() >= deadline) {
+      // An expired wait is not a failed turn while Pi is still running.
+      if (!saved.pi || !alive(saved.pi.pid)) throw Error('timeout');
+      return { status: 'submitted', pane: saved.target.pane, receipt, wake, cleanup: 'pending' };
+    }
     await sleep(100);
     saved = read(digest(receipt));
   }
