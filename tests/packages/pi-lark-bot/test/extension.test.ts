@@ -8,7 +8,7 @@ import extension from "../../../../packages/pi-lark-bot/src/index.ts";
 import { pushViaOwner } from "../../../../packages/pi-lark-bot/src/push-ipc.ts";
 import { LarkTransport } from "../../../../packages/pi-lark-bot/src/lark.ts";
 import { BotController } from "../../../../packages/pi-lark-bot/src/controller.ts";
-import { permissionInstructions } from "../../../../packages/pi-lark-bot/src/registration.ts";
+import { PermissionPolicyError, permissionInstructions } from "../../../../packages/pi-lark-bot/src/registration.ts";
 import { acquireLock, inspectLock, prepareState, readPrivateJson, writePrivateJson } from "../../../../packages/pi-lark-bot/src/storage.ts";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
@@ -41,7 +41,7 @@ function harness(cwd: string) {
   const selections: string[] = [];
   const ctx = { cwd, mode: "tui", isProjectTrusted: () => true,
     modelRegistry: { getAvailable: () => [] },
-    ui: { notify: (text: string) => messages.push(text), setStatus(_key: string, text?: string) { statuses.push(text); }, theme: { fg: (_color: string, text: string) => text },
+    ui: { notify: (text: string) => messages.push(text), setStatus(_key: string, text?: string) { statuses.push(text); }, theme: { fg: () => { throw new Error("status must not use theme colors"); } },
       select: async (_title: string, options: string[]) => { selections.push(...options); return undefined; } } } as unknown as ExtensionCommandContext;
   return { commands, handlers, messages, statuses, tools, selections, ctx, activeTools: () => activeTools };
 }
@@ -53,17 +53,19 @@ test("loading extension is inert; unconfigured projects never poll or write cred
     const h = harness(cwd);
     await h.handlers.get("session_start")({ reason: "startup" }, h.ctx);
     assert.equal(timers.mock.callCount(), 0);
-    assert.deepEqual([...h.commands.keys()], ["lark-bot"]);
+    assert.deepEqual([...h.commands.keys()], ["lark"]);
+    await h.commands.get("lark").handler("help", h.ctx);
+    assert.match(h.messages.at(-1)!, /\/lark link/);
     assert.deepEqual([...h.tools.keys()], ["lark_push"], "every local Pi has the outbound tool");
     assert.deepEqual([...h.handlers.keys()], ["session_shutdown", "session_start", "input"]);
     assert.deepEqual(await readdir(cwd), []);
     await assert.rejects(h.tools.get("lark_push").execute("call", { text: "hello" }, undefined, undefined, h.ctx), /未在监听/);
-    await h.commands.get("lark-bot").handler("", h.ctx);
+    await h.commands.get("lark").handler("", h.ctx);
     assert(h.messages.at(-1)?.includes("not connected"));
     assert(h.messages.at(-1)?.includes("stopped"));
-    await h.commands.get("lark-bot").handler("on", h.ctx);
-    assert.match(h.messages.at(-1)!, /lark-bot link/);
-    await h.commands.get("lark-bot").handler("off", h.ctx);
+    await h.commands.get("lark").handler("on", h.ctx);
+    assert.match(h.messages.at(-1)!, /lark link/);
+    await h.commands.get("lark").handler("off", h.ctx);
     assert.deepEqual(await readdir(cwd), []);
     await h.handlers.get("session_shutdown")();
   } finally { await rm(cwd, { recursive: true, force: true }); }
@@ -76,7 +78,7 @@ test("outside herdr no setup, listener, push or polling is possible", async (t) 
   const timers = t.mock.method(globalThis, "setInterval");
   const start = t.mock.method(LarkTransport.prototype, "start", async () => {});
   try {
-    const run = (args: string) => h.commands.get("lark-bot").handler(args, h.ctx);
+    const run = (args: string) => h.commands.get("lark").handler(args, h.ctx);
     await run("link");
     assert.match(h.messages.at(-1)!, /herdr/);
     assert.deepEqual(h.selections, []);
@@ -108,7 +110,7 @@ test("unbound configs do not poll or start a listener", async (t) => {
     await writePrivateJson(path, unbound);
     await h.handlers.get("session_start")({}, h.ctx);
     assert.equal(timers.mock.callCount(), 0);
-    assert.match(h.messages.at(-1)!, /管理员.*lark-bot link.*扫码/);
+    assert.match(h.messages.at(-1)!, /管理员.*lark link.*扫码/);
     assert.equal(start.mock.callCount(), 0);
     assert.equal((await inspectLock(dir)).state, "none");
   } finally {
@@ -153,12 +155,16 @@ test("linked projects automatically elect one listener across launches", async (
     assert.equal(savedConfig.domain, "feishu", "startup probes and persists the working region when domain is missing");
     assert(!("enabled" in savedConfig));
     assert.equal(savedConfig.pushTarget?.chatId, "oc_team", "startup preserves the push target inside config.json");
-    assert.equal(first.statuses.at(-1), "🐤 Feishu");
+    assert.equal(first.statuses.at(-1), "🐥 Feishu");
     await second.handlers.get("session_start")({ reason: "startup" }, second.ctx);
     assert.equal(starts, 1, "the existing owner keeps the sole listener");
     assert.equal(second.statuses.at(-1), "🐤 Feishu");
+    first.statuses.length = 0; // Simulate the TUI clearing status on session switch.
     await first.handlers.get("session_start")({ reason: "resume" }, first.ctx);
-    assert.equal(first.statuses.at(-1), "🐤 Feishu", "owner remains listed");
+    assert.equal(first.statuses.at(-1), "🐥 Feishu", "owner status is restored");
+    second.statuses.length = 0;
+    await second.handlers.get("session_start")({ reason: "resume" }, second.ctx);
+    assert.equal(second.statuses.at(-1), "🐤 Feishu", "peer status is restored");
     const untrusted = next(); untrusted.ctx.isProjectTrusted = () => false;
     await untrusted.handlers.get("session_start")({ reason: "startup" }, untrusted.ctx);
     assert.equal(untrusted.statuses.length, 0, "untrusted session has no Lark status");
@@ -192,8 +198,8 @@ test("linked projects automatically elect one listener across launches", async (
     for (let i = sent.length; i < 20; i++) await push(i % 2 ? first : second, `shared ${i}`);
     await assert.rejects(push(second, "over limit"), /每分钟最多 20/);
     assert.equal(sent.length, 20, "all local sessions share the controller's push limit");
-    await second.commands.get("lark-bot").handler("off", second.ctx);
-    assert.match(second.messages.at(-1)!, /lark-bot link/);
+    await second.commands.get("lark").handler("off", second.ctx);
+    assert.match(second.messages.at(-1)!, /lark link/);
     assert.equal(stops, 0, "a non-owner cannot stop the owner");
     await first.handlers.get("session_shutdown")({ reason: "quit" }, first.ctx);
     assert.equal(stops, 1);
@@ -205,7 +211,7 @@ test("linked projects automatically elect one listener across launches", async (
     });
     try {
       await third.handlers.get("session_start")({ reason: "startup" }, third.ctx);
-      assert.equal(third.statuses.at(-1), "🐤 Feishu");
+      assert.equal(third.statuses.at(-1), "🐥 Feishu");
     } finally { Object.defineProperty(BotController.prototype, "status", status); }
     assert.equal(starts, 2, "new Pi launch restores listening");
     assert.equal(confirmations, 0, "automatic startup does not re-prompt");
@@ -309,7 +315,7 @@ test("status reports a project lock held by another controller instance", async 
   const stateDir = await prepareState(cwd, ".pi"); const unlock = await acquireLock(stateDir);
   try {
     await writePrivateJson(join(stateDir, "config.json"), linked);
-    const h = harness(cwd); await h.commands.get("lark-bot").handler("", h.ctx);
+    const h = harness(cwd); await h.commands.get("lark").handler("", h.ctx);
     assert(h.messages.at(-1)?.includes("another pi holds the project lock"));
     await h.handlers.get("session_start")({ reason: "startup" }, h.ctx);
     assert.equal(h.statuses.length, 0, "a live PID without a verified owner socket is not push_only");
@@ -367,21 +373,30 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
   h.ctx.ui.select = async () => assert.fail("QR setup must not prompt for the app type");
   h.ctx.ui.confirm = async (title, body) => { if (!title.startsWith("Reconnect") && !title.startsWith("Enable remote")) dialogs.push(body); return true; };
   h.ctx.ui.custom = (async (factory: any) => new Promise<unknown>((resolve) => {
-    const component = factory({ requestRender() {} }, {}, {}, (value: unknown) => { component.dispose(); resolve(value); });
-    const screen = component.render(400).join("\n");
-    if (screen.includes("/page/launcher?")) {
-      dialogs.push(screen);
-      component.handleInput("\x1b");
-    }
+    let component: any;
+    const check = () => {
+      const screen = component.render(400).join("\n");
+      if (screen.includes("clientID=cli_test")) {
+        dialogs.push(screen);
+        component.handleInput("\x1b");
+      }
+    };
+    component = factory({ requestRender: check }, {}, {}, (value: unknown) => { component.dispose(); resolve(value); });
+    check();
   })) as typeof h.ctx.ui.custom;
   let scanner: string | undefined;
   let state = "granted";
+  let clockOffset = 0;
+  const now = Date.now;
+  t.mock.method(Date, "now", () => now() + clockOffset);
   t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
     const action = new URLSearchParams(String(init.body)).get("action");
     if (action === "begin") return Response.json({ device_code: "device", verification_uri_complete: "https://open.feishu.cn/connect" });
     if (action === "poll") return Response.json({ client_id: "cli_test", client_secret: "private-secret", user_info: { open_id: scanner } });
     if (state === "unknown") throw new Error("private-secret");
-    if (String(input).includes("tenant_access_token")) return Response.json({ code: 0, tenant_access_token: "token" });
+    if (String(input).includes("tenant_access_token")) return state === "policy"
+      ? Response.json({ code: 21001, msg: "private-secret" })
+      : Response.json({ code: 0, tenant_access_token: "token" });
     return Response.json({ code: 0, data: { scopes: required.slice(state === "missing" ? 1 : 0)
       .map((scope_name) => ({ scope_name, scope_type: "tenant", grant_status: 1 })) } });
   });
@@ -391,29 +406,62 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
       assert.match(title, /remote code execution/);
       return false;
     };
-    await h.commands.get("lark-bot").handler("link", h.ctx);
+    await h.commands.get("lark").handler("link", h.ctx);
     await assert.rejects(readPrivateJson(join(cwd, ".pi/lark-bot/config.json")), /ENOENT/);
     assert.equal(starts.mock.callCount(), 0);
     h.ctx.ui.confirm = confirm;
-    for (const phase of ["unbound", "granted", "missing", "unknown"]) {
+    let expectedStarts = 0;
+    for (const phase of ["unbound", "granted", "granted-again", "missing", "granted-after-missing", "unknown", "policy", "granted-after-policy"]) {
       state = phase;
       scanner = phase === "unbound" ? undefined : phase === "granted" ? "ou_admin" : "ou_other";
       dialogs.length = 0;
-      await h.commands.get("lark-bot").handler("link", h.ctx);
+      await h.commands.get("lark").handler("link", h.ctx);
       assert.equal(dialogs.length, state === "missing" ? 1 : 0);
       if (state === "missing") {
-        assert.match(dialogs[0]!, /https:\/\/open.feishu.cn\/page\/launcher\?/);
+        assert.match(dialogs[0]!, /https:\/\/open.feishu.cn\/connect\?/);
         assert.match(h.messages.at(-1)!, /scope-apply/);
       }
       if (state === "unknown") assert.match(h.messages.at(-1)!, /无法确认机器人权限/);
+      if (state === "policy") {
+        const warning = h.messages.at(-1)!;
+        assert.match(warning, /21001/);
+        assert.match(warning, /https:\/\/open\.feishu\.cn\/app\/cli_test/);
+        assert.match(warning, /安全设置/);
+        assert.match(warning, /豆包.*切换.*飞书/);
+        assert.match(warning, /\/lark link/);
+        assert.match(warning, /无需提供 App Secret/);
+      }
+      assert.equal(h.statuses.at(-1), phase === "unbound" ? undefined : ["missing", "policy"].includes(state) ? "🥚 Feishu" : "🐥 Feishu", phase);
       assert(![...h.messages, ...dialogs].join("\n").includes("private-secret"));
       const stored = await readPrivateJson(join(cwd, ".pi/lark-bot/config.json")) as any;
       assert.equal(stored.appId, "cli_test");
       assert.equal(stored.adminId, phase === "unbound" ? undefined : "ou_admin");
       assert(!("enabled" in stored));
       assert.deepEqual(stored.allowlist, []);
-      if (phase === "unbound") assert.match(h.messages.at(-1)!, /管理员.*lark-bot link.*扫码/);
-      assert.equal(starts.mock.callCount(), ["unbound", "granted", "missing", "unknown"].indexOf(phase));
+      if (phase === "unbound") assert.match(h.messages.at(-1)!, /管理员.*lark link.*扫码/);
+      if (phase !== "unbound" && phase !== "policy") expectedStarts++;
+      assert.equal(starts.mock.callCount(), expectedStarts, phase);
+      if (phase === "missing" || phase === "policy") {
+        // Only missing scopes can be fixed by waiting for a late approval.
+        await h.commands.get("lark").handler("", h.ctx);
+        const details = h.messages.at(-1)!;
+        assert.match(details, phase === "policy" ? /🥚 .*21001/ : /🥚 应用权限尚未就绪/);
+        assert.match(details, phase === "policy" ? /Listener: stopped/ : /Listener: enabled in this pi/);
+        const messages = h.messages.length;
+        state = "granted";
+        clockOffset += 60_000;
+        if (phase === "policy") {
+          assert.doesNotMatch(details, /后台自动复查中/);
+          await h.handlers.get("session_start")({ reason: "resume" }, h.ctx);
+          assert.equal(h.statuses.at(-1), "🥚 Feishu");
+        } else {
+          assert.match(details, /后台自动复查中/);
+          await waitFor(() => h.statuses.at(-1) === "🐥 Feishu");
+        }
+        assert.equal(starts.mock.callCount(), expectedStarts);
+        assert.equal(h.messages.length, messages);
+        assert.equal(dialogs.length, phase === "missing" ? 1 : 0);
+      }
     }
   } finally {
     await h.handlers.get("session_shutdown")({}, h.ctx);
@@ -431,17 +479,17 @@ test("worker process never registers a second bot listener command", () => {
 test("untrusted project commands are rejected and unknown commands show help", async () => {
   const h = harness("/does-not-exist");
   h.ctx.isProjectTrusted = () => false;
-  await h.commands.get("lark-bot").handler("link", h.ctx);
+  await h.commands.get("lark").handler("link", h.ctx);
   assert(h.messages.at(-1)?.includes("请先信任当前项目"));
-  await h.commands.get("lark-bot").handler("unknown", h.ctx);
-  assert(h.messages.at(-1)?.includes("/lark-bot link"));
+  await h.commands.get("lark").handler("unknown", h.ctx);
+  assert(h.messages.at(-1)?.includes("/lark link"));
 });
 
 test("local commands only inspect access and push target; no approval or target changes", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "lark-local-"));
   try {
     const h = harness(cwd);
-    const command = h.commands.get("lark-bot");
+    const command = h.commands.get("lark");
     const run = (args: string) => command.handler(args, h.ctx);
     assert.deepEqual(command.getArgumentCompletions("").map((item: any) => item.value), ["link", "push", "help"]);
     const dir = await prepareState(cwd, ".pi");
@@ -451,7 +499,7 @@ test("local commands only inspect access and push target; no approval or target 
     assert.match(h.messages.at(-1)!, /Admin: ou_admin\nAuthorized users: 1 · Groups: 1/);
     for (const args of ["allow", "allow ou_bob", "deny ou_alice", "push off"]) {
       await run(args);
-      assert.doesNotMatch(h.messages.at(-1)!, /lark-bot (allow|deny)|push \[off\]/);
+      assert.doesNotMatch(h.messages.at(-1)!, /lark (allow|deny)|push \[off\]/);
       assert.deepEqual(await readPrivateJson(join(dir, "config.json")), config);
     }
     await run("push");
@@ -459,6 +507,145 @@ test("local commands only inspect access and push target; no approval or target 
     assert.deepEqual(h.selections, []);
     assert.deepEqual(h.activeTools(), ["read", "bash", "lark_push"]);
   } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("21001 pauses automatic requests until relink; a scopes-only denial does not block the listener", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "lark-saved-policy-"));
+  const h = harness(cwd);
+  const config = { ...linked, brand: "feishu" as const };
+  const now = Date.now;
+  let offset = 0;
+  t.mock.method(Date, "now", () => now() + offset);
+  const start = t.mock.method(LarkTransport.prototype, "start", async () => {
+    if (!offset) throw new PermissionPolicyError(config, "token");
+  });
+  const scopes = new URL(permissionInstructions(config).split("\n")[1]!)
+    .searchParams.get("scopes")!.split(",").map(scope_name => ({ scope_name, grant_status: 1 }));
+  const checks = t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (String(url).includes("tenant_access_token")) return Response.json({ code: 0, tenant_access_token: "token" });
+    if (offset === 3_600_000) return Response.json({ code: 21001, msg: "private-secret" });
+    return Response.json({ code: 0, data: { scopes } });
+  });
+  const resume = () => h.handlers.get("session_start")({ reason: "resume" }, h.ctx);
+  h.ctx.ui.confirm = async () => true;
+  h.ctx.ui.custom = (async () => config) as typeof h.ctx.ui.custom;
+  const relink = () => h.commands.get("lark").handler("link", h.ctx);
+  try {
+    const dir = await prepareState(cwd, ".pi");
+    await writePrivateJson(join(dir, "config.json"), config);
+    await resume();
+    offset += 3_600_000;
+    await resume();
+    assert.equal(h.statuses.at(-1), "🥚 Feishu");
+    assert.equal(start.mock.callCount(), 1);
+    assert.equal(checks.mock.callCount(), 0);
+    assert.equal(h.messages.length, 1);
+    assert.match(h.messages[0]!, /21001/);
+    assert.match(h.messages[0]!, /\/lark link/);
+    // After switching accounts, token issuance works but the permission query is still blocked.
+    await relink();
+    assert.equal(start.mock.callCount(), 2, "a scope query error must not block startup with a working token");
+    assert.equal(h.statuses.at(-1), "🥚 Feishu");
+    await h.commands.get("lark").handler("", h.ctx);
+    assert.match(h.messages.at(-1)!, /Listener: enabled in this pi/);
+    assert.match(h.messages.at(-1)!, /查询应用权限.*21001/);
+    assert.doesNotMatch(h.messages.at(-1)!, /访问令牌|private-secret|后台自动复查中/);
+    offset += 3_600_000;
+    await resume();
+    assert.equal(checks.mock.callCount(), 2, "scope policy denials are not polled either");
+    assert.equal(start.mock.callCount(), 2);
+    await relink();
+    assert.equal(h.statuses.at(-1), "🐥 Feishu");
+    assert.equal(start.mock.callCount(), 3);
+    assert.equal(checks.mock.callCount(), 4);
+  } finally {
+    await h.handlers.get("session_shutdown")({}, h.ctx);
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("a failed last check in the QR dialog keeps pending grants; a later 21001 stops rechecks once", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "lark-pending-policy-"));
+  const h = harness(cwd);
+  const now = Date.now;
+  let offset = 0;
+  t.mock.method(Date, "now", () => now() + offset);
+  const starts = t.mock.method(LarkTransport.prototype, "start", async () => {});
+  let queries = 0;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (String(url).includes("/oauth/")) throw new Error("device flow unavailable");
+    if (String(url).includes("tenant_access_token")) {
+      queries++;
+      if (queries === 2) throw new Error("network");
+      return Response.json(queries === 1 ? { code: 0, tenant_access_token: "token" } : { code: 21001 });
+    }
+    return Response.json({ code: 0, data: { scopes: [] } });
+  });
+  h.ctx.ui.confirm = async () => true;
+  let first = true;
+  h.ctx.ui.custom = (async (factory: any) => {
+    if (first) { first = false; return linked; }
+    return new Promise(resolve => {
+      const component = factory({ requestRender() {
+        if (component.render(400).join("\n").includes("暂时无法查询权限")) component.handleInput("\x1b");
+      } }, {}, {}, resolve);
+      component.handleInput("\r");
+    });
+  }) as typeof h.ctx.ui.custom;
+  try {
+    await h.commands.get("lark").handler("link", h.ctx);
+    assert.equal(queries, 2);
+    assert.equal(h.statuses.at(-1), "🥚 Feishu");
+    for (let i = 0; i < 3; i++) {
+      offset += 60_000;
+      await h.handlers.get("session_start")({ reason: "resume" }, h.ctx);
+    }
+    assert.equal(queries, 3);
+    assert.equal(h.messages.filter(message => message.includes("21001")).length, 1);
+    assert.equal(starts.mock.callCount(), 1);
+    assert.equal(h.statuses.at(-1), "🥚 Feishu");
+  } finally {
+    await h.handlers.get("session_shutdown")({}, h.ctx);
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("repeated startup failures notify once, then recover without flooding the terminal", { timeout: 12000 }, async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "lark-failed-start-"));
+  const h = harness(cwd);
+  let attempts = 0;
+  let repaired = false;
+  t.mock.method(LarkTransport.prototype, "start", async function (this: any) {
+    attempts++;
+    if (repaired) return;
+    this.onError(new Error("Lark 接口请求失败，请检查网络与应用权限。"));
+    this.onError(new Error("无法启动 Lark 连接，请检查网络及应用凭据。"));
+    throw new Error("无法启动 Lark 连接，请检查网络及应用凭据。");
+  });
+  t.mock.method(LarkTransport.prototype, "stop", async () => {});
+  try {
+    const dir = await prepareState(cwd, ".pi");
+    await writePrivateJson(join(dir, "config.json"), linked);
+    await h.handlers.get("session_start")({}, h.ctx);
+    await waitForAsync(async () => attempts >= 2 && (await inspectLock(dir)).state === "none");
+    const errors = () => h.messages.filter(message => /无法启动 Lark|Lark 机器人操作失败/.test(message));
+    assert.equal(errors().length, 1, "one persistent failure must not flood the UI");
+    h.ctx.ui.confirm = async () => true;
+    h.ctx.ui.custom = (async () => linked) as typeof h.ctx.ui.custom;
+    const scopes = new URL(permissionInstructions({ ...linked, brand: "feishu" }).split("\n")[1]!)
+      .searchParams.get("scopes")!.split(",").map(scope_name => ({ scope_name, grant_status: 1 }));
+    t.mock.method(globalThis, "fetch", async (url: string) => String(url).includes("tenant_access_token")
+      ? Response.json({ code: 0, tenant_access_token: "token" })
+      : Response.json({ code: 0, data: { scopes } }));
+    await h.commands.get("lark").handler("link", h.ctx);
+    assert.equal(errors().length, 2, "a confirmed relink must report its own startup failure");
+    repaired = true;
+    await waitFor(() => h.statuses.at(-1) === "🐥 Feishu");
+    assert(attempts >= 4, "automatic recovery remains enabled");
+  } finally {
+    await h.handlers.get("session_shutdown")({}, h.ctx);
+    await rm(cwd, { recursive: true, force: true });
+  }
 });
 
 test("terminal transport loss releases ownership and automatically starts a fresh listener", async (t) => {
@@ -479,7 +666,7 @@ test("terminal transport loss releases ownership and automatically starts a fres
     assert.equal(h.statuses.at(-1), undefined);
     await waitForAsync(async () => start.mock.callCount() === 2 && !!(await inspectLock(dir)).peer);
     assert.notEqual((await readPrivateJson(endpoint) as { ownerToken: string }).ownerToken, first.ownerToken);
-    assert.equal(h.statuses.at(-1), "🐤 Feishu");
+    assert.equal(h.statuses.at(-1), "🐥 Feishu");
   } finally {
     await h.handlers.get("session_shutdown")({}, h.ctx);
     await rm(cwd, { recursive: true, force: true });

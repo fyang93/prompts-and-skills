@@ -42,7 +42,7 @@ async function harness(t: TestContext, options: { fail?: boolean; brand?: string
   let aborts = 0, shutdowns = 0;
   const context = { isIdle: () => false, hasPendingMessages: () => true,
     abort() { aborts++; }, shutdown() { shutdowns++; },
-    ui: { notify() {}, setStatus(key: string, text?: string) { statuses.set(key, text); }, theme: { fg: (_color: string, text: string) => text } } };
+    ui: { notify() {}, setStatus(key: string, text?: string) { statuses.set(key, text); }, theme: { fg: () => { throw new Error("status must not use theme colors"); } } } };
   const emit = (name: string, event: unknown = {}) => handlers.get(name)?.(event, context);
   const tools = new Map<string, any>();
   workerExtension({ on(name: string, handler: Function) { handlers.set(name, handler); },

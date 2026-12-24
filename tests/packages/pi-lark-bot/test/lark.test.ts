@@ -689,6 +689,54 @@ test("uses idempotent create/reply/patch cards and bounded HTTP/retries", async 
   assert.equal(attempts, 1);
 });
 
+test("real SDK startup sanitizes a tenant-token 21001 and reports it once", async () => {
+  for (const brand of ["lark", "feishu"] as const) for (const status of [200, 400]) {
+    const fake = fakeSdk();
+    const reports: Error[] = [], calls: any[] = [];
+    const cfg = { ...config, brand, appId: "cli_a/b ?", appSecret: "private-credential" };
+    (fake.sdk as any).defaultHttpInstance = {
+      post: async (url: string, data: any, options: any) => {
+        calls.push({ url, data, options });
+        const body = { code: 21001, msg: "private-credential server-secret" };
+        if (status === 400) throw Object.assign(new Error("server-secret"), { response: { status, data: body } });
+        return body;
+      },
+      request: async () => { throw new Error("unexpected API call"); },
+    };
+    const transport = new LarkTransport(cfg, error => reports.push(error), { ...fake.sdk, Client: ActualLark.Client } as unknown as LarkSdk);
+    let message = "";
+    await assert.rejects(transport.start(async () => {}), (error: Error) => { message = error.message; return true; });
+    assert.match(message, /21001/);
+    assert.ok(message.includes(`https://${brand === "lark" ? "open.larksuite.com" : "open.feishu.cn"}/app/cli_a%2Fb%20%3F`));
+    assert.equal(message.includes("若使用豆包账号登录"), brand === "feishu");
+    assert.match(message, /应用状态和安全设置/);
+    assert.match(message, /管理员或官方支持/);
+    assert.doesNotMatch(message, /private-credential|server-secret/);
+    assert.deepEqual(reports.map(error => error.message), [message]);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.timeout, 10_000);
+    assert.equal(fake.calls.start, 0);
+    assert.deepEqual(fake.calls.close, [{ force: true }]);
+    assert.equal(transport.state, "stopped");
+  }
+});
+
+test("startup does not interpret generic API 21001 or SDK error text as a token response", async () => {
+  for (const result of [{ code: 21001, msg: "secret" }, new Error("21001 secret")]) {
+    const fake = fakeSdk();
+    const reports: Error[] = [];
+    const sdk = { ...fake.sdk, Client: class {
+      async request() { if (result instanceof Error) throw result; return result; }
+    } } as unknown as LarkSdk;
+    const transport = new LarkTransport(config, error => reports.push(error), sdk);
+    await assert.rejects(transport.start(async () => {}), (error: Error) => {
+      assert.doesNotMatch(error.message, /21001|secret|\/app\//);
+      return true;
+    });
+    assert.ok(reports.every(error => !/21001|secret|\/app\//.test(error.message)));
+  }
+});
+
 test("real SDK Client sends tenant-token and message HTTP through the timeout wrapper", async () => {
   const fake = fakeSdk();
   const rawCalls: any[] = [];

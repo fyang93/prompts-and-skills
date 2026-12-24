@@ -27,7 +27,8 @@ test("registers with begin, addon URL, pending poll, and returns credentials", a
   const addons = JSON.parse(gunzipSync(Buffer.from(new URL(shown).searchParams.get("addons")!, "base64url")).toString("utf8"));
   assert.equal(addons.preset, false);
   assert.deepEqual(addons.events.items.tenant, ["im.message.receive_v1"]);
-  assert(addons.scopes.tenant.includes("im:message.p2p_msg:readonly"));
+  assert.deepEqual(addons.scopes.tenant, ["im:message:send_as_bot", "im:message.p2p_msg:readonly", "im:message.group_at_msg:readonly", "im:message:readonly", "im:message:update", "im:resource:upload"]);
+  assert.deepEqual(addons.callbacks.items, ["card.action.trigger"]);
   assert.equal(new URL(shown).hostname, "open.feishu.cn");
   const permissionUrl = new URL(permissionInstructions(result).split("\n")[1]!);
   assert.equal(permissionUrl.hostname, "open.feishu.cn");
@@ -72,6 +73,10 @@ test("permission checks distinguish tenant grants, missing grants and an unavail
   }) as typeof fetch;
   const signal = new AbortController().signal;
   assert.deepEqual(await missingBotPermissions(config, signal), []);
+  scopes = required.map(scope_name => ({ scope_name, grant_status: 1 }));
+  assert.deepEqual(await missingBotPermissions(config, signal), []);
+  scopes = required.map((scope_name, i) => ({ scope_name, grant_status: i === 0 ? 0 : 1 }));
+  assert.deepEqual(await missingBotPermissions(config, signal), [required[0]]);
   const withoutUpload = required.filter(name => name !== "im:resource:upload")
     .map(scope_name => ({ scope_name, scope_type: "tenant", grant_status: 1 }));
   scopes = [...withoutUpload, { scope_name: "im:resource", scope_type: "tenant", grant_status: 1 }];
@@ -86,8 +91,12 @@ test("permission checks distinguish tenant grants, missing grants and an unavail
   assert.deepEqual(missing, required.slice(0, 2));
   const url = new URL(permissionInstructions(config, missing).split("\n")[1]!);
   assert.deepEqual(url.searchParams.get("scopes")!.split(","), missing);
-  scopes = undefined;
-  assert.equal(await missingBotPermissions(config, signal), undefined);
+  for (const invalid of [undefined, null, {}, [null], [[]], [{ scope_name: "", grant_status: 1 }],
+    [{ scope_name: "x", grant_status: "1" }], [{ scope_name: "x", grant_status: 1, scope_type: null }],
+    [{ scope_name: "x", grant_status: 1, scope_type: "other" }]]) {
+    scopes = invalid;
+    assert.equal(await missingBotPermissions(config, signal), undefined);
+  }
   globalThis.fetch = (async () => { throw new Error("private-secret"); }) as typeof fetch;
   assert.equal(await missingBotPermissions(config, signal), undefined);
 });
@@ -107,6 +116,20 @@ test("connects an existing app through its QR authorization", async () => {
   const qrUrl = new URL(shown);
   assert.equal(qrUrl.searchParams.has("clientID"), false);
   assert.equal(qrUrl.searchParams.has("createOnly"), false);
+});
+
+test("targeted device authorization rejects a different app", async () => {
+  let calls = 0, shown = "";
+  globalThis.fetch = (async () => ++calls === 1
+    ? response({ verification_uri_complete: "https://accounts.feishu.cn/v", device_code: "d" })
+    : response({ client_id: "cli_other", client_secret: "secret" })) as typeof fetch;
+  await assert.rejects(registerBot({ brand: "feishu", appId: "cli_expected", scopes: ["scope"],
+    signal: new AbortController().signal, onUrl(url) { shown = url; } }), /different app/);
+  const url = new URL(shown);
+  assert.equal(url.searchParams.get("clientID"), "cli_expected");
+  assert.equal(url.searchParams.has("createOnly"), false);
+  assert.deepEqual(JSON.parse(gunzipSync(Buffer.from(url.searchParams.get("addons")!, "base64url")).toString()),
+    { preset: false, scopes: { tenant: ["scope"], user: [] } });
 });
 
 test("only a valid user_info.open_id from the successful poll identifies the scanner", async () => {

@@ -42,7 +42,8 @@ test("real pi loads packaged extension without activating it", { timeout: 30_000
       child.stdin.write(`${JSON.stringify({ id: "commands", type: "get_commands" })}\n`);
     });
     assert.equal(commands.success, true);
-    assert(commands.data.commands.some((command: any) => command.name === "lark-bot"));
+    assert(commands.data.commands.some((command: any) => command.name === "lark"));
+    assert(!commands.data.commands.some((command: any) => command.name === "lark-bot"));
     assert(!commands.data.commands.some((command: any) => command.name === "skill:lark-bot"));
     assert.deepEqual(await readdir(cwd), []);
   } finally {
