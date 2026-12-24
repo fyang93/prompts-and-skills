@@ -234,7 +234,7 @@ test("linked projects automatically elect one listener across launches", async (
   }
 });
 
-test("only trusted startup migrates a legacy bot and labels both footers by tenant rather than region", async t => {
+test("startup ignores the old directory and labels both footers by tenant rather than region", async t => {
   const cwd = await mkdtemp(join(tmpdir(), "lark-brand-"));
   const legacy = join(cwd, ".pi/lark-bot"), dir = join(cwd, ".pi/lark");
   const owner = harness(cwd), peer = harness(cwd);
@@ -242,11 +242,12 @@ test("only trusted startup migrates a legacy bot and labels both footers by tena
   const starts = t.mock.method(LarkTransport.prototype, "start", async () => {});
   try {
     const config = { ...linked, brand: "lark", domain: "feishu" };
-    await writePrivateJson(join(legacy, "config.json"), config);
-    owner.ctx.isProjectTrusted = () => false;
+    await writePrivateJson(join(legacy, "config.json"), linked);
     await start(owner);
     assert.deepEqual(await readdir(join(cwd, ".pi")), ["lark-bot"]);
-    owner.ctx.isProjectTrusted = () => true;
+    assert.equal(starts.mock.callCount(), 0);
+    assert.equal(owner.messages.length, 0);
+    await writePrivateJson(join(dir, "config.json"), config);
     await start(owner);
     await start(peer);
     assert.deepEqual(await readPrivateJson(join(dir, "config.json")), config);
@@ -261,6 +262,8 @@ test("only trusted startup migrates a legacy bot and labels both footers by tena
     await owner.commands.get("lark").handler("link", owner.ctx);
     assert.equal(owner.statuses.at(-1), "🥚 Lark");
     assert.match(owner.messages.at(-1)!, /open\.larksuite\.com/);
+    assert.deepEqual(await readPrivateJson(join(legacy, "config.json")), linked);
+    assert.deepEqual(await readdir(legacy), ["config.json"]);
   } finally {
     await Promise.all([peer, owner].map(h => h.handlers.get("session_shutdown")({}, h.ctx)));
     await rm(cwd, { recursive: true, force: true });

@@ -151,6 +151,31 @@ test("controller deduplicates across restart, reuses per-user worker and sends s
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("each commentary bubble stays in the source chat and later tools and final answer use fresh cards", async () => {
+  const { dir, config } = await fixture("lark-milestones-", { groups: ["oc_shared"], pushTarget: teamTarget });
+  const transport = new FakeTransport();
+  const last = new Map<string, string>();
+  transport.update = async (id, text) => { last.set(id, text); };
+  const bot = new BotController({ stateDir: dir, config, transport, streamInterval: 1, workers: {
+    async open() { return { async run(_, emit) {
+      emit({ type: "progress", text: "working" });
+      emit({ type: "text", text: "checking" });
+      emit({ type: "done", text: "checked inputs" });
+      emit({ type: "progress", text: "read" });
+      emit({ type: "done", text: "drafting" });
+      emit({ type: "progress", text: "write" });
+      emit({ type: "done", text: "finished" });
+    }, async close() {} }; }, async close() {},
+  } });
+  try {
+    await bot.start();
+    await bot.receive({ ...msg("ask"), chatType: "group", chatId: "oc_shared", mentionedBot: true });
+    await bot.drain();
+    assert.deepEqual(transport.sends.map(s => s.chat), ["oc_shared", "oc_shared", "oc_shared"]);
+    assert.deepEqual([...last], [["id_1", "checked inputs"], ["id_2", "drafting"], ["id_3", "finished"]]);
+  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test("messages are handed off without model completion; output and stop are chat-wide", async () => {
   const { dir, config } = await fixture("lark-chat-bridge-");
   const transport = new FakeTransport(); const deliveries: string[] = [];

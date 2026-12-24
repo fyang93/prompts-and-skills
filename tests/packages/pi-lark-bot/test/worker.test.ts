@@ -96,6 +96,55 @@ test("output is chat-wide: subagent results inside a turn or later both finish w
   assert(!h.messages.some((m) => m.text?.includes("private payload")));
 });
 
+const signed = (text: string, phase: "commentary" | "final_answer", id: string) =>
+  ({ type: "text", text, textSignature: JSON.stringify({ v: 1, id, phase }) });
+
+test("public commentary ends a bubble, not the remote turn; tools and private content never become messages", { timeout: 3000 }, async t => {
+  const h = await harness(t);
+  h.send({ type: "prompt", id: "work", text: "check the project" }); await h.until("accepted"); h.start();
+  for (const [id, note] of [["step1", "Checked the inputs."], ["step2", "Updating the draft."]] as const) {
+    const message = { role: "assistant", stopReason: "toolUse", content: [
+      { type: "thinking", thinking: "private reasoning" }, signed(note, "commentary", id),
+      { type: "toolCall", name: "read", arguments: { path: "private path" } },
+    ] };
+    h.emit("message_start", { message });
+    h.emit("message_update", { message }); h.emit("message_update", { message });
+    h.emit("message_end", { message });
+    h.emit("tool_execution_start", { toolName: "read" });
+    await h.until("progress");
+    assert.equal(h.messages.filter(m => m.type === "done" && m.text === note).length, 1);
+    h.emit("message_end", { message: { role: "toolResult", content: [{ type: "text", text: "private result" }] } });
+    h.emit("tool_execution_end", { toolName: "read" });
+    await h.until("progress");
+  }
+  h.finish("Here is the revised draft.");
+  h.send({ type: "abort", id: "barrier" }); await h.until("accepted");
+  assert.deepEqual(h.messages.filter(m => m.type === "done").map(m => m.text),
+    ["Checked the inputs.", "Updating the draft.", "Here is the revised draft."]);
+  assert(!JSON.stringify(h.messages).includes("private"));
+});
+
+test("only explicit commentary persists across tools; mixed final blocks stay separate and local steering stays private", async t => {
+  const h = await harness(t);
+  h.send({ type: "prompt", id: "p", text: "start" }); await h.until("accepted"); h.start();
+  const complete = (content: any[], stopReason = "toolUse") => {
+    const message = { role: "assistant", stopReason, content };
+    h.emit("message_start", { message }); h.emit("message_end", { message });
+  };
+  for (const textSignature of [undefined, "legacy", "{bad json", '{"phase":"commentary"}']) {
+    complete([{ type: "text", text: "not a milestone", textSignature }]);
+  }
+  complete([signed("   ", "commentary", "empty")]);
+  complete([signed("First update", "commentary", "a"), signed("Next update", "commentary", "b"),
+    signed("Summary", "final_answer", "c")], "stop");
+  h.emit("agent_settled");
+  h.emit("message_start", { message: { role: "user", content: "take over" } });
+  complete([signed("private local note", "commentary", "local")]);
+  h.send({ type: "abort", id: "barrier" }); await h.until("accepted");
+  assert.deepEqual(h.messages.filter(m => m.type === "done").map(m => m.text), ["First update", "Next update", "Summary"]);
+  assert(!JSON.stringify(h.messages).includes("private local note"));
+});
+
 test("a queued Lark input cannot forward the active local reply", { timeout: 3000 }, async (t) => {
   const h = await harness(t);
   h.emit("message_start", { message: { role: "user", content: "local question" } });
