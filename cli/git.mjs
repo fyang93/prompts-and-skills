@@ -21,9 +21,9 @@ export function git(cwd, ...args) {
   }).trimEnd();
 }
 
-export async function gitAsync(cwd, ...args) {
+export async function gitAsync(cwd, args, signal) {
   const { stdout } = await execFileAsync("git", gitArgs(args), {
-    cwd, env: gitEnv(), encoding: "utf8", timeout: 30000,
+    cwd, env: gitEnv(), encoding: "utf8", timeout: 30000, signal,
   });
   return stdout.trimEnd();
 }

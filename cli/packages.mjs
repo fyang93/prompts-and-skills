@@ -21,9 +21,20 @@ export function gitRepository(source) {
   return { path: [host, owner, name].join("/"), name, ref };
 }
 
+// Share only the remote response within one check. Local HEAD and tracking
+// branch are read again after the catalog refresh, independently for each scope.
+export function packageTips(signal) {
+  const requests = new Map();
+  return (url, ref) => {
+    const key = url + "\n" + ref;
+    if (!requests.has(key)) requests.set(key, gitAsync(tmpdir(), ["ls-remote", url, ref], signal));
+    return requests.get(key);
+  };
+}
+
 // Pi has no CLI check command. Compare only the installed commit and the
 // upstream tip; Pi itself resolves configured refs and performs all writes.
-export async function packageStatusForUpdate(scope, source) {
+export async function packageStatusForUpdate(scope, source, lookup = packageTips()) {
   const repo = gitRepository(source);
   const path = join(scope.dir, "git", repo.path);
   if (inspect(join(dirname(path), "." + repo.name + ".pi-update-incomplete"))) return "incomplete update";
@@ -36,7 +47,7 @@ export async function packageStatusForUpdate(scope, source) {
   if (!branch.startsWith("origin/")) return "unknown upstream";
   // Do not invoke an arbitrary remote helper from the project's Git config.
   const url = /^(git:)?(ssh:\/\/|git@)/.test(source) ? "ssh://git@" : "https://";
-  const remote = await gitAsync(tmpdir(), "ls-remote", url + repo.path, "refs/heads/" + branch.slice(7));
+  const remote = await lookup(url + repo.path, "refs/heads/" + branch.slice(7));
   if (!remote) return "unknown upstream";
   return remote.split(/\s/)[0] === head ? "current" : "update available";
 }

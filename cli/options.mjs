@@ -29,8 +29,12 @@ ${Array.from(kinds, ([flag, kind]) =>
 
 export const help = formatHelp(resources);
 
+export function updateCommand(args) {
+  return ["check", "update"].includes(args[0]) ? args[0] : undefined;
+}
+
 export function parseOptions(args, catalog = resources) {
-  const command = ["check", "update"].includes(args[0]) ? args[0] : undefined;
+  const command = updateCommand(args);
   const chosen = new Set();
   let scope, all = false, yes = false;
   for (let i = command ? 1 : 0; i < args.length; i++) {

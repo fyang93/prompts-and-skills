@@ -201,7 +201,7 @@ test("cli discovers and installs added, removed, or renamed resources from upstr
   }
 });
 
-test("loadCatalog falls back to cache and then bundled catalog when upstream is unreachable", t => {
+test("loadCatalog falls back to cache and then bundled catalog when upstream is unreachable", async t => {
   const root = mkdtempSync(join(tmpdir(), "pibuff-fallback-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const upstream = join(root, "upstream");
@@ -222,7 +222,7 @@ test("loadCatalog falls back to cache and then bundled catalog when upstream is 
   execFileSync("git", ["-C", upstream, "commit", "-qm", "init"]);
 
   // No cache + unreachable -> bundled fallback.
-  const localFallback = loadCatalog({
+  const localFallback = await loadCatalog({
     base: bundled,
     url: pathToFileURL(join(root, "missing")).href,
     cacheDir,
@@ -232,7 +232,9 @@ test("loadCatalog falls back to cache and then bundled catalog when upstream is 
   assert.deepEqual(localFallback.resources.map(r => r.name), ["local-only"]);
 
   // Populate cache, then remove upstream -> cache fallback.
-  const fresh = loadCatalog({ base: bundled, url: pathToFileURL(upstream).href, cacheDir });
+  let previews = 0;
+  const opts = { base: bundled, url: pathToFileURL(upstream).href, onCached: () => previews++ };
+  const fresh = await loadCatalog({ ...opts, cacheDir });
   assert.equal(fresh.source, "upstream");
   assert.deepEqual(fresh.resources.map(r => r.name), ["cached-only"]);
 
@@ -240,23 +242,24 @@ test("loadCatalog falls back to cache and then bundled catalog when upstream is 
   const nested = join(upstream, "unrelated");
   mkdirSync(nested);
   writeFileSync(join(nested, "keep"), "local");
-  const opts = { base: bundled, url: pathToFileURL(upstream).href };
-  assert.equal(loadCatalog({ ...opts, cacheDir: nested }).source, "local");
+  assert.equal((await loadCatalog({ ...opts, cacheDir: nested })).source, "local");
   assert.equal(readFileSync(join(nested, "keep"), "utf8"), "local");
   const extra = join(cacheDir, "untracked");
   writeFileSync(extra, "local");
-  assert.equal(loadCatalog({ ...opts, cacheDir }).source, "local");
+  assert.equal((await loadCatalog({ ...opts, cacheDir })).source, "local");
   assert.equal(readFileSync(extra, "utf8"), "local");
   rmSync(extra);
 
   rmSync(upstream, { recursive: true, force: true });
-  const cacheFallback = loadCatalog({ base: bundled, url: pathToFileURL(upstream).href, cacheDir });
+  assert.equal(previews, 0, "only a verified clean cache may be used to start lookups");
+  const cacheFallback = await loadCatalog({ ...opts, cacheDir });
+  assert.equal(previews, 1);
   assert.equal(cacheFallback.source, "cache");
   assert.match(cacheFallback.warning, /cached catalog/);
   assert.deepEqual(cacheFallback.resources.map(r => r.name), ["cached-only"]);
 });
 
-test("loadCatalog handles a symlinked cache parent directory while still rejecting a leaf symlink", t => {
+test("loadCatalog handles a symlinked cache parent directory while still rejecting a leaf symlink", async t => {
   const root = mkdtempSync(join(tmpdir(), "pibuff-symlink-cache-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const upstream = join(root, "upstream");
@@ -281,7 +284,7 @@ test("loadCatalog handles a symlinked cache parent directory while still rejecti
 
   const url = pathToFileURL(upstream).href;
   const cacheDir = join(linkParent, "repo");
-  const first = loadCatalog({ base: bundled, url, cacheDir });
+  const first = await loadCatalog({ base: bundled, url, cacheDir });
   assert.equal(first.source, "upstream");
   assert.deepEqual(first.resources.map(r => r.name), ["v1"]);
 
@@ -289,13 +292,13 @@ test("loadCatalog handles a symlinked cache parent directory while still rejecti
   execFileSync("git", ["-C", upstream, "add", "."]);
   execFileSync("git", ["-C", upstream, "commit", "-qm", "v2"]);
 
-  const second = loadCatalog({ base: bundled, url, cacheDir });
+  const second = await loadCatalog({ base: bundled, url, cacheDir });
   assert.equal(second.source, "upstream");
   assert.deepEqual(second.resources.map(r => r.name), ["v1", "v2"]);
 
   // A leaf symlink cache target must still be rejected.
   const leafLink = join(root, "leaf-link");
   symlinkSync(join(realParent, "repo"), leafLink, "dir");
-  const rejected = loadCatalog({ base: bundled, url, cacheDir: leafLink });
+  const rejected = await loadCatalog({ base: bundled, url, cacheDir: leafLink });
   assert.equal(rejected.source, "local");
 });

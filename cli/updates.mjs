@@ -15,10 +15,10 @@ function updateTarget(item, scope) {
   return state;
 }
 
-export async function checkUpdate(item, scope) {
+export async function checkUpdate(item, scope, lookup) {
   const state = updateTarget(item, scope);
   // Keep the installation identity for the post-confirmation recheck.
-  if (state.status === "registered") state.updateStatus = await packageStatusForUpdate(scope, state.registeredSource);
+  if (state.status === "registered") state.updateStatus = await packageStatusForUpdate(scope, state.registeredSource, lookup);
   if (state.status === "installed") state.updateStatus = await skillStatus("check", item, scope);
   return state;
 }

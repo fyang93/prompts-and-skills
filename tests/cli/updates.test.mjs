@@ -8,6 +8,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { checkUpdate, update } from "../../cli/updates.mjs";
 import { installationScopes } from "../../cli/install.mjs";
 import { removedResources, updateFile } from "../../cli/files.mjs";
@@ -93,6 +94,128 @@ url = https://${repo}.git
   publish("new");
   return { cwd, home, global, kit, checkout, settings, skill, prompt, git, run, ok, upstream, env };
 }
+
+// Give the CLI a real, local catalog remote, separate from the extension remote.
+function cachedFixture(t) {
+  const ctx = fixture(t);
+  const { kit, env, git, ok } = ctx;
+  const root = dirname(kit);
+  const catalog = join(root, "catalog");
+  env.XDG_CACHE_HOME = join(root, "cache");
+  mkdirSync(catalog);
+  cpSync(join(kit, "prompts"), join(catalog, "prompts"), { recursive: true });
+  git(catalog, "init", "-q", "-b", "main");
+  writeFileSync(join(kit, "package.json"), JSON.stringify({ repository: pathToFileURL(catalog).href }));
+  function publish(modules) {
+    writeFileSync(join(catalog, ".gitmodules"), modules);
+    git(catalog, "add", ".");
+    git(catalog, "commit", "-qm", "catalog");
+  }
+  publish(readFileSync(join(kit, ".gitmodules"), "utf8"));
+  ok("--help"); // Populate the clean cache.
+
+  env.PROBES = join(root, "probes");
+  writeFileSync(join(root, "bin/git"), `#!/bin/sh
+set -eu
+PATH=\${PATH#*:}
+case " $* " in
+  *" ls-remote file://"*) role=catalog; peer=package ;;
+  *" ls-remote https://"*) role=package; peer=catalog; echo "$*" >> "$PROBES" ;;
+  *) exec git "$@" ;;
+esac
+if [ -n "\${BARRIER:-}" ]; then
+  # Neither command can finish until both have started. No speed threshold.
+  touch "$PROBES.$role"
+  i=0
+  until [ -f "$PROBES.$peer" ]; do
+    i=$((i+1))
+    if [ "$i" -ge 150 ]; then echo timeout >> "$PROBES"; exit 1; fi
+    sleep 0.01
+  done
+fi
+case "$*:\${DEMO_MODE:-}" in
+  *"https://${repo} "*:fail) echo "demo unavailable" >&2; exit 1 ;;
+  *"https://${repo} "*:hang) exec sleep 15 ;;
+esac
+exec git "$@"
+`, { mode: 0o755 });
+
+  function probes() {
+    return existsSync(env.PROBES) ? readFileSync(env.PROBES, "utf8").trim().split("\n") : [];
+  }
+  return { ...ctx, catalog, publish, probes };
+}
+
+test("catalog refresh overlaps a single extension lookup shared by scopes with different HEADs", t => {
+  const { cwd, global, git, ok, env, probes } = cachedFixture(t);
+  cpSync(join(cwd, ".pi"), global, { recursive: true });
+  git(join(global, "git", repo), "pull", "--ff-only", "-q");
+  env.BARRIER = "1";
+  const report = ok("check", "--package", "*");
+  assert.match(report, /Project:\npackages\/demo — update available\nGlobal:\npackages\/demo — current/);
+  assert.equal(probes().length, 1);
+  assert.match(probes()[0], /ls-remote https:\/\/github.com\/example\/demo refs\/heads\/main/);
+});
+
+test("different tracking refs on the same remote require separate lookups even when the catalog is offline", t => {
+  const { cwd, global, upstream, catalog, git, run, probes } = cachedFixture(t);
+  cpSync(join(cwd, ".pi"), global, { recursive: true });
+  const other = join(global, "git", repo);
+  git(upstream, "branch", "feature/test", "HEAD~1");
+  git(other, "fetch", "origin");
+  git(other, "branch", "--set-upstream-to=origin/feature/test");
+  rmSync(catalog, { recursive: true });
+  const result = run("check", "--package", "demo");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /using cached catalog/);
+  assert.match(result.stdout, /Project:\npackages\/demo — update available\nGlobal:\npackages\/demo — current/);
+  assert.deepEqual(probes().map(line => line.split(" ").at(-1)).sort(), ["refs/heads/feature/test", "refs/heads/main"]);
+});
+
+test("speculation respects parameters, scope and failures, including non-interactive update", t => {
+  const { env, probes, ok, run } = cachedFixture(t);
+  ok("check", "--help");
+  ok("check", "-g");
+  ok("check", "-p", "--prompt", "*");
+  ok("--project", "--package", "demo", "-y");
+  assert.equal(run("check", "-p", "-g").status, 1);
+  assert.equal(run("update").status, 1);
+  assert.deepEqual(probes(), []);
+
+  env.BARRIER = "1";
+  env.DEMO_MODE = "fail";
+  const result = run("update", "-p", "-y", "--package", "demo");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /demo unavailable/);
+  assert.equal(probes().length, 1);
+  assert.ok(!existsSync(env.PI_LOG));
+});
+
+test("refresh replaces a stale extension source and cancels its hanging lookup", t => {
+  const { env, git, settings, checkout, upstream, publish, ok, probes } = cachedFixture(t);
+  const other = "github.com/example/replacement";
+  git(upstream, "config", "--global", "--add", "url." + upstream + ".insteadOf", "https://" + other);
+  cpSync(checkout, join(dirname(checkout), "replacement"), { recursive: true });
+  writeFileSync(settings, JSON.stringify({ packages: [source, "git:" + other] }));
+  publish(`[submodule "demo"]\npath = packages/demo\nurl = https://${other}.git\n`);
+  env.DEMO_MODE = "hang";
+  env.BARRIER = "1";
+  assert.match(ok("check", "-p", "--package", "demo"), /packages\/demo — update available/);
+  assert.equal(probes().length, 2);
+  assert.match(probes()[0], /example\/demo /);
+  assert.match(probes()[1], /example\/replacement /);
+});
+
+test("a removed extension's failed lookup cannot override the refreshed catalog", t => {
+  const { env, publish, run, probes } = cachedFixture(t);
+  env.DEMO_MODE = "fail";
+  env.BARRIER = "1";
+  publish("");
+  const result = run("check", "--project");
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout + result.stderr, /packages\/demo|demo unavailable/);
+  assert.equal(probes().length, 1);
+});
 
 function snapshot(root) {
   return readdirSync(root, { recursive: true }).sort().map(file => {

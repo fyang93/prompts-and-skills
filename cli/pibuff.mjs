@@ -3,9 +3,10 @@ import { cancel, intro, isCancel, log, multiselect, outro, spinner } from "@clac
 import { loadCatalog } from "./catalog.mjs";
 import { removedResources } from "./files.mjs";
 import { install, installationScopes, uninstall } from "./install.mjs";
+import { packageTips } from "./packages.mjs";
 import { choose } from "./ui.mjs";
 import { checkUpdate, update } from "./updates.mjs";
-import { formatHelp, parseOptions } from "./options.mjs";
+import { formatHelp, parseOptions, updateCommand } from "./options.mjs";
 
 function createOutput(interactive, stderrTTY = process.stderr.isTTY) {
   let grouped = false;
@@ -43,16 +44,65 @@ function createOutput(interactive, stderrTTY = process.stderr.isTTY) {
   };
 }
 
-async function manageUpdates(options, scopes, interactive, catalog, out) {
-  const updating = options.command === "update";
-  const promptSelect = updating && interactive && !options.yes;
-  const explicit = options.selected && !options.all;
-  if (!interactive && updating && !options.yes) {
-    throw new Error("Without a terminal, specify --yes for update.");
+function checkScopes(options, catalog, lookup) {
+  return Promise.all(options.targets.map(async scope => {
+    const items = options.selected ?? [...catalog.resources, ...removedResources(catalog.resources, scope)];
+    const results = await Promise.all(items.map(async item => {
+      try {
+        return { item, state: await checkUpdate(item, scope, lookup) };
+      } catch (error) {
+        return { item, error };
+      }
+    }));
+    return { scope, results };
+  }));
+}
+
+async function loadCommand(argv, scopes, interactive, out) {
+  function parse(resources) {
+    const args = parseOptions(argv, resources);
+    if (args.command === "update" && !interactive && !args.yes) {
+      throw new Error("Without a terminal, specify --yes for update.");
+    }
+    const scope = scopes.find(scope => scope.label === args.scope);
+    return { ...args, scope, targets: scope ? [scope] : scopes };
   }
-  const targets = options.scope ? [options.scope] : scopes;
-  out.intro("pibuff — Give your Pi a buff.");
-  const progress = promptSelect ? out.spinner("Checking for updates...") : null;
+
+  const controller = new AbortController();
+  const lookup = packageTips(controller.signal);
+  function prefetch(resources) {
+    const { command, targets, selected } = parse(resources);
+    if (!command) return;
+    for (const scope of targets) {
+      for (const item of selected ?? resources) {
+        // Only warm the remote lookup. Report failures only for fresh selections.
+        if (item.kind === "packages") checkUpdate(item, scope, lookup).catch(() => {});
+      }
+    }
+  }
+
+  try {
+    const catalog = await loadCatalog({ onCached: updateCommand(argv) && prefetch });
+    if (catalog.warning) console.error(`Warning: ${catalog.warning}`);
+    const options = parse(catalog.resources);
+    if (!options.command) return { catalog, options };
+
+    out.intro("pibuff — Give your Pi a buff.");
+    const promptSelect = options.command === "update" && interactive && !options.yes;
+    const progress = promptSelect ? out.spinner("Checking for updates...") : null;
+    const scopeResults = await checkScopes(options, catalog, lookup);
+    return { catalog, options, scopeResults, progress };
+  } finally {
+    // A removed or retargeted extension must not hold the CLI open.
+    controller.abort();
+  }
+}
+
+async function manageUpdates({ options, catalog, scopeResults, progress }, interactive, out) {
+  const { targets } = options;
+  const updating = options.command === "update";
+  const promptSelect = !!progress;
+  const explicit = options.selected && !options.all;
   const pending = [];
   const skipped = [];
   const failures = [];
@@ -60,17 +110,6 @@ async function manageUpdates(options, scopes, interactive, catalog, out) {
     process.exitCode = 1;
     out.error(`${label} — failed: ${error.message}`);
   }
-  const scopeResults = await Promise.all(targets.map(async scope => {
-    const items = options.selected ?? [...catalog.resources, ...removedResources(catalog.resources, scope)];
-    const results = await Promise.all(items.map(async item => {
-      try {
-        return { item, state: await checkUpdate(item, scope) };
-      } catch (error) {
-        return { item, error };
-      }
-    }));
-    return { scope, results };
-  }));
   for (const { scope, results } of scopeResults) {
     if (!promptSelect) {
       out.section();
@@ -157,16 +196,13 @@ async function manageUpdates(options, scopes, interactive, catalog, out) {
 }
 
 async function main() {
-  const catalog = loadCatalog();
-  if (catalog.warning) console.error(`Warning: ${catalog.warning}`);
-  const args = parseOptions(process.argv.slice(2), catalog.resources);
-  if (args.help) return console.log(formatHelp(catalog.resources));
-
   const interactive = process.stdin.isTTY && process.stdout.isTTY;
   const out = createOutput(interactive);
   const scopes = installationScopes();
-  const options = { ...args, scope: scopes.find(scope => scope.label === args.scope) };
-  if (options.command) return manageUpdates(options, scopes, interactive, catalog, out);
+  const command = await loadCommand(process.argv.slice(2), scopes, interactive, out);
+  const { options, catalog } = command;
+  if (options.help) return console.log(formatHelp(catalog.resources));
+  if (options.command) return manageUpdates(command, interactive, out);
   if (!interactive && !(options.selected && options.scope && options.yes)) {
     throw new Error("Without a terminal, specify resources, --project or --global, and --yes. See --help.");
   }

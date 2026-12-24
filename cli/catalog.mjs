@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspect } from "./files.mjs";
-import { git } from "./git.mjs";
+import { git, gitAsync } from "./git.mjs";
 import { gitRepository } from "./packages.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -106,17 +106,17 @@ function cachedClone(url, target) {
   return true;
 }
 
-function refreshClone(url, target, cached) {
+async function refreshClone(url, target, cached) {
   if (cached) {
     try {
       const head = git(target, "rev-parse", "--verify", "HEAD");
-      const [tip] = git(target, "ls-remote", url, "HEAD").trim().split(/\s+/);
+      const [tip] = (await gitAsync(target, ["ls-remote", url, "HEAD"])).trim().split(/\s+/);
       if (tip && /^[a-f0-9]{40,64}$/.test(tip) && tip === head) return;
     } catch {
       // Fall through to fetch so offline/error behavior matches existing fallback.
     }
-    git(target, "fetch", "--depth", "1", "--no-tags", "--no-recurse-submodules", url, "HEAD");
-    git(target, "checkout", "--detach", "--quiet", "--no-overwrite-ignore", "FETCH_HEAD");
+    await gitAsync(target, ["fetch", "--depth", "1", "--no-tags", "--no-recurse-submodules", url, "HEAD"]);
+    await gitAsync(target, ["checkout", "--detach", "--quiet", "--no-overwrite-ignore", "FETCH_HEAD"]);
     return;
   }
   // Missing Git should fall back without creating a cache directory.
@@ -132,13 +132,17 @@ function refreshClone(url, target, cached) {
   }
 }
 
-export function loadCatalog({ base = root, url = readRepositoryUrl(base), cacheDir } = {}) {
+export async function loadCatalog({ base = root, url = readRepositoryUrl(base), cacheDir, onCached } = {}) {
   if (!url) return { dir: base, source: "local", resources: discoverResources(base) };
   const target = cacheDir ?? defaultCacheDir(url);
   let cached = false;
   try {
     cached = cachedClone(url, target);
-    refreshClone(url, target, cached);
+    if (cached && onCached) {
+      // A stale catalog or selector must never prevent the authoritative refresh.
+      try { onCached(discoverResources(target)); } catch {}
+    }
+    await refreshClone(url, target, cached);
     return { dir: target, source: "upstream", resources: discoverResources(target) };
   } catch (error) {
     const reason = (error.stderr || error.message || "git failed").toString().trim().split("\n")[0];
