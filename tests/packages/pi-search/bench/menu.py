@@ -94,7 +94,7 @@ def run(folder, upgrade):
         expect("› [1] HTTP", b"k")
         expect("› [ ] HTTP", b" ")
         expect("Saved:", b"\r")
-        path = agent / "pi-search.json"
+        path = agent / "search" / "settings.json"
         saved = json.loads(path.read_text())
         assert saved["search"] == ["parallel-mcp", "keenable"]
         assert saved["read"] == ["jina", "keenable"]

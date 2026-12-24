@@ -13,7 +13,7 @@ const hit = (name) => ({ url: "https://example.org/" + name, title: name, snippe
 test("scopes persist, including disabled-all; malformed settings cannot enable defaults", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pi-search-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const path = join(dir, "settings.json");
+  const path = join(dir, "search", "settings.json");
   assert.deepEqual(load(path).search, ["exa-mcp", "parallel-mcp", "keenable"]);
   assert.equal(load(path).width, "auto");
   assert.deepEqual(load(path).read, ["http", "jina", "keenable"]);
@@ -25,12 +25,13 @@ test("scopes persist, including disabled-all; malformed settings cannot enable d
   assert.deepEqual(load(path).search, ["keenable"]);
   assert.equal(load(path).width, 1);
   save(path, { search: [], read: [] });
+  assert.equal(statSync(join(dir, "search")).mode & 0o777, 0o700);
   assert.equal(statSync(path).mode & 0o777, 0o600);
   await assert.rejects(search({ query: "a" }, load(path)), /enable search/);
   await assert.rejects(readPage({ url: "https://example.org" }, load(path)), /No applicable/);
   for (const raw of ['{"apiKeys":"secret"', '{"search":["unknown"]}', '{"width":0}', '{"spillToFile":"false"}']) {
     writeFileSync(path, raw);
-    assert.throws(() => load(path), /^Error: Invalid pi-search.json/);
+    assert.throws(() => load(path), /^Error: Invalid search\/settings\.json/);
   }
 });
 

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile, mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { browserWarning, chromeProfile, connectCredits, disconnectCredits, refreshCredits } from "../../../../packages/pi-codex/src/chrome.ts";
+import { browserWarning, creditConnection, connectCredits, disconnectCredits, refreshCredits } from "../../../../packages/pi-codex/src/chrome.ts";
 
 test("browser diagnostics distinguish failure stages without printing raw errors", () => {
 	const messages = ["Browser client unavailable", "Chrome not connected", "Unknown browse operation.",
@@ -37,14 +37,14 @@ test("only verified opt-in uses Pi Browse; failures, other accounts and disconne
 	const read = (account = "acct") => refreshCredits(account, benefit, signal);
 	assert.deepEqual(await read(), benefit);
 	await connectCredits("acct",benefit,signal);
-	assert.doesNotMatch(await readFile(join(dir, "codex-chrome"), "utf8"), /org-demo|acct|38.40/);
+	assert.doesNotMatch(await readFile(join(dir, "codex", "credits-connection"), "utf8"), /org-demo|acct|38.40/);
 	assert.deepEqual(await read("other"), benefit);
 	const verified = await read();
 	assert.equal(verified.verified,true);
 	assert.equal(verified.snapshot?.grants[0].cents,3840);
 	assert.deepEqual(await read(),{...benefit, stale:true});
 	await disconnectCredits();
-	assert.equal(await chromeProfile(),"");
+	assert.equal(await creditConnection(),"");
 	assert.deepEqual(await read(), benefit);
 
 	const project = join(dir, "project/.pi/git/github.com/norepfy/pi-browse");

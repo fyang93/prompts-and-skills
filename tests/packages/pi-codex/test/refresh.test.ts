@@ -158,7 +158,7 @@ test("a failed background notification is contained even if the warning also fai
 	const app = await setup(t);
 	const s = app.session();
 	await s.start();
-	await writeFile(join(app.dir, "codex-chrome"), "browse:0000000000000000");
+	await writeFile(join(app.dir, "codex", "credits-connection"), "browse:0000000000000000");
 	const failure = t.mock.method(s.ui, "notify", () => { throw new Error("notification unavailable"); });
 	await s.command();
 	await t.waitFor(() => assert.ok(failure.mock.callCount() > 0));
@@ -170,7 +170,7 @@ test("Platform login returns before the backend, ignores duplicates and can be c
 	await s.start();
 	let release!: () => void;
 	const gate = new Promise<void>(resolve => { release = resolve; });
-	await writeFile(join(app.dir, "codex-chrome"), "browse:0000000000000000");
+	await writeFile(join(app.dir, "codex", "credits-connection"), "browse:0000000000000000");
 	app.respond(async url => {
 		await gate;
 		return Response.json(url.endsWith("/wham/usage") ? { account_id: "acct" } : { credits: [] });
@@ -225,12 +225,12 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	await second.start();
 	assert.equal(links, count);
 	assert.equal(second.widget()![0], s.widget()![0]);
-	const saved = await readFile(join(app.dir, "codex-api-credits.json"), "utf8");
+	const saved = await readFile(join(app.dir, "codex", "api-credits.json"), "utf8");
 	assert.doesNotMatch(saved, /acct|org-1|test-token|Received/);
 	const legacy = JSON.parse(saved);
 	assert.equal(legacy.grants[0].issuedCents, 10000);
 	delete legacy.grants[0].issuedCents;
-	await writeFile(join(app.dir, "codex-api-credits.json"), JSON.stringify(legacy));
+	await writeFile(join(app.dir, "codex", "api-credits.json"), JSON.stringify(legacy));
 	await second.command();
 	assert.equal(second.widget()![0], s.widget()![0]);
 	assert.doesNotMatch(second.notifications.at(-1)!, /credits|73\.25/i);
@@ -301,7 +301,7 @@ test("spent grants stay hidden across sessions and quota resets without rechecki
 	await t.waitFor(() => assert.match(second.widget()![0], new RegExp("5h [━┃]+ " + usage() + "%")));
 	assert.doesNotMatch(second.widget()![0], /Credit|\$0/);
 	assert.equal(chrome.calls, 1);
-	const saved = JSON.parse(await readFile(join(app.dir, "codex-usage.json"), "utf8"));
+	const saved = JSON.parse(await readFile(join(app.dir, "codex", "usage.json"), "utf8"));
 	assert.equal(saved.view.apiCredits.snapshot.checkedAt, checkedAt);
 
 	t.mock.method(first.ui, "select", async (_title: string, options: string[]) => options.at(-1));
@@ -465,7 +465,7 @@ test("a failed Check balance hides a cached zero and retries next turn", async t
 test("fast requires explicit opt-in before changing requests or settings, but turns off immediately", async t => {
 	const app = await setup(t);
 	const s = app.session();
-	const path = join(app.dir, "codex-settings.json");
+	const path = join(app.dir, "codex", "settings.json");
 	const request = () => s.request("openai-codex", "openai-codex-responses");
 	let prompts = 0;
 	t.mock.method(s.ui, "select", async (title: string, options: string[]) => {
@@ -512,7 +512,7 @@ test("fast mode persists across new sessions, including when disabled", async (t
 	await first.start();
 	first.choose("Confirm");
 	await first.command("fast");
-	assert.deepEqual(JSON.parse(await readFile(join(app.dir, "codex-settings.json"), "utf8")), { fast: true });
+	assert.deepEqual(JSON.parse(await readFile(join(app.dir, "codex", "settings.json"), "utf8")), { fast: true });
 	const second = app.session();
 	await second.start();
 	assert.deepEqual(second.request("openai", "openai-responses"), { stream: true, service_tier: "priority" });
@@ -521,7 +521,7 @@ test("fast mode persists across new sessions, including when disabled", async (t
 	const third = app.session();
 	await third.start();
 	assert.equal(third.request("openai", "openai-responses"), undefined);
-	assert.deepEqual(JSON.parse(await readFile(join(app.dir, "codex-settings.json"), "utf8")), { fast: false });
+	assert.deepEqual(JSON.parse(await readFile(join(app.dir, "codex", "settings.json"), "utf8")), { fast: false });
 });
 
 test("sessions share one snapshot instead of each querying the backend", async (t) => {
@@ -533,8 +533,10 @@ test("sessions share one snapshot instead of each querying the backend", async (
 	assert.equal(app.refreshes(), 1);
 	assert.match(first.widget()![0], /38%/);
 	assert.match(second.widget()![0], /38%/);
-	assert.deepEqual((await readdir(app.dir)).sort(), ["auth.json", "codex-aihot.json", "codex-usage.json"]);
-	assert.doesNotMatch(await readFile(join(app.dir, "codex-usage.json"), "utf8"), /test-token|acct/);
+	assert.deepEqual((await readdir(app.dir)).sort(), ["auth.json", "codex"]);
+	assert.deepEqual((await readdir(join(app.dir, "codex"))).sort(), ["aihot.json", "usage.json"]);
+	assert.equal((await fs.stat(join(app.dir, "codex"))).mode & 0o777, 0o700);
+	assert.doesNotMatch(await readFile(join(app.dir, "codex", "usage.json"), "utf8"), /test-token|acct/);
 
 	// Turns are throttled across sessions, not per session.
 	app.use(40);
@@ -560,7 +562,8 @@ test("sessions share one snapshot instead of each querying the backend", async (
 
 test("/codex always queries the backend, and a crashed session's lock is taken over", async (t) => {
 	const app = await setup(t);
-	await writeFile(join(app.dir, "codex-usage.lock"), String(app.now() - 30_000));
+	await mkdir(join(app.dir, "codex"));
+	await writeFile(join(app.dir, "codex", "usage.lock"), String(app.now() - 30_000));
 	const first = app.session();
 	await first.start();
 	assert.equal(app.refreshes(), 1);
@@ -601,7 +604,7 @@ test("a live refresh still owns its lock after 30 seconds", async t => {
 
 test("a displaced refresher cannot publish a stale snapshot or release a replacement lock", async t => {
 	const app = await setup(t);
-	const lock = join(app.dir, "slow.lock");
+	const lock = join(app.dir, "codex", "slow.lock");
 	const replacement = String(app.now() + 1);
 	await sharedRefresh("slow").refresh("acct", 0, async () => {
 		await rm(lock, { recursive: true });
@@ -609,13 +612,14 @@ test("a displaced refresher cannot publish a stale snapshot or release a replace
 		return { view: {} };
 	});
 	assert.equal(await readFile(lock, "utf8"), replacement);
-	assert.deepEqual((await readdir(app.dir)).sort(), ["auth.json", "slow.lock"]);
+	assert.deepEqual((await readdir(join(app.dir, "codex"))).sort(), ["slow.lock"]);
 });
 
 for (const legacy of [false, true]) {
 	test(`delayed stale-lock cleanup cannot remove the winning refresher (legacy: ${legacy})`, async t => {
 		const app = await setup(t);
-		const lock = join(app.dir, "race.lock");
+		await mkdir(join(app.dir, "codex"));
+		const lock = join(app.dir, "codex", "race.lock");
 		const stale = app.now() - 90_000;
 		// Even a still-live PID cannot keep an abandoned lease alive.
 		if (legacy) await writeFile(lock, `${stale}:${process.pid}:legacy`);
@@ -659,7 +663,7 @@ for (const legacy of [false, true]) {
 
 test("a slow fetch renews its lease and retries a transient release failure", async t => {
 	const app = await setup(t);
-	const lock = join(app.dir, "slow.lock");
+	const lock = join(app.dir, "codex", "slow.lock");
 	let renew!: () => void;
 	t.mock.method(timers, "setInterval", (callback: () => void) => {
 		renew = callback;
@@ -678,7 +682,7 @@ test("a slow fetch renews its lease and retries a transient release failure", as
 		return { view: {} };
 	});
 	assert.equal(attempts, 2);
-	assert.deepEqual((await readdir(app.dir)).sort(), ["auth.json", "slow.json"]);
+	assert.deepEqual((await readdir(join(app.dir, "codex"))).sort(), ["slow.json"]);
 });
 
 test("logging out hides the line and reports it", async (t) => {
@@ -715,7 +719,7 @@ for (const chrome of [false, true]) {
 		const s = app.session();
 		await s.command();
 		s.notifications.length = 0;
-		if (chrome) await writeFile(join(app.dir, "codex-chrome"), "browse:0000000000000000");
+		if (chrome) await writeFile(join(app.dir, "codex", "credits-connection"), "browse:0000000000000000");
 		app.respond(() => new Response("", { status: 500 }));
 		await s.command();
 		await t.waitFor(() => assert.ok(s.notifications.length));
@@ -759,7 +763,7 @@ for (const both of [true, false]) {
 		const first = app.session();
 		await first.command();
 		assert.match(first.widget()![0], /12%.*1 reset/);
-		const saved = JSON.parse(await readFile(join(app.dir, "codex-usage.json"), "utf8"));
+		const saved = JSON.parse(await readFile(join(app.dir, "codex", "usage.json"), "utf8"));
 		assert.equal(saved.view.resetExpiresAt, expiry);
 		const second = app.session();
 		await second.start();
@@ -809,7 +813,7 @@ test("a stuck credential recheck cannot hold the shared lock past the deadline",
 	await s.command();
 	assert.equal(authCalls, 2);
 	assert.equal(s.levels.at(-1), "warning");
-	assert.ok(!(await readdir(app.dir)).includes("codex-usage.lock"));
+	assert.ok(!(await readdir(join(app.dir, "codex"))).includes("usage.lock"));
 });
 
 test("a 401 response shows login expired", async (t) => {
