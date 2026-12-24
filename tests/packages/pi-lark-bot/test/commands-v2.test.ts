@@ -54,7 +54,7 @@ function makeConfig(overrides: Partial<BotConfigV2> = {}): BotConfigV2 {
 async function projectWith(config: unknown) {
   const root = await mkdtemp(join(tmpdir(), "lark-cmd-"));
   const project = join(root, "project");
-  const stateDir = join(project, ".pi", "lark-bot");
+  const stateDir = join(project, ".pi", "lark");
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   await writePrivateJson(join(stateDir, "config.json"), config);
   return { root, project, stateDir, log: join(root, "commands.log") };

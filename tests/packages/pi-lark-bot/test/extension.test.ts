@@ -234,6 +234,39 @@ test("linked projects automatically elect one listener across launches", async (
   }
 });
 
+test("only trusted startup migrates a legacy bot and labels both footers by tenant rather than region", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "lark-brand-"));
+  const legacy = join(cwd, ".pi/lark-bot"), dir = join(cwd, ".pi/lark");
+  const owner = harness(cwd), peer = harness(cwd);
+  const start = (h: ReturnType<typeof harness>) => h.handlers.get("session_start")({}, h.ctx);
+  const starts = t.mock.method(LarkTransport.prototype, "start", async () => {});
+  try {
+    const config = { ...linked, brand: "lark", domain: "feishu" };
+    await writePrivateJson(join(legacy, "config.json"), config);
+    owner.ctx.isProjectTrusted = () => false;
+    await start(owner);
+    assert.deepEqual(await readdir(join(cwd, ".pi")), ["lark-bot"]);
+    owner.ctx.isProjectTrusted = () => true;
+    await start(owner);
+    await start(peer);
+    assert.deepEqual(await readPrivateJson(join(dir, "config.json")), config);
+    assert.equal(owner.statuses.at(-1), "🐥 Lark");
+    assert.equal(peer.statuses.at(-1), "🐤 Lark");
+    assert.equal(starts.mock.callCount(), 1);
+    await owner.commands.get("lark").handler("", owner.ctx);
+    assert.ok(owner.messages.at(-1)!.includes(`Storage: ${dir}`));
+    owner.ctx.ui.confirm = async () => true;
+    owner.ctx.ui.custom = (async () => config) as typeof owner.ctx.ui.custom;
+    t.mock.method(globalThis, "fetch", async () => Response.json({ code: 21001 }));
+    await owner.commands.get("lark").handler("link", owner.ctx);
+    assert.equal(owner.statuses.at(-1), "🥚 Lark");
+    assert.match(owner.messages.at(-1)!, /open\.larksuite\.com/);
+  } finally {
+    await Promise.all([peer, owner].map(h => h.handlers.get("session_shutdown")({}, h.ctx)));
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
 test("simultaneous automatic starts publish just one listener and push endpoint", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "lark-simultaneous-"));
   const a = harness(cwd), b = harness(cwd);
@@ -354,7 +387,7 @@ test("local configuration goes straight to a QR after one request, with no model
       assert.match(qr, /[▀▄█]/);
       assert.match(qr, /open\.feishu\.cn/);
       assert.deepEqual(h.selections, []);
-      assert.equal((await inspectLock(join(cwd, ".pi/lark-bot"))).state, "none");
+      assert.equal((await inspectLock(join(cwd, ".pi/lark"))).state, "none");
     }
   } finally {
     await h.handlers.get("session_shutdown")({}, h.ctx);
@@ -407,7 +440,7 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
       return false;
     };
     await h.commands.get("lark").handler("link", h.ctx);
-    await assert.rejects(readPrivateJson(join(cwd, ".pi/lark-bot/config.json")), /ENOENT/);
+    await assert.rejects(readPrivateJson(join(cwd, ".pi/lark/config.json")), /ENOENT/);
     assert.equal(starts.mock.callCount(), 0);
     h.ctx.ui.confirm = confirm;
     let expectedStarts = 0;
@@ -433,7 +466,7 @@ test("QR link binds only a verified scanner, preserves the admin on relink, and 
       }
       assert.equal(h.statuses.at(-1), phase === "unbound" ? undefined : ["missing", "policy"].includes(state) ? "🥚 Feishu" : "🐥 Feishu", phase);
       assert(![...h.messages, ...dialogs].join("\n").includes("private-secret"));
-      const stored = await readPrivateJson(join(cwd, ".pi/lark-bot/config.json")) as any;
+      const stored = await readPrivateJson(join(cwd, ".pi/lark/config.json")) as any;
       assert.equal(stored.appId, "cli_test");
       assert.equal(stored.adminId, phase === "unbound" ? undefined : "ou_admin");
       assert(!("enabled" in stored));

@@ -43,7 +43,7 @@ test("v1 migration merges sidecars into config.json, preserves runtime files and
   const root = await mkdtemp(join(tmpdir(), "lark-v2-migrate-"));
   try {
     const pi = join(root, ".pi");
-    const stateDir = join(pi, "lark-bot");
+    const stateDir = join(pi, "lark");
     await mkdir(join(stateDir, "sessions"), { recursive: true, mode: 0o755 });
     await mkdir(join(stateDir, "attachments", "aa"), { recursive: true, mode: 0o755 });
     await writeFile(join(pi, ".gitignore"), "node_modules/\n");
@@ -77,7 +77,7 @@ test("v1 migration merges sidecars into config.json, preserves runtime files and
     assert.equal((await stat(stateDir)).mode & 0o777, 0o700);
     assert.equal((await stat(join(stateDir, "config.json"))).mode & 0o777, 0o600);
     assert(!(await tree(stateDir)).some((name) => name.endsWith(".tmp")));
-    assert.deepEqual((await readFile(join(pi, ".gitignore"), "utf8")).trim().split("\n"), ["node_modules/", "/lark-bot/"]);
+    assert.deepEqual((await readFile(join(pi, ".gitignore"), "utf8")).trim().split("\n"), ["node_modules/", "/lark/"]);
     assert.deepEqual(await migrateConfig(stateDir), migrated, "migration is idempotent");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -96,7 +96,7 @@ test("v1 migration rejects corrupt or invalid inputs atomically without leaking 
   for (const fixture of cases) {
     const root = await mkdtemp(join(tmpdir(), `lark-v2-reject-${fixture.name}-`));
     try {
-      const stateDir = join(root, ".pi", "lark-bot");
+      const stateDir = join(root, ".pi", "lark");
       await mkdir(stateDir, { recursive: true, mode: 0o700 });
       for (const [name, content] of Object.entries(fixture.files)) await writeFile(join(stateDir, name), content);
       const before = new Map<string, string>();
@@ -115,7 +115,7 @@ test("symlinked and oversized configs are rejected without following or truncati
   const root = await mkdtemp(join(tmpdir(), "lark-v2-unsafe-"));
   try {
     const pi = join(root, ".pi");
-    const stateDir = join(pi, "lark-bot");
+    const stateDir = join(pi, "lark");
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     const outside = JSON.stringify(v1({ appSecret: "SYNTHETIC_SECRET_SYMLINK_TARGET" }));
     await writeFile(join(pi, "outside.json"), outside);
@@ -136,7 +136,7 @@ test("v2 is authoritative: stale sidecars never resurrect authorization and no c
   const root = await mkdtemp(join(tmpdir(), "lark-v2-authority-"));
   try {
     const config = v2({ allowlist: [], pushTarget: null, commands: { deploy: { argv: ["bun", "run", "deploy"] } } });
-    const stateDir = join(root, ".pi", "lark-bot");
+    const stateDir = join(root, ".pi", "lark");
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await writePrivateJson(join(stateDir, "config.json"), config);
     await writePrivateJson(join(stateDir, "allowlist.json"), { appId: "cli_synthetic_alpha", users: ["ou_legacy000001"] });
@@ -150,7 +150,7 @@ test("v2 is authoritative: stale sidecars never resurrect authorization and no c
     assert.equal(await loadPushTarget(stateDir, "cli_synthetic_alpha"), undefined);
     assert(!(await readdir(stateDir)).some((name) => name.endsWith(".tmp")));
 
-    const onlySidecars = join(root, "only-sidecars", ".pi", "lark-bot");
+    const onlySidecars = join(root, "only-sidecars", ".pi", "lark");
     await mkdir(onlySidecars, { recursive: true, mode: 0o700 });
     await writePrivateJson(join(onlySidecars, "allowlist.json"), { appId: "cli_synthetic_alpha", users: ["ou_legacy000001"] });
     assert.equal(await migrateConfig(onlySidecars), undefined);
@@ -162,7 +162,7 @@ test("v2 is authoritative: stale sidecars never resurrect authorization and no c
 test("migration ignores foreign App ID sidecars and relinking resets auth while preserving commands", async () => {
   const root = await mkdtemp(join(tmpdir(), "lark-v2-appid-"));
   try {
-    const stateDir = join(root, ".pi", "lark-bot");
+    const stateDir = join(root, ".pi", "lark");
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await writePrivateJson(join(stateDir, "config.json"), v1());
     await writePrivateJson(join(stateDir, "allowlist.json"), { appId: "cli_synthetic_beta", users: ["ou_beta"] });

@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 test("debug preserves complete failure JSON, including nested details, without dumping requests", async () => {
   const root = await mkdtemp(join(tmpdir(), "lark-debug-"));
-  await mkdir(join(root, ".pi/lark-bot"), { recursive: true });
+  await mkdir(join(root, ".pi/lark"), { recursive: true });
   try {
     const result = spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", `
       import { LarkTransport } from ${JSON.stringify(new URL("../../../../packages/pi-lark-bot/src/lark.ts", import.meta.url).href)};
@@ -38,7 +38,7 @@ test("debug preserves complete failure JSON, including nested details, without d
       await http.post("https://open.larksuite.com/auth", { app_secret: "request-secret" });
     `], { cwd: root, env: { ...process.env, PI_LARK_BOT_DEBUG: "1" }, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
-    const text = await readFile(join(root, ".pi/lark-bot/debug.log"), "utf8");
+    const text = await readFile(join(root, ".pi/lark/debug.log"), "utf8");
     const logs = text.trim().split("\n").map((line) => {
       const match = /\[pi-lark-bot debug\] (\S+) (.*)$/.exec(line)!;
       return { event: match[1], value: JSON.parse(match[2]!) };

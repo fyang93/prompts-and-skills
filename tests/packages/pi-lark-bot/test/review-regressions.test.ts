@@ -65,7 +65,7 @@ function makeConfig(overrides: Partial<BotConfigV2> = {}): BotConfigV2 {
 async function setupProject(config: BotConfigV2 = makeConfig()) {
   const root = await mkdtemp(join(tmpdir(), "lark-review-"));
   const project = join(root, "project");
-  const stateDir = join(project, ".pi", "lark-bot");
+  const stateDir = join(project, ".pi", "lark");
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   await writePrivateJson(join(stateDir, "config.json"), config);
   return { root, project, stateDir, log: join(root, "commands.log"), configPath: join(stateDir, "config.json") };
@@ -344,7 +344,7 @@ test("P1-3: migration and allowlist/pushTarget updates share one critical sectio
   for (let i = 0; i < 5; i++) {
     const root = await mkdtemp(join(tmpdir(), "lark-migrate-race-"));
     try {
-      const stateDir = join(root, ".pi", "lark-bot");
+      const stateDir = join(root, ".pi", "lark");
       await mkdir(stateDir, { recursive: true, mode: 0o700 });
       await writeFile(join(stateDir, "config.json"), JSON.stringify({ version: 1, brand: "feishu", appId: "cli_review", appSecret: SECRET }) + "\n");
       await writeFile(join(stateDir, "allowlist.json"), JSON.stringify({ appId: "cli_review", users: ["ou_alice"] }) + "\n");

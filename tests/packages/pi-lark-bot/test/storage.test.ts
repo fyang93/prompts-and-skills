@@ -4,7 +4,7 @@ import { chmod, mkdtemp, rm, stat, readFile, writeFile, symlink, mkdir } from "n
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireLock, inspectLock, loadConfig, prepareState, readPrivateJson, validateAllowlist, validateConfig, validatePushTarget, writePrivateJson } from "../../../../packages/pi-lark-bot/src/storage.ts";
+import { acquireLock, inspectLock, loadConfig, migrateConfig, prepareState, readPrivateJson, resolveStateDir, validateAllowlist, validateConfig, validatePushTarget, writePrivateJson } from "../../../../packages/pi-lark-bot/src/storage.ts";
 
 const config = { version: 1, brand: "feishu", appId: "cli_test", appSecret: "super-secret" };
 test("credentials and ignore are project-local with private permissions; no global fallback", async () => {
@@ -16,11 +16,80 @@ test("credentials and ignore are project-local with private permissions; no glob
     await writePrivateJson(join(dir, "config.json"), config);
     assert.equal((await stat(dir)).mode & 0o777, 0o700);
     assert.equal((await stat(join(dir, "config.json"))).mode & 0o777, 0o600);
-    assert.equal(await readFile(join(a, ".pi", ".gitignore"), "utf8"), "/lark-bot/\n");
+    assert.equal(await readFile(join(a, ".pi", ".gitignore"), "utf8"), "/lark/\n");
     assert.equal((await loadConfig(dir))?.appSecret, "super-secret");
-    assert.equal(await loadConfig(join(b, ".pi", "lark-bot")), undefined);
+    assert.equal(await loadConfig(join(b, ".pi", "lark")), undefined);
     await writeFile(join(dir, "config.json"), '{"secret":"super-secret",bad');
     await assert.rejects(loadConfig(dir), (error: Error) => !error.message.includes("super-secret"));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("concurrent upgrades move credentials, sessions and attachments together, without changing existing ignore rules", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lark-upgrade-"));
+  const parent = join(root, ".pi"), legacy = join(parent, "lark-bot"), dir = join(parent, "lark");
+  try {
+    await writePrivateJson(join(legacy, "config.json"), config);
+    await writePrivateJson(join(legacy, "sessions", "chat.jsonl"), { text: "history" });
+    await writePrivateJson(join(legacy, "attachments", "data"), { text: "upload" });
+    const before = await stat(legacy);
+    await writeFile(join(parent, ".gitignore"), "other/\n/lark-bot/");
+    const paths = await Promise.all([resolveStateDir(root, ".pi"), resolveStateDir(root, ".pi")]);
+    assert.deepEqual(paths, [dir, dir]);
+    assert.equal(await prepareState(root, ".pi"), dir);
+    assert.equal((await stat(dir)).ino, before.ino);
+    await assert.rejects(stat(legacy), /ENOENT/);
+    assert.deepEqual(await inspectLock(dir), { state: "none" });
+    assert.deepEqual(await loadConfig(dir), config);
+    assert.deepEqual(await readPrivateJson(join(dir, "sessions", "chat.jsonl")), { text: "history" });
+    assert.deepEqual(await readPrivateJson(join(dir, "attachments", "data")), { text: "upload" });
+    assert.equal(await readFile(join(parent, ".gitignore"), "utf8"), "other/\n/lark-bot/\n/lark/\n");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("migration waits for live config writers but a dead writer does not strand legacy state", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lark-migrate-writer-"));
+  const legacy = join(root, ".pi/lark-bot"), dir = join(root, ".pi/lark");
+  const lock = join(legacy, ".config.lock");
+  try {
+    await writePrivateJson(join(legacy, "config.json"), config);
+    await mkdir(lock, { mode: 0o700 });
+    await writeFile(join(lock, "owner"), `${process.pid} writer`);
+    await assert.rejects(resolveStateDir(root, ".pi"), /正在更新/);
+    assert.deepEqual(await inspectLock(legacy), { state: "none" });
+    assert.deepEqual(await loadConfig(legacy), config);
+    await assert.rejects(stat(dir), /ENOENT/);
+    await writeFile(join(lock, "owner"), "2147483647 dead-writer");
+    assert.equal(await resolveStateDir(root, ".pi"), dir);
+    assert.equal((await migrateConfig(dir))?.appId, config.appId);
+    await assert.rejects(stat(join(dir, ".config.lock")), /ENOENT/);
+    await assert.rejects(stat(legacy), /ENOENT/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("migration never replaces an existing directory or moves a live owner or symlink", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lark-no-overwrite-"));
+  const legacy = join(root, ".pi/lark-bot"), dir = join(root, ".pi/lark");
+  try {
+    await writePrivateJson(join(legacy, "config.json"), config);
+    const unlock = await acquireLock(legacy);
+    await assert.rejects(resolveStateDir(root, ".pi"), /旧版.*监听/);
+    assert.equal((await inspectLock(legacy)).state, "running");
+    await unlock();
+    await assert.rejects(stat(dir), /ENOENT/);
+    await mkdir(dir);
+    await assert.rejects(prepareState(root, ".pi"), /同时存在/);
+    await writePrivateJson(join(dir, "config.json"), { ...config, appId: "cli_other" });
+    await assert.rejects(resolveStateDir(root, ".pi"), /同时存在/);
+    assert.equal((await loadConfig(dir))?.appId, "cli_other");
+    assert.deepEqual(await loadConfig(legacy), config);
+    await rm(dir, { recursive: true });
+    await symlink(legacy, dir);
+    await assert.rejects(resolveStateDir(root, ".pi"), /同时存在/);
+    await rm(dir);
+    await rm(legacy, { recursive: true });
+    await symlink(root, legacy);
+    await assert.rejects(resolveStateDir(root, ".pi"), /不安全/);
+    await assert.rejects(stat(dir), /ENOENT/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

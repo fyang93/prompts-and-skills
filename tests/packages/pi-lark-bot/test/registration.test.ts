@@ -161,6 +161,25 @@ test("bootstraps Lark authorization on Feishu then switches polling to Lark", as
   assert.equal(urls[2]!.startsWith("https://accounts.larksuite.com/"), true);
 });
 
+for (const [brand, finalBrand, expected] of [
+  ["feishu", undefined, "lark"],
+  ["feishu", "unknown", "lark"],
+  ["lark", "feishu", "feishu"],
+] as const) {
+  test(`pending Lark discovery with final tenant_brand=${finalBrand} returns ${expected} without a pending admin`, async () => {
+    const hosts: string[] = [];
+    globalThis.fetch = (async (input) => {
+      hosts.push(new URL(String(input)).hostname);
+      if (hosts.length === 1) return response({ verification_uri_complete: "https://open.feishu.cn/v", device_code: "d", interval: 0.001 });
+      if (hosts.length === 2) return response({ error: "authorization_pending", user_info: { tenant_brand: "lark", open_id: "ou_pending" } }, 400);
+      return response({ client_id: "cli_ok", client_secret: "s", user_info: { tenant_brand: finalBrand } });
+    }) as typeof fetch;
+    const result = await registerBot({ brand, signal: new AbortController().signal, onUrl() {} });
+    assert.deepEqual(hosts, ["accounts.feishu.cn", "accounts.feishu.cn", "accounts.larksuite.com"]);
+    assert.deepEqual(result, { appId: "cli_ok", appSecret: "s", brand: expected });
+  });
+}
+
 test("surfaces denial and expiry without leaking response text", async () => {
   globalThis.fetch = (async () => response({ error: "access_denied", error_description: "secret=do-not-leak" }, 400)) as typeof fetch;
   await assert.rejects(registerBot({ brand: "lark", signal: new AbortController().signal, onUrl: () => {} }), (error: Error) => error.message === "Bot registration was denied" && !error.message.includes("do-not-leak"));
