@@ -1,11 +1,11 @@
 {
   "compilerOptions": {
-    "target": "ES2022",
+    "target": "ES2023",
     "module": "NodeNext",
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["../../packages/pi-flex-footer/extensions/*.ts", "../../packages/pi-wake/extensions/*.ts"]
+  "include": ["../../packages/pi-flex-footer/extensions/*.ts", "../../packages/pi-goal/extensions/*.ts", "../../packages/pi-wake/extensions/*.ts"]
 }

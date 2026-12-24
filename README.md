@@ -40,6 +40,7 @@ npx pibuff@latest update -y
 | Extension | Purpose | Install |
 | --- | --- | --- |
 | [pi-codex-plan](https://github.com/norepfy/pi-codex-plan) | Codex limits and resets | `pi install git:github.com/norepfy/pi-codex-plan` |
+| [pi-goal](https://github.com/norepfy/pi-goal) | Run a goal with `/goal`, Esc to stop | `pi install git:github.com/norepfy/pi-goal` |
 | [pi-flex-footer](https://github.com/norepfy/pi-flex-footer) | Responsive terminal footer | `pi install git:github.com/norepfy/pi-flex-footer` |
 | [pi-wake](https://github.com/norepfy/pi-wake) | Timers and background events (Python 3.8+) | `pi install git:github.com/norepfy/pi-wake` |
 | [pi-lark-bot](https://github.com/norepfy/pi-lark-bot) | Feishu / Lark bot (trusted projects only) | `pi install --local git:github.com/norepfy/pi-lark-bot` |

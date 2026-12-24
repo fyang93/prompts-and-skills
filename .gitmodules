@@ -18,6 +18,11 @@
 	url = https://github.com/norepfy/pi-flex-footer.git
 	description = Show model and usage in a responsive footer
 	branch = main
+[submodule "packages/pi-goal"]
+	path = packages/pi-goal
+	url = https://github.com/norepfy/pi-goal.git
+	description = Pursue a goal until verified or blocked
+	branch = main
 [submodule "packages/pi-lark-bot"]
 	path = packages/pi-lark-bot
 	url = https://github.com/norepfy/pi-lark-bot.git
