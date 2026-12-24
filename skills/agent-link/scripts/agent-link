@@ -253,6 +253,7 @@ class Session:
         self.max_bytes = max_bytes
         self.parallel = parallel
         self.state_file = state_file
+        self.process_birth = secrets.token_hex(16)
         self.note = note or ""
         self.mode = mode
         self.port: int | None = None
@@ -395,6 +396,7 @@ class Session:
             "out_dir": str(self.out_dir),
             "staging": str(self.staging),
             "pid": os.getpid(),
+            "process_birth": self.process_birth,
             "mode": self.mode,
             "port": self.port,
             "parallel": self.parallel,
@@ -420,18 +422,19 @@ class Session:
         }
 
     def write_status_locked(self, *, required: bool = False) -> None:
+        if self.state_file:
+            try:
+                write_state(self.state_file, self.snapshot_locked())
+            except OSError as exc:
+                if required:
+                    raise
+                log(f"failed to write state file: {exc}")
         self.changed.notify_all()
-        if not self.state_file:
-            return
-        try:
-            write_state(self.state_file, self.snapshot_locked())
-        except OSError as exc:
-            if required:
-                raise
-            log(f"failed to write state file: {exc}")
 
     def set_status(self, status: str, error: str | None = None) -> None:
         with self.lock:
+            if self.done.is_set():
+                return
             self.status = status
             if error is not None:
                 self.error = error
@@ -679,7 +682,7 @@ def make_handler(state: Session):
                 state.incoming_seq += 1
                 entry["incoming_seq"] = state.incoming_seq
             try:
-                state.write_status_locked(required=kind == "file")
+                state.write_status_locked(required=True)
             except OSError:
                 state.incoming_seq -= len(incoming)
                 raise
@@ -946,7 +949,13 @@ def make_handler(state: Session):
                     "time": iso_now(),
                 }
                 state.messages.append(msg)
-                arrivals = self.save_arrivals_locked("message", [msg])
+                try:
+                    arrivals = self.save_arrivals_locked("message", [msg])
+                except OSError as exc:
+                    state.messages.pop()
+                    state.next_seq -= 1
+                    log(f"cannot save message: {exc}")
+                    return self.json(500, {"error": "cannot save message"}, close=True)
             log(f"message #{msg['seq']} from {sender}: {text[:100]!r}")
             self.json(200, {"ok": True, "message": msg, "next": msg["seq"]})
             notify_arrival("message", arrivals)
@@ -959,9 +968,14 @@ def make_handler(state: Session):
                     return self.gone()
                 if state.active or state.finishing or any(f["busy"] for f in state.files.values()):
                     return self.json(409, {"error": "upload still in progress"})
-                state.closed_by = by
-                state.status = "closed"
-                state.write_status_locked()
+                previous = state.status, state.closed_by
+                state.status, state.closed_by = "closed", by
+                try:
+                    state.write_status_locked(required=True)
+                except OSError as exc:
+                    state.status, state.closed_by = previous
+                    log(f"cannot close channel: {exc}")
+                    return self.json(500, {"error": "cannot close channel"}, close=True)
                 state.done.set()
             log(f"channel closed by {by}")
             self.json(200, {"ok": True, "status": "closed", "closed_by": by})
@@ -1382,6 +1396,19 @@ def cmd_serve(args) -> int:
     )
     if existing is not None:
         state.hydrate(existing)
+    # A fresh locked inode per server lifetime binds even a reused PID to
+    # one session on Linux and macOS. Stop requests target that inode, not a PID.
+    owner = owner_path(state_file, os.getpid(), state.process_birth)
+    with owner.open("xb") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return serve(args, state, handle.fileno())
+        finally:
+            owner.unlink(missing_ok=True)
+
+
+def serve(args, state: Session, owner_fd: int) -> int:
+    token, out_dir = state.token, state.out_dir
     state.set_status("starting")
 
     httpd = Server(("127.0.0.1", args.port), make_handler(state))
@@ -1409,6 +1436,8 @@ def cmd_serve(args) -> int:
         if not args.local:
             wait_for_public_link(link)
         with state.lock:
+            if state.done.is_set():
+                return 0 if state.status == "closed" else 1
             state.local_url = local_url
             state.message = default_message(link, state.note)
             state.status = "active" if state.peer_seen else "waiting"
@@ -1423,10 +1452,11 @@ def cmd_serve(args) -> int:
         log(f"files will be saved to {out_dir}")
 
         while not state.done.wait(timeout=0.5):
-            if stopped.is_set():
+            if stopped.is_set() or os.fstat(owner_fd).st_size:
                 log("stopped")
-                state.set_status("stopped")
-                state.done.set()
+                # Publish "stopped" in finally, once the port is free for resume.
+                with state.lock:
+                    state.done.set()
                 break
             with state.lock:
                 if state.ended_locked():
@@ -1448,6 +1478,7 @@ def cmd_serve(args) -> int:
         return 1
     finally:
         httpd.shutdown()
+        httpd.server_close()
         stop_proc(proc)
         signal.signal(signal.SIGTERM, old_term)
         signal.signal(signal.SIGINT, old_int)
@@ -1496,29 +1527,22 @@ def wait_child_ready(proc: subprocess.Popen, state_file: Path, log_file: Path, t
         if state_file.exists():
             try:
                 data = json.loads(state_file.read_text(encoding="utf-8"))
+                if (data.get("pid") != proc.pid or not data.get("process_birth")
+                        or not probe_owner(state_file, data)):
+                    data = None
             except (OSError, ValueError):
                 data = None
-            if data and data.get("pid") == proc.pid:
+            if data:
                 if data.get("status") in ("waiting", "active") and data.get("link"):
                     return data, None
                 if data.get("status") in ("error", "expired", "closed"):
                     return None, data.get("error") or f"session {data.get('status')}"
-            elif data and data.get("pid") != proc.pid:
-                # State file still belongs to a previous process (resume case).
-                data = None
         if proc.poll() is not None:
             time.sleep(0.1)
             try:
                 last = json.loads(state_file.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 last = None
-            if (
-                last
-                and last.get("pid") == proc.pid
-                and last.get("status") in ("waiting", "active")
-                and last.get("link")
-            ):
-                return last, None
             error = None
             if last and last.get("pid") == proc.pid:
                 error = last.get("error") or (f"session {last.get('status')}" if last.get("status") else None)
@@ -1642,18 +1666,47 @@ def resolve_state_path(session_arg: str | None) -> Path | None:
     return files[0] if files else None
 
 
-def read_state(path: Path) -> dict:
-    data = json.loads(path.read_text(encoding="utf-8"))
+def owner_path(path: Path, pid: int, birth: str) -> Path:
+    return path.with_suffix(f".{pid}.{birth}.owner")
+
+
+def probe_owner(path: Path, data: dict, *, stop: bool = False) -> bool:
     pid = data.get("pid")
-    alive = False
-    if isinstance(pid, int):
+    if type(pid) is not int or not 0 < pid < 2**31:
+        return False
+    if "process_birth" not in data:
+        # Legacy live sessions may still own the state. Don't resume over
+        # them, but PID existence alone never authorizes a stop.
         try:
             os.kill(pid, 0)
-            alive = True
-        except OSError:
-            alive = False
-    data["process_alive"] = alive
+        except ProcessLookupError:
+            return False
+        if stop:
+            raise ValueError("cannot verify the owner of this legacy session")
+        return True
+    birth = data["process_birth"]
+    if not isinstance(birth, str) or not re.fullmatch(r"[0-9a-f]{32}", birth):
+        raise ValueError("invalid session process identity")
+    try:
+        fd = os.open(owner_path(path, pid, birth), os.O_NOFOLLOW | (os.O_RDWR if stop else os.O_RDONLY))
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False  # Unlocked file left by a crashed server.
+    except BlockingIOError:
+        if stop:
+            # A nonempty owner file requests shutdown of just this instance.
+            os.ftruncate(fd, 1)
+        return True
+    finally:
+        os.close(fd)
+
+
+def read_state(path: Path) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8"))
     status = data.get("status")
+    alive = status in ("waiting", "active", "starting") and probe_owner(path, data)
     # The live owner refreshes idle expiry in memory and checkpoints activity
     # periodically. Only evaluate that persisted deadline once it has exited.
     if status in ("waiting", "active", "starting", "stopped", "error"):
@@ -1661,6 +1714,7 @@ def read_state(path: Path) -> dict:
                                None if alive else data.get("idle_expires_ts"))
         if reason:
             data.update(status="expired", error=reason)
+    data["process_alive"] = alive and data["status"] != "expired"
     data["active"] = alive and data.get("status") in ("waiting", "active")
     data.setdefault("peer_seen", False)
     return data
@@ -1753,32 +1807,18 @@ def cmd_stop(args) -> int:
         return 1
     try:
         data = read_state(path)
+        if data["process_alive"]:
+            probe_owner(path, data, stop=True)
+            deadline = time.monotonic() + 10
+            while data["process_alive"] and time.monotonic() < deadline:
+                time.sleep(0.1)
+                data = read_state(path)
     except (OSError, ValueError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return 1
-    if data.get("process_alive") and isinstance(data.get("pid"), int):
-        try:
-            os.kill(data["pid"], signal.SIGTERM)
-        except OSError:
-            pass
-        deadline = time.time() + 10
-        while time.time() < deadline:
-            time.sleep(0.1)
-            try:
-                fresh = read_state(path)
-            except (OSError, ValueError):
-                break
-            if not fresh.get("process_alive"):
-                break
-    try:
-        data = read_state(path)
-    except (OSError, ValueError) as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-        return 1
-    result = dict(data)
-    result["stopped"] = not data.get("process_alive")
-    print(json.dumps(result, ensure_ascii=False))
-    return 0 if not data.get("process_alive") else 1
+    data["stopped"] = not data["process_alive"]
+    print(json.dumps(data, ensure_ascii=False))
+    return 0 if data["stopped"] else 1
 
 
 def cmd_resume(args) -> int:

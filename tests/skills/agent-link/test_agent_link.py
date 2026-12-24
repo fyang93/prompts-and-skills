@@ -1,14 +1,16 @@
+import errno
+import fcntl
 import hashlib
 import io
 import importlib.machinery
 import importlib.util
 import json
 import os
-import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -427,6 +429,106 @@ class UploadFailureTests(unittest.TestCase):
         self.check_retry()
 
 
+class SessionStateTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = root / "test.json"
+        self.enterContext(mock.patch.dict(os.environ, AGENT_LINK_STATE_DIR=str(root)))
+        self.enterContext(mock.patch("sys.stdout", new=io.StringIO()))
+        self.enterContext(mock.patch.object(module, "pi_host_ready", return_value=True))
+        self.start = self.enterContext(mock.patch.object(module, "start_detached", return_value=0))
+        self.kill = self.enterContext(mock.patch.object(os, "kill"))
+        self.state = module.Session("test", root / "out", root / "parts", None, 1, 0, self.path)
+        self.state.set_status("waiting")
+
+    def test_message_and_close_require_durable_state(self):
+        server = self.enterContext(module.Server(("127.0.0.1", 0), module.make_handler(self.state)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        link = f"http://127.0.0.1:{server.server_port}/test"
+        receipt = self.enterContext(mock.patch.object(module, "queue_receipt"))
+        notify = self.enterContext(mock.patch.object(module, "notify_arrival"))
+        full = OSError(errno.ENOSPC, "disk full")
+        with mock.patch.object(os, "replace", side_effect=full):
+            message = http_request(link + "/message", "POST", b'{"text":"hello"}')
+            close = http_request(link + "/close", "POST", b'{"sender":"peer"}')
+        self.assertEqual((message[0], close[0]), (500, 500))
+        receipt.assert_not_called()
+        notify.assert_not_called()
+        self.assertFalse(self.state.messages or self.state.next_seq or self.state.incoming_seq)
+        self.assertFalse(self.state.done.is_set())
+        self.assertIsNone(self.state.closed_by)
+        self.assertEqual(self.state.status, "active")
+        self.assertEqual(json.loads(self.path.read_text())["messages"], [])
+
+        self.assertEqual(http_request(link + "/message", "POST", b'{"text":"hello"}')[0], 200)
+        self.assertEqual(http_request(link + "/close", "POST", b'{"sender":"peer"}')[0], 200)
+        receipt.assert_called_once_with("test", "message", 1, 1)
+        notify.assert_called_once_with("message", 1)
+        saved = json.loads(self.path.read_text())
+        msg, = saved["messages"]
+        self.assertEqual((msg["seq"], msg["incoming_seq"], saved["incoming_seq"]), (1, 1, 1))
+        self.assertEqual((saved["status"], saved["closed_by"]), ("closed", "peer"))
+        self.assertEqual(module.main(["resume", "test"]), 1)
+        self.start.assert_not_called()
+
+    def test_terminal_sessions_never_request_stop_even_while_owner_exits(self):
+        owner = module.owner_path(self.path, os.getpid(), self.state.process_birth)
+        with owner.open("xb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            for status in ("closed", "done", "expired", "stopped", "error"):
+                with self.subTest(status=status):
+                    self.state.set_status(status)
+                    self.assertFalse(module.read_state(self.path)["process_alive"])
+                    self.assertEqual(module.main(["stop", "test"]), 0)
+            self.assertEqual(owner.read_bytes(), b"")
+            self.kill.assert_not_called()
+
+    def test_reused_pid_and_crash_leftovers_do_not_block_resume(self):
+        stale = module.owner_path(self.path, os.getpid(), self.state.process_birth)
+        stale.touch()
+        current = module.owner_path(self.path, os.getpid(), "a" * 32)
+        with current.open("xb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self.assertFalse(module.read_state(self.path)["process_alive"])
+            self.assertEqual(module.main(["stop", "test"]), 0)
+            self.assertEqual(module.main(["resume", "test"]), 0)
+            self.start.assert_called_once()
+            self.assertEqual((stale.read_bytes(), current.read_bytes()), (b"", b""))
+            self.kill.assert_not_called()
+
+    def test_reused_child_pid_cannot_publish_an_old_link(self):
+        self.state.link = "http://127.0.0.1:1/test"
+        self.state.set_status("waiting")
+        child = mock.Mock(pid=os.getpid())
+        child.poll.return_value = 1
+        ready, error = module.wait_child_ready(child, self.path, self.path.with_suffix(".log"))
+        self.assertIsNone(ready)
+        self.assertTrue(error)
+
+    def test_unverifiable_owner_blocks_stop_and_resume(self):
+        owner = module.owner_path(self.path, os.getpid(), self.state.process_birth)
+        owner.touch()
+        with mock.patch.object(fcntl, "flock", side_effect=PermissionError("denied")):
+            self.assertEqual(module.main(["stop", "test"]), 1)
+            self.assertEqual(module.main(["resume", "test"]), 1)
+        self.assertEqual(owner.read_bytes(), b"")
+        self.start.assert_not_called()
+        self.kill.assert_not_called()
+
+    def test_legacy_pid_alone_cannot_authorize_stop(self):
+        data = json.loads(self.path.read_text())
+        del data["process_birth"]
+        module.write_state(self.path, data)
+        self.assertEqual(module.main(["stop", "test"]), 1)
+        self.assertEqual(module.main(["resume", "test"]), 1)
+        self.start.assert_not_called()
+        self.assertTrue(all(call.args == (os.getpid(), 0) for call in self.kill.call_args_list))
+        self.kill.side_effect = ProcessLookupError()
+        self.assertEqual(module.main(["resume", "test"]), 0)
+        self.start.assert_called_once()
+
+
 class ChannelTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -445,25 +547,8 @@ class ChannelTests(unittest.TestCase):
 
     def tearDown(self):
         for token in self.tokens:
-            self.cli("close", token, "--sender", "test-cleanup")
-            state_file = self.root / "state" / f"{token}.json"
-            try:
-                data = json.loads(state_file.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                data = {}
-            pid = data.get("pid")
-            if isinstance(pid, int):
-                for _ in range(20):
-                    try:
-                        os.kill(pid, 0)
-                    except OSError:
-                        break
-                    time.sleep(0.05)
-                else:
-                    try:
-                        os.kill(pid, signal.SIGTERM)
-                    except OSError:
-                        pass
+            if self.cli("close", token, "--sender", "test-cleanup").returncode:
+                self.cli("stop", token)
         self.tmp.cleanup()
 
     def cli(self, *args, timeout=60):
@@ -862,6 +947,7 @@ class ChannelTests(unittest.TestCase):
 
         resumed = self.cli_json("resume", token)
         self.assertEqual(resumed["status"], "active")
+        self.assertNotEqual(resumed["process_birth"], data["process_birth"])
         self.assertEqual(resumed["link"], link)
         self.assertFalse(resumed["link_changed"])
         self.assertEqual((resumed["parallel"], resumed["idle_hours"]), (2, 3))
