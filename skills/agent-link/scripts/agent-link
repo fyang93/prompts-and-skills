@@ -43,6 +43,7 @@ STAGING_TTL = 7 * 24 * 3600
 HEX64 = re.compile(r"[0-9a-f]{64}")
 COPY_BUF = 1024 * 1024
 FID_RE = re.compile(r"[A-Za-z0-9_-]{1,160}")
+TOKEN_RE = re.compile(r"[A-Za-z0-9]{24}")
 CLIENT_RETRIES = 6
 CHUNK_TIMEOUT = 300.0
 RETRY_HTTP = {408, 429, 500, 502, 503, 504, 524, 530}
@@ -247,13 +248,9 @@ class Session:
         self.mode = mode
         self.port: int | None = None
         self.reserved = 0
-        self.active = 0  # simple uploads currently streaming
         # fid -> {name, part, meta, size, nchunks, done: set[int], busy: set[int], sha: dict[int, str], sender}
         self.files: dict[str, dict] = {}
         self.received = 0
-        self.expect_total: int | None = None
-        self.expect_count: int | None = None
-        self.current = ""
         self.done = threading.Event()
         self.lock = threading.Lock()
         self.saved: list[dict] = []
@@ -263,7 +260,6 @@ class Session:
         self.next_seq = 0
         self.incoming_seq = 0
         self.link: str | None = None
-        self.local_url: str | None = None
         self.message: str | None = None
         self.status = "starting"
         self.error: str | None = None
@@ -319,42 +315,27 @@ class Session:
 
     def hydrate(self, data: dict) -> None:
         """Restore a stopped session from its persisted state file."""
-        self.note = data.get("note", self.note) or ""
-        self.messages = list(data.get("messages") or [])
-        self.incoming_seq = data.get("incoming_seq", 0)
-        self.next_seq = max((int(m.get("seq", 0)) for m in self.messages), default=0)
-        self.saved = list(data.get("files") or [])
-        self.completed = {e["fid"]: e for e in self.saved if e.get("fid")}
-        self.closed_by = data.get("closed_by")
-        if "max_bytes" in data:
-            self.max_bytes = data["max_bytes"]
-        self.parallel = int(data.get("parallel") or self.parallel)
-        self.expire_hours = float(data.get("expire_hours", self.expire_hours))
-        self.idle_hours = float(data.get("idle_hours", 0))  # Legacy sessions had no idle timeout.
-        self.created_ts = float(data.get("created_ts") or self.created_ts)
-        if "expires_ts" in data:
-            self.expires_ts = data["expires_ts"]
-        elif data.get("expires_at"):
-            try:
-                self.expires_ts = datetime.fromisoformat(data["expires_at"]).timestamp()
-            except ValueError:
-                pass
+        self.note = data["note"]
+        self.messages = list(data["messages"])
+        self.incoming_seq = data["incoming_seq"]
+        self.next_seq = self.messages[-1]["seq"] if self.messages else 0
+        self.saved = list(data["files"])
+        self.completed = {e["fid"]: e for e in self.saved if e["fid"]}
+        self.max_bytes = data["max_bytes"]
+        self.parallel = data["parallel"]
+        self.expire_hours = data["expire_hours"]
+        self.idle_hours = data["idle_hours"]
+        self.created_ts = data["created_ts"]
+        self.expires_ts = data["expires_ts"]
         self.created_at = iso_from_ts(self.created_ts)
         self.expires_at = iso_from_ts(self.expires_ts)
-        self.last_activity_ts = float(data.get("last_activity_ts") or self.created_ts)
-        self.peer_seen = bool(data.get("peer_seen"))
-        raw_peer_ts = data.get("last_peer_activity_ts")
-        if raw_peer_ts is None and data.get("last_peer_activity_at"):
-            try:
-                raw_peer_ts = datetime.fromisoformat(data["last_peer_activity_at"]).timestamp()
-            except ValueError:
-                raw_peer_ts = None
-        self.last_peer_activity_ts = float(raw_peer_ts) if raw_peer_ts is not None else None
+        self.last_activity_ts = data["last_activity_ts"]
+        self.peer_seen = data["peer_seen"]
+        self.last_peer_activity_ts = data["last_peer_activity_ts"]
         self._refresh_activity_locked()
-        self.port = data.get("port")
-        # Rebuild byte accounting and preload partial chunked uploads left in
-        # staging so stop/resume or a crash keeps chunk progress and quota.
-        self.received = sum(int(e.get("size") or 0) for e in self.saved)
+        self.port = data["port"]
+        # Reserve unfinished files before accepting the next upload.
+        self.received = sum(e["size"] for e in self.saved)
         self.reserved = self.received
         self.files.clear()
         for meta in sorted(self.staging.glob("*.json")):
@@ -375,7 +356,6 @@ class Session:
             "active": active,
             "peer_seen": self.peer_seen,
             "link": self.link,
-            "local_url": self.local_url,
             "message": self.message,
             "note": self.note,
             "token": self.token,
@@ -490,7 +470,7 @@ class Session:
                 if not dest.is_file() or dest.lstat().st_ino != ino:
                     return None
                 dest.rename(part)
-            if part.stat().st_size != size or int(m.get("chunk", CHUNK_SIZE)) != CHUNK_SIZE:
+            if part.stat().st_size != size or m["chunk"] != CHUNK_SIZE:
                 raise ValueError("layout changed")
         except (ValueError, KeyError, TypeError):
             part.unlink(missing_ok=True)
@@ -839,7 +819,6 @@ def make_handler(state: Session):
                 state.staging.mkdir(parents=True, exist_ok=True)
                 tmp = state.staging / f"simple-{secrets.token_hex(12)}.part"
                 state.reserved += length
-                state.active += 1
             log(f"receiving: {name}  ({human(length)})")
             written, digest = 0, hashlib.sha256()
             try:
@@ -854,12 +833,10 @@ def make_handler(state: Session):
             except OSError as exc:
                 with state.lock:
                     state.reserved -= length
-                    state.active -= 1
                 tmp.unlink(missing_ok=True)
                 log(f"upload failed: {name}: {exc}")
                 return self.json(500, {"error": "upload failed"}, close=True)
             with state.lock:
-                state.active -= 1
                 if state.ended_locked():
                     state.reserved -= length
                     tmp.unlink(missing_ok=True)
@@ -911,8 +888,6 @@ def make_handler(state: Session):
                 length = int(self.headers.get("Content-Length") or -1)
                 name = safe_name(q.get("name", "file"))
                 sender = safe_sender(q.get("sender", "agent"))
-                hint_total = int(q["total"]) if "total" in q else None
-                hint_count = int(q["count"]) if "count" in q else None
                 want_sha = q.get("sha", "").lower() or None
             except (KeyError, ValueError, TypeError):
                 return self.json(400, {"error": "bad request"}, close=True)
@@ -973,11 +948,6 @@ def make_handler(state: Session):
                 if index in f["busy"]:
                     return self.json(409, {"error": "chunk in progress"})
                 f["busy"].add(index)
-                state.current = f["name"]
-                if hint_total is not None and hint_total >= 0:
-                    state.expect_total = hint_total
-                if hint_count is not None and 0 < hint_count <= 10000:
-                    state.expect_count = hint_count
 
             written, digest = 0, hashlib.sha256()
             try:
@@ -1191,25 +1161,21 @@ def stop_proc(proc: subprocess.Popen | None) -> None:
                 pass
 
 
-def cmd_serve(args) -> int:
-    token = args.token or make_token()
-    state_file = Path(args.state_file) if args.state_file else state_dir() / f"{token}.json"
-    existing: dict | None = None
-    if getattr(args, "resume", False):
-        try:
-            existing = read_state(state_file)
-        except (OSError, ValueError) as exc:
-            print(json.dumps({"ok": False, "error": f"cannot load session state: {exc}"}, ensure_ascii=False))
-            return 1
-        if existing.get("status") in ("closed", "done"):
-            print(json.dumps({"ok": False, "error": "session is closed"}, ensure_ascii=False))
-            return 1
-        if existing.get("status") == "expired" or existing["process_alive"]:
-            error = existing.get("error") or "session expired or already running"
-            print(json.dumps({"ok": False, "status": existing["status"], "error": error}))
-            return 1
-        out_dir = Path(existing.get("out_dir") or (default_out_root() / token[:8]))
+def cmd_serve(args, token: str) -> int:
+    if not TOKEN_RE.fullmatch(token):
+        raise ValueError("invalid inbox token")
+    state_file = state_dir() / f"{token}.json"
+    existing = None
+    if args.resume:
+        existing = read_state(state_file)
+        if existing["status"] in ("closed", "expired") or existing["process_alive"]:
+            raise ValueError("session closed, expired or already running")
+        if existing["receipt_session"] != receipt_session():
+            raise ValueError("resume in the original session")
+        out_dir = Path(existing["out_dir"])
     else:
+        if state_file.exists():
+            raise ValueError("inbox already exists")
         out_dir = args.out.expanduser().resolve() if args.out else default_out_root() / token[:8]
     private_dir(state_file.parent)
     # Never import another session's unfinished uploads when a new tunnel starts.
@@ -1267,7 +1233,6 @@ def serve(args, state: Session, owner_fd: int) -> int:
         else:
             proc, base = start_tunnel(port)
         link = f"{base}/{token}"
-        local_url = f"http://127.0.0.1:{port}/{token}"
         with state.lock:
             state.link = link
         if not args.local:
@@ -1275,7 +1240,6 @@ def serve(args, state: Session, owner_fd: int) -> int:
         with state.lock:
             if state.done.is_set():
                 return 0 if state.status == "closed" else 1
-            state.local_url = local_url
             state.message = default_message(link, state.note)
             state.status = "active" if state.peer_seen else "waiting"
             state.error = None
@@ -1321,19 +1285,12 @@ def serve(args, state: Session, owner_fd: int) -> int:
             if state.status in ("starting", "waiting", "active"):
                 state.status = "stopped"
                 state.write_status_locked()
-            finished = state.status in ("closed", "done")
-            total = sum(f["size"] for f in state.saved)
-            files = list(state.saved)
         if out_dir.exists() and not any(out_dir.iterdir()):
             try:
                 out_dir.rmdir()
             except OSError:
                 pass
-        if finished:
-            log(f"closed. {len(files)} file(s), {human(total)} in {out_dir}")
-        elif not state.done.is_set():
-            log("stopped before the channel closed.")
-    return 0 if state.status in ("closed", "done") else 1
+    return 0 if state.status == "stopped" else 1
 
 
 def make_token() -> str:
@@ -1345,8 +1302,8 @@ def session_payload(snapshot: dict, token: str) -> dict:
     script = shlex.quote(str(Path(__file__).resolve()))
     payload = dict(snapshot)
     payload["ok"] = True
-    payload["status_cmd"] = f"{script} status --token {token}"
-    payload["wait_cmd"] = f"{script} wait --token {token}"
+    payload["status_cmd"] = f"{script} status {token}"
+    payload["wait_cmd"] = f"{script} wait {token}"
     payload["incoming_cmd"] = f"{script} wait {token} --incoming --after 0"
     payload["recv_cmd"] = f"{script} recv {token}"
     payload["close_cmd"] = f"{script} close {token}"
@@ -1361,9 +1318,8 @@ def wait_child_ready(proc: subprocess.Popen, state_file: Path, log_file: Path, t
     while time.time() < deadline:
         if state_file.exists():
             try:
-                data = json.loads(state_file.read_text(encoding="utf-8"))
-                if (data.get("pid") != proc.pid or not data.get("process_birth")
-                        or not probe_owner(state_file, data)):
+                data = load_snapshot(state_file)
+                if data["pid"] != proc.pid or not probe_owner(state_file, data):
                     data = None
             except (OSError, ValueError):
                 data = None
@@ -1375,7 +1331,7 @@ def wait_child_ready(proc: subprocess.Popen, state_file: Path, log_file: Path, t
         if proc.poll() is not None:
             time.sleep(0.1)
             try:
-                last = json.loads(state_file.read_text(encoding="utf-8"))
+                last = load_snapshot(state_file)
             except (OSError, ValueError):
                 last = None
             error = None
@@ -1421,12 +1377,10 @@ def pi_host_ready() -> bool:
     return False
 
 
-def start_detached(token: str, state_file: Path, options: list[str], previous: dict | None = None) -> int:
+def start_detached(state_file: Path, options: list[str], previous: dict | None = None) -> int:
+    token = state_file.stem
     log_file = state_file.with_suffix(".log")
-    cmd = [
-        sys.executable, str(Path(__file__).resolve()), "receive", "--serve-child",
-        "--token", token, "--state-file", str(state_file), *options,
-    ]
+    cmd = [sys.executable, str(Path(__file__).resolve()), "receive", "--serve-child", token, *options]
     try:
         private_dir(state_file.parent)
         fd = os.open(log_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
@@ -1459,14 +1413,13 @@ def start_detached(token: str, state_file: Path, options: list[str], previous: d
 
 
 def cmd_receive(args) -> int:
-    if args.serve_child:
-        return cmd_serve(args)
     if not pi_host_ready():
         return 1
+    if args.serve_child is not None:
+        return cmd_serve(args, args.serve_child)
     token = make_token()
     if not args.detach:
-        args.token = token
-        return cmd_serve(args)
+        return cmd_serve(args, token)
 
     state_file = state_dir() / f"{token}.json"
     options = [
@@ -1482,26 +1435,38 @@ def cmd_receive(args) -> int:
     if args.note:
         options += ["--note", args.note]
 
-    return start_detached(token, state_file, options)
+    return start_detached(state_file, options)
+
+
+def load_snapshot(path: Path) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(data, dict) or data.get("deposit_only") is not True
+            or not TOKEN_RE.fullmatch(path.stem) or data.get("token") != path.stem
+            or not isinstance(data.get("receipt_session"), str)
+            or data.get("status") not in ("starting", "waiting", "active", "stopped", "error", "closed", "expired")
+            or type(data.get("pid")) is not int or not 0 < data["pid"] < 2**31
+            or not isinstance(data.get("process_birth"), str) or not re.fullmatch(r"[0-9a-f]{32}", data["process_birth"])
+            or not {"out_dir", "mode", "port", "note", "messages", "incoming_seq", "files", "max_bytes", "parallel",
+                    "expire_hours", "idle_hours", "created_ts", "expires_ts", "idle_expires_ts", "last_activity_ts",
+                    "peer_seen", "last_peer_activity_ts"} <= data.keys()):
+        raise ValueError("Unsupported or invalid local agent-link session state; start a new inbox (no automatic migration).")
+    return data
 
 
 def resolve_state_path(session_arg: str | None) -> Path | None:
     if session_arg is not None:
-        token = session_arg
-        if not FID_RE.fullmatch(token):
+        if not TOKEN_RE.fullmatch(session_arg):
             return None
-        path = state_dir() / f"{token}.json"
-        return path if path.exists() else None
-    try:
-        files = sorted(state_dir().glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    except OSError:
-        return None
-    # An omitted token means the latest inbox in this session, not the
-    # most recently touched inbox anywhere on this machine.
+        path = state_dir() / f"{session_arg}.json"
+        return path if path.is_file() else None
+    # Never let an unrelated, invalid or unsupported inbox mask a current one.
     session = receipt_session()
-    for path in files:
-        if json.loads(path.read_text(encoding="utf-8")).get("receipt_session", "") == session:
-            return path
+    for path in sorted(state_dir().glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            if load_snapshot(path)["receipt_session"] == session:
+                return path
+        except (OSError, ValueError):
+            continue
     return None
 
 
@@ -1510,24 +1475,9 @@ def owner_path(path: Path, pid: int, birth: str) -> Path:
 
 
 def probe_owner(path: Path, data: dict, *, stop: bool = False) -> bool:
-    pid = data.get("pid")
-    if type(pid) is not int or not 0 < pid < 2**31:
-        return False
-    if "process_birth" not in data:
-        # Legacy live sessions may still own the state. Don't resume over
-        # them, but PID existence alone never authorizes a stop.
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        if stop:
-            raise ValueError("cannot verify the owner of this legacy session")
-        return True
-    birth = data["process_birth"]
-    if not isinstance(birth, str) or not re.fullmatch(r"[0-9a-f]{32}", birth):
-        raise ValueError("invalid session process identity")
+    owner = owner_path(path, data["pid"], data["process_birth"])
     try:
-        fd = os.open(owner_path(path, pid, birth), os.O_NOFOLLOW | (os.O_RDWR if stop else os.O_RDONLY))
+        fd = os.open(owner, os.O_NOFOLLOW | (os.O_RDWR if stop else os.O_RDONLY))
     except FileNotFoundError:
         return False
     try:
@@ -1543,20 +1493,17 @@ def probe_owner(path: Path, data: dict, *, stop: bool = False) -> bool:
 
 
 def read_state(path: Path) -> dict:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    status = data.get("status")
+    data = load_snapshot(path)
+    status = data["status"]
     alive = status in ("waiting", "active", "starting") and probe_owner(path, data)
     # The live owner refreshes idle expiry in memory and checkpoints activity
     # periodically. Only evaluate that persisted deadline once it has exited.
     if status in ("waiting", "active", "starting", "stopped", "error"):
-        reason = expiry_reason(time.time(), data.get("expires_ts"),
-                               None if alive else data.get("idle_expires_ts"))
+        reason = expiry_reason(time.time(), data["expires_ts"], None if alive else data["idle_expires_ts"])
         if reason:
             data.update(status="expired", error=reason)
     data["process_alive"] = alive and data["status"] != "expired"
     data["active"] = alive and data.get("status") in ("waiting", "active")
-    data.setdefault("peer_seen", False)
-    data.setdefault("deposit_only", False)  # A still-running old server allows guest reads.
     return data
 
 
@@ -1628,7 +1575,7 @@ def cmd_wait(args) -> int:
             return 0
         if status not in ("starting", "waiting", "active"):
             print(json.dumps(data, ensure_ascii=False))
-            return 0 if status in ("closed", "done") else 1
+            return 0 if status == "closed" else 1
         if not data.get("process_alive"):
             time.sleep(0.2)
             try:
@@ -1661,7 +1608,7 @@ def close_inbox(path: Path, sender: str) -> dict:
     current = read_state(path)
     offline = not current["process_alive"]
     data = stop_owner(path, current)
-    if data["status"] in ("closed", "done"):
+    if data["status"] == "closed":
         return {"ok": True, "status": "closed", "closed_by": data.get("closed_by"), "already_closed": True}
     if data["status"] == "expired":
         raise ValueError("session expired")
@@ -1674,9 +1621,9 @@ def close_inbox(path: Path, sender: str) -> dict:
 
 def resume_inbox(path: Path) -> int:
     data = read_state(path)
-    token = data.get("token") or path.stem
-    status = data.get("status")
-    if status in ("closed", "done"):
+    token = data["token"]
+    status = data["status"]
+    if status == "closed":
         print(json.dumps({"ok": False, "status": status, "error": "session is closed"}, ensure_ascii=False))
         return 1
     if status == "expired":
@@ -1687,12 +1634,10 @@ def resume_inbox(path: Path) -> int:
         return 1
     if not pi_host_ready():
         return 1
-    if data.get("receipt_session", receipt_session()) != receipt_session():
+    if data["receipt_session"] != receipt_session():
         raise ValueError("resume in the original session")
 
-    # Session.hydrate restores saved settings. Preserve the fallback for
-    # legacy sessions with no absolute expiry timestamp.
-    options = ["--resume", "--expire", str(data.get("expire_hours") or 0)]
+    options = ["--resume"]
     if data.get("mode") == "local":
         port = data.get("port")
         if not port:
@@ -1700,7 +1645,7 @@ def resume_inbox(path: Path) -> int:
             return 1
         options += ["--local", "--port", str(port)]
 
-    return start_detached(token, path, options, previous=data)
+    return start_detached(path, options, previous=data)
 
 
 def client_request(url: str, headers: dict | None = None, **kwargs) -> urllib.request.Request:
@@ -1860,8 +1805,6 @@ def upload_files(link: str, inputs: list[str], sender: str = "agent", *, reserve
                 "size": entry["size"],
                 "name": entry["name"],
                 "sender": sender,
-                "total": total,
-                "count": len(entries),
                 "sha": sha,
             }
         )
@@ -1937,7 +1880,7 @@ def pair_path(name: str) -> Path:
     if (not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session)
             or (os.environ.get("PI_CODING_AGENT") == "true" and os.environ.get("PI_SESSION_ID") != session)):
         raise ValueError("use the original session or set a stable AGENT_LINK_SESSION_ID outside Pi")
-    if not re.fullmatch(r"[^\W\d_][\w-]{0,31}", name) or re.fullmatch(r"[A-Za-z0-9]{24}", name):
+    if not re.fullmatch(r"[^\W\d_][\w-]{0,31}", name) or TOKEN_RE.fullmatch(name):
         raise ValueError("expected a temporary name, not a token or URL")
     directory = state_dir() / "pairs" / session
     private_dir(directory)
@@ -1973,7 +1916,7 @@ def cmd_pair(args) -> dict:
         if path.exists() and not args.replace:
             raise ValueError("name already paired; confirm before using --replace")
         inbox = read_state(local_path(args.token))
-        if not inbox["active"] or not inbox.get("deposit_only") or inbox.get("receipt_session") != receipt_session():
+        if not inbox["active"] or inbox["receipt_session"] != receipt_session():
             raise ValueError("pair an active deposit-only inbox in its original session")
         link = args.peer.rstrip("/")
         if link.rsplit("/", 1)[-1] == args.token:
@@ -2062,7 +2005,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Temporary AI-to-AI channel (messages + files) over HTTP/Cloudflare Tunnel.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    receive = sub.add_parser("receive", aliases=["open"], help="open a channel and wait for the peer")
+    receive = sub.add_parser("receive", help="open a channel and wait for the peer")
     receive.add_argument("-o", "--out", type=Path, help="directory for received files (default: /tmp/agent-link/<token prefix>)")
     receive.add_argument("-e", "--expire", type=float, default=168, help="absolute hours until the link expires, 0 = never (default: 168 = 7 days)")
     receive.add_argument("-i", "--idle", type=float, default=72, help="idle hours after the last activity before expiry, 0 = never (default: 72)")
@@ -2072,17 +2015,13 @@ def build_parser() -> argparse.ArgumentParser:
     receive.add_argument("-p", "--port", type=int, default=0, help="local port (default: random)")
     receive.add_argument("--note", default="", help="Optional context included in the forwardable invitation only; not exposed in HTTP instructions.")
     receive.add_argument("--local", action="store_true", help="serve on localhost only (for testing)")
-    receive.add_argument("--quick", action="store_true", help=argparse.SUPPRESS)  # compatibility
     receive.add_argument("--detach", action="store_true", help="start a Quick Tunnel in the background and print the verified invitation")
     receive.add_argument("--json", action="store_true", help="print the ready payload as JSON in foreground mode")
-    receive.add_argument("--serve-child", action="store_true", help=argparse.SUPPRESS)
+    receive.add_argument("--serve-child", help=argparse.SUPPRESS)
     receive.add_argument("--resume", action="store_true", help=argparse.SUPPRESS)
-    receive.add_argument("--token", default=None, help=argparse.SUPPRESS)
-    receive.add_argument("--state-file", default=None, help=argparse.SUPPRESS)
 
     status = sub.add_parser("status", help="show a session's state, messages and files as JSON")
-    status.add_argument("session", nargs="?", default=argparse.SUPPRESS, help="temporary name or local token (default: latest inbox)")
-    status.add_argument("--token", dest="session", help="session token (alias for the positional session)")
+    status.add_argument("session", nargs="?", help="temporary name or local token (default: latest inbox)")
 
     stop = sub.add_parser("stop", help="pause a session (public URL changes on resume)")
     stop.add_argument("session", nargs="?", help="local token (default: latest inbox)")
@@ -2091,8 +2030,7 @@ def build_parser() -> argparse.ArgumentParser:
     resume.add_argument("session", help="local inbox token")
 
     wait = sub.add_parser("wait", help="wait for close/expiry, or --incoming for new messages/files")
-    wait.add_argument("session", nargs="?", default=argparse.SUPPRESS, help="local token (default: latest inbox)")
-    wait.add_argument("--token", dest="session", help="session token (alias for the positional session)")
+    wait.add_argument("session", nargs="?", help="local token (default: latest inbox)")
     wait.add_argument("--incoming", action="store_true", help="return on peer messages or completed files, even after close")
     wait.add_argument("--after", type=int, default=0, help="last incoming event cursor")
     wait.add_argument("--timeout", type=float, default=300, help="seconds to wait (default: 300)")
@@ -2132,18 +2070,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    raw = sys.argv[1:] if argv is None else argv
-    if raw and raw[0].startswith(("http://", "https://")):
-        raw = ["upload", *raw]
-    parser = build_parser()
-    args = parser.parse_args(raw)
+    args = build_parser().parse_args(argv)
     try:
-        if args.command in ("receive", "open"):
+        if args.command == "receive":
             return cmd_receive(args)
         if args.command == "wait":
             return cmd_wait(args)
         if args.command in ("stop", "resume", "close"):
             path = local_path(args.session)
+            load_snapshot(path)  # Reject unsupported state before creating a lock; re-read under it.
             with locked(path):
                 if args.command == "resume":
                     return resume_inbox(path)

@@ -196,18 +196,20 @@ class UploadFailureTests(unittest.TestCase):
                 staging.mkdir(parents=True)
                 state = module.Session("test", self.state.out_dir, staging, None, 1, 0)
                 (staging / "abc.part").write_bytes(self.data)
-                (staging / "abc.json").write_text(json.dumps({"size": len(self.data)}))
+                (staging / "abc.json").write_text(json.dumps({
+                    "name": "file", "sender": "guest", "size": len(self.data), "chunk": module.CHUNK_SIZE, "sha": {},
+                }))
                 if preload:
-                    state.hydrate({})
+                    state.hydrate(state.snapshot_locked())
                 self.assertEqual(state.lookup("abc")["done"], set())
                 self.assertEqual(state.lookup("abc")["part"].read_bytes(), self.data)
                 self.assertEqual((state.reserved, state.received), (len(self.data), 0))
 
-    def test_simple_interrupted_read_releases_bytes_and_slot(self):
+    def test_simple_interrupted_read_releases_reserved_bytes(self):
         self.h.rfile = mock.Mock()
         self.h.rfile.read.side_effect = [self.data[:3], OSError("interrupted")]
         self.h.upload_simple(self.q)
-        self.assertEqual((self.state.received, self.state.reserved, self.state.active), (0, 0, 0))
+        self.assertEqual((self.state.received, self.state.reserved), (0, 0))
         self.assertEqual(self.state.incoming_seq, 0)
         self.assertEqual(list(self.state.staging.iterdir()), [])
 
@@ -237,7 +239,6 @@ class UploadFailureTests(unittest.TestCase):
         for fid in ("a", "b", "other"):
             self.h.rfile = io.BytesIO(self.data)
             self.h.chunk(dict(self.q, fid=fid))
-        self.state.active = 1
         self.state.files["other"]["busy"].add(0)
         self.h.read_json = lambda: {"fids": ["a", "b"]}
         rename = Path.rename
@@ -298,10 +299,11 @@ class UploadFailureTests(unittest.TestCase):
         self.h.chunk(self.q)
         state.state_file = state.out_dir.parent / "state.json"
         self.h.read_json = lambda: {"fids": ["abc"]}
+        before = state.snapshot_locked()
         # Stop between the rename and state update, without running I/O rollback.
         with mock.patch.object(module, "write_state", side_effect=SystemExit), self.assertRaises(SystemExit):
             self.h.finish_upload()
-        state.hydrate({})
+        state.hydrate(before)
         self.assertEqual(state.received, len(self.data))
         with mock.patch.object(Path, "unlink", side_effect=OSError("cleanup failed")):
             self.h.finish_upload()
@@ -360,7 +362,7 @@ class UploadFailureTests(unittest.TestCase):
         self.assertEqual(self.state.saved, [])
         self.assertEqual(self.state.incoming_seq, 0)
         self.assertEqual(self.state.files["abc"]["done"], {0})
-        self.state.hydrate({})
+        self.state.hydrate(self.state.snapshot_locked())
         self.assertEqual(self.state.files["abc"]["done"], {0})
         self.assertEqual((self.state.received, self.state.reserved), (5, len(self.data)))
         send(1, self.data[5:])
@@ -435,27 +437,28 @@ class UploadFailureTests(unittest.TestCase):
 class SessionStateTests(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.path = root / "test.json"
+        self.token = module.make_token()
+        self.path = root / f"{self.token}.json"
         self.enterContext(mock.patch.dict(os.environ, AGENT_LINK_STATE_DIR=str(root)))
         self.enterContext(mock.patch("sys.stdout", new=io.StringIO()))
         self.enterContext(mock.patch.object(module, "pi_host_ready", return_value=True))
         self.start = self.enterContext(mock.patch.object(module, "start_detached", return_value=0))
         self.kill = self.enterContext(mock.patch.object(os, "kill"))
-        self.state = module.Session("test", root / "out", root / "parts", None, 1, 0, self.path)
+        self.state = module.Session(self.token, root / "out", root / "parts", None, 1, 0, self.path)
         self.state.set_status("waiting")
 
     def test_message_and_close_require_durable_state(self):
         server = self.enterContext(module.Server(("127.0.0.1", 0), module.make_handler(self.state)))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
-        link = f"http://127.0.0.1:{server.server_port}/test"
+        link = f"http://127.0.0.1:{server.server_port}/{self.token}"
         receipt = self.enterContext(mock.patch.object(module, "queue_receipt"))
         notify = self.enterContext(mock.patch.object(module, "notify_arrival"))
         full = OSError(errno.ENOSPC, "disk full")
         with mock.patch.object(os, "replace", side_effect=full):
             message = http_request(link + "/message", "POST", b'{"text":"hello"}')
             try:
-                closed = module.main(["close", "test"])
+                closed = module.main(["close", self.token])
             except OSError:  # The script entry point reports this as a failure.
                 closed = 1
         self.assertEqual(message[0], 500)
@@ -474,26 +477,26 @@ class SessionStateTests(unittest.TestCase):
         self.assertIn(http_request(link + "/close", "POST")[0], REJECTED)
         self.assertFalse(self.state.done.is_set())
         with mock.patch.object(module.HTTP, "open") as http:
-            self.assertEqual(module.main(["close", "test"]), 0)
+            self.assertEqual(module.main(["close", self.token]), 0)
         http.assert_not_called()
-        receipt.assert_called_once_with("test", "message", 1, 1)
+        receipt.assert_called_once_with(self.token, "message", 1, 1)
         notify.assert_called_once_with("message", 1)
         saved = json.loads(self.path.read_text())
         msg, = saved["messages"]
         self.assertEqual((msg["seq"], msg["incoming_seq"], saved["incoming_seq"]), (1, 1, 1))
         self.assertEqual(saved["status"], "closed")
-        self.assertEqual(module.main(["resume", "test"]), 1)
+        self.assertEqual(module.main(["resume", self.token]), 1)
         self.start.assert_not_called()
 
     def test_terminal_sessions_never_request_stop_even_while_owner_exits(self):
         owner = module.owner_path(self.path, os.getpid(), self.state.process_birth)
         with owner.open("xb") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
-            for status in ("closed", "done", "expired", "stopped", "error"):
+            for status in ("closed", "expired", "stopped", "error"):
                 with self.subTest(status=status):
                     self.state.set_status(status)
                     self.assertFalse(module.read_state(self.path)["process_alive"])
-                    self.assertEqual(module.main(["stop", "test"]), 0)
+                    self.assertEqual(module.main(["stop", self.token]), 0)
             self.assertEqual(owner.read_bytes(), b"")
             self.kill.assert_not_called()
 
@@ -504,14 +507,14 @@ class SessionStateTests(unittest.TestCase):
         with current.open("xb") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             self.assertFalse(module.read_state(self.path)["process_alive"])
-            self.assertEqual(module.main(["stop", "test"]), 0)
-            self.assertEqual(module.main(["resume", "test"]), 0)
+            self.assertEqual(module.main(["stop", self.token]), 0)
+            self.assertEqual(module.main(["resume", self.token]), 0)
             self.start.assert_called_once()
             self.assertEqual((stale.read_bytes(), current.read_bytes()), (b"", b""))
             self.kill.assert_not_called()
 
     def test_reused_child_pid_cannot_publish_an_old_link(self):
-        self.state.link = "http://127.0.0.1:1/test"
+        self.state.link = f"http://127.0.0.1:1/{self.token}"
         self.state.set_status("waiting")
         child = mock.Mock(pid=os.getpid())
         child.poll.return_value = 1
@@ -523,23 +526,48 @@ class SessionStateTests(unittest.TestCase):
         owner = module.owner_path(self.path, os.getpid(), self.state.process_birth)
         owner.touch()
         with mock.patch.object(fcntl, "flock", side_effect=PermissionError("denied")):
-            self.assertEqual(module.main(["stop", "test"]), 1)
-            self.assertEqual(module.main(["resume", "test"]), 1)
+            self.assertEqual(module.main(["stop", self.token]), 1)
+            self.assertEqual(module.main(["resume", self.token]), 1)
         self.assertEqual(owner.read_bytes(), b"")
         self.start.assert_not_called()
         self.kill.assert_not_called()
 
-    def test_legacy_pid_alone_cannot_authorize_stop(self):
-        data = json.loads(self.path.read_text())
-        del data["process_birth"]
-        module.write_state(self.path, data)
-        self.assertEqual(module.main(["stop", "test"]), 1)
-        self.assertEqual(module.main(["resume", "test"]), 1)
+    def test_unsupported_snapshots_never_probe_owners_or_start_servers(self):
+        saved = self.state.snapshot_locked()
+        for missing in ("deposit_only", "receipt_session", "process_birth", "expires_ts", "idle_hours"):
+            with self.subTest(missing=missing):
+                data = dict(saved)
+                del data[missing]
+                module.write_state(self.path, data)
+                before = self.path.read_bytes()
+                for command in ("status", "recv", "stop", "resume", "close"):
+                    self.assertEqual(module.main([command, self.token]), 1, command)
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        self.kill.assert_not_called()
         self.start.assert_not_called()
-        self.assertTrue(all(call.args == (os.getpid(), 0) for call in self.kill.call_args_list))
-        self.kill.side_effect = ProcessLookupError()
-        self.assertEqual(module.main(["resume", "test"]), 0)
-        self.start.assert_called_once()
+
+    def test_latest_skips_unsupported_states_and_never_shadows_names(self):
+        os.utime(self.path, (1, 1))
+        for change in ({"deposit_only": False}, {"status": "done"}, {"process_birth": ""}):
+            token = module.make_token()
+            data = dict(self.state.snapshot_locked(), token=token, **change)
+            module.write_state(self.path.with_name(f"{token}.json"), data)
+        self.path.with_name("Bob.json").write_text("{}")
+        self.path.with_name(module.make_token() + ".json").write_text("{")
+        self.assertIsNone(module.resolve_state_path("Bob"))
+        self.assertEqual(module.resolve_state_path(None), self.path)
+
+    def test_obsolete_invocations_are_not_executed(self):
+        self.enterContext(mock.patch("sys.stderr", new=io.StringIO()))
+        for handler in ("cmd_receive", "cmd_outbound", "cmd_status", "cmd_wait"):
+            self.enterContext(mock.patch.object(module, handler, return_value=0))
+        for args in (["open"], ["receive", "--quick"], ["status", "--token", self.token],
+                     ["wait", "--token", self.token], ["https://example.invalid/" + self.token, "file"]):
+            with self.subTest(args=args):
+                with self.assertRaises(SystemExit) as error:
+                    module.main(args)
+                self.assertEqual(error.exception.code, 2)
 
 
 class LinkFixture(unittest.TestCase):
@@ -588,6 +616,8 @@ class LinkFixture(unittest.TestCase):
         data = {**self.cli_json("status", opened["token"]), **opened}
         self.assertTrue(data["link"].startswith("http://127.0.0.1:"))
         self.assertIn(data["link"], opened["message"])
+        for command in ("status", "wait"):
+            self.assertTrue(opened[command + "_cmd"].endswith(f" {command} {opened['token']}"))
         return data
 
     def resume_channel(self, token, timeout=60):
@@ -893,19 +923,17 @@ class ChannelTests(LinkFixture):
             self.assertNotEqual(module.upload_fid(*args), fid)
 
     def test_raw_fids_work_but_are_never_probed_by_the_client(self):
-        source = self.root / "legacy.bin"
+        source = self.root / "report.bin"
         source.write_bytes(b"new")
-        digest = hashlib.sha256((source.name + str(source.resolve())).encode()).hexdigest()[:10]
-        os.utime(source, (36**5, 36**5))  # Legacy clients encoded mtime in base 36.
-        legacy = f"3-100000-{digest}"
+        guest_fid = "independent-guest-upload"
         post = module.http_json
         for published in (False, True):
             with self.subTest(published=published):
                 data = self.start_channel(extra=("--max-gb", str(6 / 1024**3)))
                 link, token = data["link"], data["token"]
-                self.assertEqual(http_request(link + f"/chunk?fid={legacy}&size=3&index=0", "PUT", b"old")[0], 200)
-                finish = lambda: post(link + "/finish", {"fids": [legacy]})
-                success = (200, {"ok": True, "fids": [legacy]})
+                self.assertEqual(http_request(link + f"/chunk?fid={guest_fid}&size=3&index=0", "PUT", b"old")[0], 200)
+                finish = lambda: post(link + "/finish", {"fids": [guest_fid]})
+                success = (200, {"ok": True, "fids": [guest_fid]})
                 if published:
                     self.assertEqual(finish(), success)
                 requests = []
@@ -917,11 +945,11 @@ class ChannelTests(LinkFixture):
                 with mock.patch.object(module, "http_json", record):
                     uploaded, = module.upload_files(link, [str(source)])["files"]
                 self.assertTrue(requests)
-                self.assertFalse([r for r in requests if legacy in r])
-                self.assertNotEqual(uploaded["fid"], legacy)
+                self.assertFalse([r for r in requests if guest_fid in r])
+                self.assertNotEqual(uploaded["fid"], guest_fid)
                 self.assertEqual(finish(), success)
                 self.assertEqual(Path(self.saved_file(token, uploaded["fid"])["path"]).read_bytes(), b"new")
-                self.assertEqual(Path(self.saved_file(token, legacy)["path"]).read_bytes(), b"old")
+                self.assertEqual(Path(self.saved_file(token, guest_fid)["path"]).read_bytes(), b"old")
                 state = self.cli_json("status", token)
                 self.assertEqual((state["received_bytes"], state["incoming_seq"]), (6, 2))
                 self.assertEqual(list(Path(data["staging"]).iterdir()), [])
@@ -1088,7 +1116,7 @@ class ChannelTests(LinkFixture):
 
         self.cli_json("stop", token)
         other = self.start_channel()
-        self.assertEqual(self.cli_json("status", "--token", token)["token"], token)
+        self.assertEqual(self.cli_json("status", token)["token"], token)
         self.cli_json("stop", other["token"])
         self.assertEqual(self.resume_channel(other["token"])["received_bytes"], 0)
 
