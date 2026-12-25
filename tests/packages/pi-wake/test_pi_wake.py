@@ -240,6 +240,120 @@ class PiWakeTests(unittest.TestCase):
         self.assertEqual(json.loads(event.read_text())["kind"], "exit_127")
         self.assertFalse(list((self.base / "running/session_a").glob("*.json")))
 
+    def wait_exit(self, task):
+        event = self.base / "inbox/session_a" / (task["id"] + ".json")
+        deadline = time.monotonic() + 5
+        while not event.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(event.exists())
+        self.assertFalse((self.base / "running/session_a" / event.name).exists())
+        return json.loads(event.read_text())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
+    def test_background_start_ack_precedes_exit_and_releases_pipes(self):
+        log = self.home / "test output.log"
+        gate = self.home / "release"
+        code = """
+import os, signal, sys, time
+from pathlib import Path
+assert os.getsid(0) == os.getppid()
+assert sys.stdin.read() == ''
+signal.raise_signal(signal.SIGHUP)
+for _ in range(500):
+    if Path('release').exists():
+        break
+    time.sleep(.01)
+else:
+    sys.exit(98)
+print(sys.argv[1], flush=True)
+print('done', file=sys.stderr)
+sys.exit(7)
+"""
+        arg = "one argument; $HOME"
+        proc = subprocess.run([str(SCRIPT), "watch", "--background", "--log", log.name, "--label",
+                               "build", "--", sys.executable, "-c", code, arg], cwd=self.home,
+                              env=self.env, input="not forwarded", capture_output=True, text=True, timeout=4)
+        try:
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(proc.stderr, "")
+            task = json.loads(proc.stdout)
+            self.assertTrue(task["ok"])
+            self.assertEqual(task["status"], "started")
+            self.assertEqual(task["log"], str(log))
+            self.assertRegex(task["id"], r"^[0-9a-f]{16}$")
+            marker = self.base / "running/session_a" / (task["id"] + ".json")
+            data = json.loads(marker.read_text())
+            self.assertEqual((data["source"], data["pid"]), ("build", task["pid"]))
+            self.assertNotIn(arg, marker.read_text())
+            self.assertNotIn(log.name, marker.read_text())
+            self.assertFalse((self.base / "inbox/session_a").exists())
+        finally:
+            gate.touch()
+        self.assertEqual(self.wait_exit(task)["kind"], "exit_7")
+        self.assertEqual(log.read_text(), arg + "\ndone\n")
+        self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
+        self.assertEqual(len(list((self.base / "inbox/session_a").glob("*.json"))), 1)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
+    def test_background_fast_exit_is_not_spawn_failure(self):
+        for status in (0, 127):
+            task = self.run_cli("watch", "--label", "fast", "--background", "--", sys.executable,
+                                "-c", f"print('not part of ack'); raise SystemExit({status})")
+            self.assertEqual(task["status"], "started")
+            self.assertIsNone(task["log"])
+            self.assertEqual(self.wait_exit(task)["kind"], f"exit_{status}")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
+    def test_background_rejection_never_starts_a_job_or_reports_an_exit(self):
+        cmd = ("watch", "--label", "test", "--background")
+        log = self.home / "build.log"
+        proof = self.home / "unexpected"
+        argv = ("--", sys.executable, "-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).touch()", str(proof))
+        for current, marker in (("session_a", None), ("session_a", "other"), (None, None)):
+            env = dict(PI_CODING_AGENT="true", PI_SESSION_ID=current, PI_WAKE_ACTIVE_SESSION=marker)
+            failure = self.run_cli(*cmd, "--log", str(log), *argv, env=env, expect_ok=False)
+            self.assertIn("/reload", failure["error"])
+        self.run_cli(*cmd, "--", expect_ok=False)
+        self.run_cli("watch", "--log", str(log), "--label", "test", *argv, expect_ok=False)
+        self.assertFalse(self.base.exists())
+        self.assertFalse(log.exists())
+        log.write_text("preserve")
+        link = self.home / "other.log"
+        link.symlink_to(log)
+        for path in (log, link):
+            self.run_cli(*cmd, "--log", str(path), *argv, expect_ok=False)
+        self.assertEqual(log.read_text(), "preserve")
+        for exe in (self.home / "absent", log):
+            outcome = self.run_cli(*cmd, "--", str(exe), expect_ok=False)
+            self.assertFalse(outcome["ok"])
+            self.assertNotEqual(outcome.get("status"), "unknown")
+        self.assertFalse(proof.exists())
+        self.assertEqual(list(self.base.rglob("*.json")), [])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
+    def test_background_monitor_lost_before_ack_is_unknown(self):
+        # Real fork and exec. Simulate losing the monitor just after exec returned.
+        harness = """
+import os, runpy, subprocess, sys
+start = subprocess.Popen
+def lose_ack(*args, **kwargs):
+    start(*args, **kwargs)
+    os._exit(1)
+subprocess.Popen = lose_ack
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        p = subprocess.run([sys.executable, "-c", harness, str(SCRIPT), "watch", "--background",
+                            "--label", "check", "--", sys.executable, "-c", "pass"],
+                           env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(p.returncode, 0)
+        result = json.loads(p.stdout)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "unknown")
+        marker, = (self.base / "running/session_a").glob("*.json")
+        self.assertEqual(marker.stem, result["id"])
+        self.assertEqual(json.loads(marker.read_text())["kind"], "watch_lost")
+
     def test_emit_defaults_and_file(self):
         before = int(time.time())
         payload = self.run_cli("emit")

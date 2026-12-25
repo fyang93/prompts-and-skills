@@ -104,6 +104,24 @@ class WakeDeliveryTests(unittest.TestCase):
         self.wait_for(lambda: not receipt.exists())
         self.assertEqual((self.home / "actions").read_text(), "ran\n")
 
+    @unittest.skipUnless(os.name == "posix", "POSIX background monitor")
+    def test_detached_command_wakes_once_after_completion(self):
+        self.start("agent_before_settle")
+        cli = WAKE / "skills/pi-wake/scripts/pi-wake"
+        result = subprocess.check_output([str(cli), "watch", "--background", "--label", "job",
+                                          "--", "sh", "-c", "exit 9"],
+                                         env=dict(self.env, PI_WAKE_SESSION_ID=self.session), timeout=5)
+        task = json.loads(result)
+        self.assertEqual(task["status"], "started")
+        self.wait_for((self.home / "waiting").exists)
+        event, = (self.home / "cache/pi-wake/inbox" / self.session).glob("*.json")
+        self.assertEqual(event.stem, task["id"])
+        self.assertEqual(json.loads(event.read_text())["kind"], "exit_9")
+        (self.home / "release").touch()
+        self.wait_for(lambda: not event.exists())
+        self.assertEqual(self.messages(), ["pi-wake"])
+        self.assertEqual((self.home / "actions").read_text(), "ran\n")
+
     def test_kill_after_answer_only_retries_ack(self):
         self.interrupted("agent_before_settle")
         self.assertEqual(self.messages(), ["pi-wake"])
