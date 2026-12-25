@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -92,7 +93,20 @@ export function parentState(pane = process.env.HERDR_PANE_ID, session?: string) 
 }
 
 // One active grant per session and target. Never store the user's words.
-export const sessionGrants = storage(join(root, 'grants'));
+const grants = join(root, 'grants');
+export const sessionGrants = storage(grants);
+
+// Serialize short read-modify-write operations across detached launchers.
+// A stale first submission must not overwrite a concurrent revoke.
+export async function lockGrant(key: string) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await guardSession(join(grants, key)); }
+    catch (error) {
+      if (!(error instanceof Error) || error.message !== 'pane_busy' || attempt >= 20) throw error;
+      await sleep(10);
+    }
+  }
+}
 
 function storage(directory: string, prefix = '') {
   const ready = (create = false) => available(root, create) && available(directory, create);

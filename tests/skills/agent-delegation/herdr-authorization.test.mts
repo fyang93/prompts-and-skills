@@ -77,8 +77,8 @@ test('same-harness defaults freely; cross-harness needs --user-requested once an
   assert.equal(once('claude', 'other').grant.issue, undefined);
 
   // Revoking removes the grant immediately; re-authorizing with --user-requested works on first try.
-  assert.deepEqual(revokeGrant('claude', parent), { status: 'revoked', kind: 'claude' });
-  assert.deepEqual(revokeGrant('claude', parent), { status: 'none', kind: 'claude' });
+  assert.deepEqual(await revokeGrant('claude', parent), { status: 'revoked', kind: 'claude' });
+  assert.deepEqual(await revokeGrant('claude', parent), { status: 'none', kind: 'claude' });
   assert.throws(() => authorize('claude', undefined, parent), /user_request_required/);
   assert.equal(once('claude', undefined).grant.issue, true);
 });
@@ -87,11 +87,21 @@ test('revoke during an in-flight first authorization prevents launch and grant p
   const read = <T>() => Promise.resolve({ pane: parent } as T);
   const first = once('claude', 'm1');
   assert.equal(first.grant.issue, true);
-  assert.deepEqual(revokeGrant('claude', parent), { status: 'none', kind: 'claude' });
+  assert.deepEqual(await revokeGrant('claude', parent), { status: 'none', kind: 'claude' });
   await assert.rejects(confirmGrant({ ...first, kind: 'claude', task: 'review' }, read, true), /authorization_changed/);
   assert.throws(() => authorize('claude', undefined, parent), /user_request_required/);
 });
 
+test('concurrent first submissions never revive a revoked generation', async () => {
+  const jobs = Array.from({ length: 4 }, () => ({ ...once('claude'), kind: 'claude', task: 'review' }));
+  const read = <T>() => Promise.resolve({ pane: parent } as T);
+  const submissions = jobs.map(job => confirmGrant(job, read, true).catch(error => {
+    assert.match(error.message, /authorization_changed/);
+  }));
+  await Promise.all([...submissions, revokeGrant('claude', parent)]);
+  assert.throws(() => authorize('claude', undefined, parent), /user_request_required/);
+  assert.equal(once('claude').grant.gen, 1);
+});
 
 test('root grants follow the live delegation tree, not a pane, turn, directory or sibling root', async () => {
   const makePi = (name: string) => {
@@ -106,9 +116,9 @@ test('root grants follow the live delegation tree, not a pane, turn, directory o
   sessionMarker('delegated', grandchild.agent_session.value).claim(second.grant.root);
   assert.throws(() => once('claude', undefined, child), /root_grant_required/);
   for (const active of [true, false]) {
-    assert.throws(() => setSessionGrant('claude', grandchild, active), /root_session_required/);
+    await assert.rejects(setSessionGrant('claude', grandchild, active), /root_session_required/);
   }
-  assert.deepEqual(setSessionGrant('claude', parent, true), { status: 'granted', kind: 'claude' });
+  assert.deepEqual(await setSessionGrant('claude', parent, true), { status: 'granted', kind: 'claude' });
   assert.throws(() => authorize('claude', undefined, unrelated), /user_request_required/);
   assert.throws(() => authorize('agy', undefined, child), /root_grant_required/);
   const resumed = { ...grandchild, pane_id: 'after-wake', tokens: { hd_parent: 'new-pane' } };
@@ -126,11 +136,11 @@ test('root grants follow the live delegation tree, not a pane, turn, directory o
   try {
     assert.throws(dispatch, /model_not_allowed/);
     assert.equal(authorize('claude', undefined, child).model, 'opus');
-    revokeGrant('claude', parent);
+    await revokeGrant('claude', parent);
     assert.throws(() => once('claude', 'opus', resumed), /root_grant_revoked/);
   } finally { process.chdir(cwd); }
   assert.throws(dispatch, /root_grant_revoked/);
-  setSessionGrant('claude', parent, true);
+  await setSessionGrant('claude', parent, true);
   await assert.rejects(confirmGrant(job, read, true), /authorization_changed/);
   await confirmGrant(dispatch(), read, true);
 });
@@ -145,9 +155,9 @@ test('a native descendant uses the same grant record even for its own harness', 
   assert.equal(authorize('claude', undefined, child).grant.cross, undefined);
   writeFileSync(global, '{"harnesses":{"agy":{}}}');
   assert.equal(authorize('agy', undefined, child).grant.issue, undefined);
-  revokeGrant('agy', parent);
+  await revokeGrant('agy', parent);
   assert.throws(() => authorize('agy', undefined, child), /root_grant_revoked/);
-  revokeGrant('claude', parent);
+  await revokeGrant('claude', parent);
   assert.throws(() => authorize('claude', undefined, child), /root_grant_revoked/);
 });
 
@@ -166,7 +176,7 @@ test('token-only and old empty markers never become independent roots', () => {
   assert.throws(() => once('agy', undefined, childWithMarker), /delegation_root_unknown/);
 });
 
-test('project config overrides global, global is fallback, first model is default', () => {
+test('project config overrides global, global is fallback, first model is default', async () => {
   writeFileSync(global, JSON.stringify({
     harnesses: { pi: { models: ['p/a', 'p/b'] }, agy: { models: ['g1', 'g2'] } },
   }));
@@ -194,13 +204,21 @@ test('project config overrides global, global is fallback, first model is defaul
   assert.throws(() => once('agy', 'g1', childWithToken), /delegation_root_unknown/);
 
   // Revoking temporarily disables even a configured harness for the current session.
-  assert.deepEqual(revokeGrant('agy', parent), { status: 'none', kind: 'agy' });
+  assert.deepEqual(await revokeGrant('agy', parent), { status: 'revoked', kind: 'agy' });
   assert.throws(() => authorize('agy', 'g1', parent), /user_request_required/);
   assert.equal(once('agy', 'g1').grant.issue, true);
 
   // Empty project harness entry inherits global model allowlist.
   writeFileSync(local, JSON.stringify({ harnesses: { pi: {} } }));
   assert.deepEqual(configuration().harnesses.pi.models, ['p/a', 'p/b']);
+});
+
+test('revoke remains available with invalid configuration', async () => {
+  await setSessionGrant('agy', parent, true);
+  writeFileSync(local, '{');
+  assert.equal((await revokeGrant('agy', parent)).status, 'revoked');
+  writeFileSync(local, '{"harnesses":{"agy":{}}}');
+  assert.throws(() => authorize('agy', undefined, parent), /user_request_required/);
 });
 
 test('typos and dangling symlinks are rejected', () => {

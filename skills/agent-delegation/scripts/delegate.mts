@@ -239,8 +239,9 @@ function failure(error: unknown, { pane, receipt }: { pane?: string; receipt?: s
   process.exitCode = 1;
   const reason = error instanceof Error && /^[a-z_]+$/.test(error.message) ? error.message : 'invalid_request_or_response';
   if (error instanceof Error && 'pane' in error && typeof error.pane === 'string') pane = error.pane;
-  const unsupported = ['not_wrapped', 'interactive_adapter_required', 'pi_parent_required', 'pi_session_required'];
-  const reference = unsupported.includes(reason) ? 'references/' + (inTern ? 'tern' : 'herdr') + '.md' : undefined;
+  const documented = ['not_wrapped', 'interactive_adapter_required', 'pi_parent_required', 'pi_session_required',
+    'root_grant_required', 'root_grant_revoked', 'delegation_root_unknown'];
+  const reference = documented.includes(reason) ? 'references/' + (inTern ? 'tern' : 'herdr') + '.md' : undefined;
   return { status: 'unconfirmed', reason, pane, receipt, reference };
 }
 

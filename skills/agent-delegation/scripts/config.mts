@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { digest, sessionGrants, sessionMarker, type RootSession } from './state.mts';
+import { digest, lockGrant, sessionGrants, sessionMarker, type RootSession } from './state.mts';
 import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
 
 type Resources = Record<string, { models?: string[]; error?: string }>;
@@ -127,21 +127,30 @@ function checkTarget(kind: string) {
   if (kind !== 'pi' && !nativeTargets.has(kind)) throw Error('interactive_adapter_required');
 }
 
-function readGrant(key: string): { active: boolean; gen: number } {
+function readGrant(key: string, kind: string, harnesses: Resources) {
   const saved = sessionGrants.read(key);
-  if (!saved || typeof saved !== 'object') return { active: false, gen: 0 };
-  const gen = typeof saved.gen === 'number' && Number.isSafeInteger(saved.gen) ? saved.gen : 0;
-  return { active: saved.active !== false, gen };
+  const gen = typeof saved?.gen === 'number' && Number.isSafeInteger(saved.gen) ? saved.gen : 0;
+  const configured = gen === 0 && Object.hasOwn(harnesses, kind);
+  return { active: configured || (!!saved && typeof saved === 'object' && saved.active !== false), gen };
 }
 
-export function setSessionGrant(kind: string, parent: RequestPane, active: boolean) {
+export async function setSessionGrant(kind: string, parent: RequestPane, active: boolean, expectedGen?: number) {
   checkTarget(kind);
   const { delegated, root } = authority(parent);
   if (delegated || !root) throw Error('root_session_required');
   const key = grantKey(root, kind);
-  const current = readGrant(key);
-  sessionGrants.write(key, { active, gen: active ? current.gen : current.gen + 1 });
-  return { status: active ? 'granted' : current.active ? 'revoked' : 'none', kind };
+  // A broken config must not prevent revocation; it only affects the status reported.
+  let harnesses: Resources = {};
+  if (!active) {
+    try { harnesses = configuration().harnesses; } catch { /* Ignore unavailable pre-authorization. */ }
+  }
+  const release = await lockGrant(key);
+  try {
+    const current = readGrant(key, kind, harnesses);
+    if (expectedGen !== undefined && current.gen !== expectedGen) throw Error('authorization_changed');
+    sessionGrants.write(key, { active, gen: active ? current.gen : current.gen + 1 });
+    return { status: active ? 'granted' : current.active ? 'revoked' : 'none', kind };
+  } finally { await release(); }
 }
 
 export function authorize(kind: string, requested: string | undefined, parent: RequestPane,
@@ -158,10 +167,9 @@ export function authorize(kind: string, requested: string | undefined, parent: R
   // A Claude child of Pi cannot keep launching Claude after the root revokes it.
   if (cross || (root && root.agent !== kind)) {
     if (!root) throw Error('delegation_root_unknown');
-    const saved = readGrant(grantKey(root, kind));
+    const saved = readGrant(grantKey(root, kind), kind, harnesses);
     grant.gen = saved.gen;
-    const configured = Object.hasOwn(harnesses, kind) && saved.gen === 0;
-    if (!saved.active && !configured) {
+    if (!saved.active) {
       if (delegated) throw Error(saved.gen ? 'root_grant_revoked' : 'root_grant_required');
       if (!explicitTask?.trim()) throw Error('user_request_required');
       grant.issue = true;
@@ -192,7 +200,7 @@ export async function confirmGrant(job: Dispatch, herdr: <T>(...args: string[]) 
     const next = authorize(kind, selected, pane, grant.issue ? task : undefined);
     if (next.model !== selected || !sameGrant(next.grant, grant)) throw Error();
     if (next.grant.issue && submit) {
-      sessionGrants.write(grantKey(next.grant.root!, kind), { active: true, gen: next.grant.gen });
+      await setSessionGrant(kind, pane, true, next.grant.gen);
     }
   } catch { throw Error('authorization_changed'); }
 }
