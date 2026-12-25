@@ -13,8 +13,9 @@
   "files": [
     "cli",
     ".gitmodules",
-    "assets/pi-buff.svg",
-    "assets/pi-buff.png",
+    "README.zh.md",
+    "assets/*.svg",
+    "assets/*.png",
     "skills",
     "!skills/**/__pycache__",
     "!skills/**/*.pyc",

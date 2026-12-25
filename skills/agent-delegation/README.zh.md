@@ -1,25 +1,41 @@
-# agent-delegation
+<p align="center">
+  <a href="https://github.com/norepfy/pi-buff"><img src="assets/agent-delegation.svg" width="96" height="96" alt="agent-delegation"></a>
+</p>
 
-[English](README.md)
+<h1 align="center">agent-delegation</h1>
 
-在 [Herdr](references/herdr.md) 或 [Tern](references/tern.md) 中向交互式编码代理分派任务。
+<p align="center">
+  <a href="README.md">English</a> · <a href="https://github.com/norepfy/pi-buff">pi-buff</a>
+</p>
 
-在目标项目中运行 `scripts/delegate --help`。启动器会根据当前窗格自动选择后端，使用交互式标签页、原生会话记录以及绑定到父会话的回执。
+在 [Herdr](references/herdr.md) 或 [Tern](references/tern.md) 中向交互式编码代理分派任务，从代理会话文件读取回复。配合 [`pi-wake`](https://github.com/norepfy/pi-wake) 可接收后台通知。
 
-| 后端 | 支持的调用方与目标 |
+## 权限与安全
+
+> **警告：** 在 Herdr 中，委派启动的 `claude`、`agy`、`codex` 默认附带免确认参数（`--dangerously-skip-permissions` / `--dangerously-bypass-approvals-and-sandbox`）。
+
+- 策略：`.agents/agent-delegation.json`（[configure.md](references/configure.md)），项目覆盖全局。
+- 配置中的 harness（含 `"claude": {}`）即预授权跨调用；未配置须传 `--user-requested`。
+- 限定在当前工作区（Herdr 的 `parent.workspace_id`）。勿注入编辑器、代点确认或重发状态不明任务，请在同一父会话与目录查 `pending`。
+- 有草稿（`draft_present`）的 Pi 标签页保留至草稿清空。
+
+## 快速开始
+
+安装：`npx pibuff --skill agent-delegation`（`.agents/skills/` 或 `~/.agents/skills/`）。在目标项目中运行：
+
+```sh
+DELEGATE=".agents/skills/agent-delegation/scripts/delegate" # 或 "$HOME/.agents/skills/agent-delegation/scripts/delegate"
+"$DELEGATE" config
+"$DELEGATE" run --label "audit" --task "Review src/auth.ts for edge cases."
+```
+
+| 后端 | 调用方与目标 |
 | --- | --- |
 | Herdr | Pi、Claude Code、Codex、OpenCode、agy |
-| Tern | Pi → Pi（已在 Linux、Tern 0.9.36 和 Pi 1.11.0 上验证） |
+| Tern | Pi → Pi（Linux、Tern 0.9.36、Pi 1.11.0） |
 
-策略文件位于 `.agents/agent-delegation.json`（见 [configure.md](references/configure.md)）。
-
-回复从代理自己的会话文件读取，关掉 Tab 也不会丢结果；启用 [`pi-wake`](../../packages/pi-wake/README.zh.md) 后，后台任务做完会自动通知 Pi。
-
-在原父会话、原工作目录中用最新回执执行 `ask RECEIPT --task TEXT`，可在自动回收后 24 小时内续接原 Pi 会话。恢复的是上下文，不是运行中的进程。续接期限不影响未查收的回复。异步回复须先 `collect`，再追问或关闭。`pendingChildren` 非零表示子 Pi 还有下游结果待收，可让它回到派发目录继续查收，无需重派。
-
-续接会核对会话记录和当前终端可见的占用信息。Tern 只能识别启动命令中含原会话路径或 ID 的占用；在其他终端、已有 Shell 或 Pi 内手动恢复后，请勿同时委派续接。升级前请先收齐旧版待办并结束驻留会话。
-
-默认的一次性 Claude 会话禁用后台命令和后台子代理。Shell 命令超时就停止，不再转入后台占用标签页。长命令请设置足够的超时时间；需要后台工作时，用 `--keep` 保留会话和 Claude 原有设置。委派本身仍支持 `--async`。
+<details>
+<summary>工作流程</summary>
 
 ```mermaid
 flowchart LR
@@ -32,7 +48,45 @@ flowchart LR
   F --> G
 ```
 
-## 验证
+</details>
+
+<details>
+<summary>常用命令</summary>
+
+涉及回执的命令须在同一父窗格与工作目录中执行：
+
+- `"$DELEGATE" --help` — 查看参数与当前策略摘要。
+- `"$DELEGATE" config` — 查看当前生效策略。
+- `"$DELEGATE" run [--label TITLE] --task TEXT` — 派发单个任务（支持 `--async`、`--keep`、`--thinking`）。
+- `"$DELEGATE" batch [--label TITLE] TASK ...` — 并行派发多个任务。
+- `"$DELEGATE" pending` — 核查状态不明或待查收的任务。
+- `"$DELEGATE" collect RECEIPT... [--keep]` — 查收异步或超时任务的回复。
+- `"$DELEGATE" ask RECEIPT --task TEXT` — 追问驻留或 24 小时内自动回收的 Pi 会话。
+- `"$DELEGATE" close RECEIPT` — 关闭驻留的 Pi 会话。
+- `"$DELEGATE" revoke --kind NAME` — 撤销当前会话的跨 harness 授权。
+
+</details>
+
+<details>
+<summary>续接与宿主差异</summary>
+
+**Pi 续接**
+- 在原父会话、原工作目录中使用最新回执执行 `"$DELEGATE" ask RECEIPT --task TEXT`。自动回收后 24 小时内可重新打开原会话上下文——恢复的是上下文，不是运行中的进程。该期限不影响未查收的回复。
+- 异步回复须先执行 `"$DELEGATE" collect`，再追问或关闭。
+- `pendingChildren` 非零表示子 Pi 还有下游结果待收，可让它回到原派发目录继续查收，无需重派任务。
+- 续接会核对会话记录和当前终端可见的占用信息。Tern 只能识别启动命令中包含原会话路径或 ID 的占用；在其他终端、已有 Shell 或 Pi 内手动恢复后，请勿同时委派续接。
+- 升级前请先收齐未查收的回复，并结束驻留会话。
+
+**Claude 一次性会话**
+- 默认禁用后台命令和后台子代理。Shell 命令超时即停止，不会转入后台占用标签页。
+- 长命令请设置足够的超时时间；需要保留后台能力时，使用 `--keep` 保留会话及 Claude 原有设置。委派本身仍支持 `--async`。
+
+</details>
+
+<details>
+<summary>验证</summary>
 
 - `python3 tests/skills/agent-delegation/check_tern_delegation.py`（本地模型 fixture）
 - `python3 tests/skills/agent-delegation/check_herdr_goal.py`（需要已配置的 Herdr 客户端）
+
+</details>

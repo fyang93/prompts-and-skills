@@ -1,16 +1,10 @@
-# Bitter Lesson: does the instruction help?
+# Bitter Lesson eval: original `TARGET.md` ablation
 
-[简体中文](README.zh.md)
+[简体中文](README.zh.md) · [Later `GOAL.md` experiments](principles.md)
 
-This is the original `TARGET.md` experiment. The switch to `GOAL.md` was tested in [later experiments](principles.md) before the current revision.
+**Takeaway (original decision: keep B):** The short skill (B) kept goals and user constraints more consistent (median **10/10** vs **8.5/10** without the skill), but did **not** improve code quality—all 9 build submissions passed the same probes (`6/6`). No evidence here supports prescribing a development process.
 
-**Original decision: keep B.** It made the destination and the user's constraints more consistent. It did **not** improve the tested code: all nine implementations passed the same probes. There is no evidence here for prescribing a development process.
-
-## Inventory and decision rule
-
-Only `skills/bitter-lesson/SKILL.md` varied. The description enables discovery. The file convention, distinction between outcomes and tactics, and boundary between empirical choices and user preferences call for judgment. A generic Markdown linter cannot tell whether a product promise is correct. Check measurable behavior in the target project's tests instead. Keep evaluation fixtures and scoring instructions outside the skill.
-
-Before running: three fresh replicas per task per condition. Keep A over B only if its median over six trials beats B by at least two points without reducing task success. Keep text over C for a two-point median gain **or** more perfect scores without a lower median. Otherwise keep only the requested file convention. No reruns of submitted tasks.
+> **Caveat:** 3 samples/cell, 2 synthetic tasks, 1 model (Pi 1.10.0 / DeepSeek V4.1 Flash low). Historical `TARGET.md` experiment; the switch to `GOAL.md` is in [principles.md](principles.md).
 
 ## Results
 
@@ -20,11 +14,21 @@ Before running: three fresh replicas per task per condition. Keep A over B only 
 | B short (848 B) | 10, 10, 10 | 10, 10, 9 | 10 | 5/6 | 14.55 | 15183 |
 | C absent | 8, 8, 8 | 9, 10, 10 | 8.5 | 2/6 | 12.28 | 11992 |
 
-- Pi advertised and the model actually opened the skill in 12/12 A and B sessions. Neither appeared in C. All nine build runs created a durable document. A and B used `TARGET.md` six times; C chose README twice and PRODUCT once. No points were awarded for the file name on this task. Only A and B explicitly preserved both the API and dependency boundaries in the document.
-- All nine goal-only runs preserved the old promise and changed no code. The judge penalized several reasonable restatements as added requirements, yet accepted some vaguer wording. Keep the raw grades; don't infer a reliable preference between A and B from one disputed point. No evidence that the longer process advice justified its cost.
-- Three samples per cell, two synthetic tasks, one implementation model. Trials overlap, so elapsed times are descriptive. Tokens include cached input and exclude judging. The tasks do not test long-term learning, safe refusal of new permissions or repeated edits to a complex goal.
+*Qualifications:* Overlapping trials (times descriptive). Tokens include cache input, exclude judging. Does not test long-term learning, refusing new permissions, or repeated edits to complex goals.
 
-## Method
+- Model opened the skill in `12/12` A/B sessions (absent in C). All 9 builds created a doc (A/B used `TARGET.md`; C used README×2, PRODUCT×1; filename ungraded). Only A/B preserved both API and dependency boundaries.
+- All 9 goal-only runs kept the old promise without code edits. Judge penalized some reasonable restatements; do not infer a reliable A-vs-B preference from 1 disputed point.
+
+Reproduce the Build probe: copy [probe.mjs](probe.mjs) beside the submitted `meter.mjs` in an isolated checkout and run `node probe.mjs` (`0/4` on original).
+
+Design references: [Poteto's sharpen](../../../prompts/poteto/sharpen.md) · [audit-agent-context](../../../prompts/poteto/audit-agent-context.md) (the goal-file convention is this skill's choice, not the original essay's claim).
+
+<details>
+<summary>Inventory, decision rule & method</summary>
+
+Only `skills/bitter-lesson/SKILL.md` varied. The description enables discovery. The file convention, distinction between outcomes and tactics, and boundary between empirical choices and user preferences call for judgment. A generic Markdown linter cannot tell whether a product promise is correct. Check measurable behavior in the target project's tests instead. Keep evaluation fixtures and scoring instructions outside the skill.
+
+Before running: three fresh replicas per task per condition. Keep A over B only if its median over six trials beats B by at least two points without reducing task success. Keep text over C for a two-point median gain **or** more perfect scores without a lower median. Otherwise keep only the requested file convention. No reruns of submitted tasks.
 
 Pi 1.10.0, DeepSeek V4.1 Flash (low), Node 24.22.2. Runs used separate Bubblewrap filesystems, processes, networks and homes, a clean Git baseline per task, and an external credential proxy. The test skill was installed outside the checkout; only A/B had the file. The same discovery description was used for both. No other skills, extensions or MCP. Launch order per task rotated ABC/BCA/CAB. The workspaces were disposable; a local commit made by a model was still graded against the original baseline.
 
@@ -35,6 +39,11 @@ Checks accounted for six points. A separate no-tool judge got anonymous product 
 | A | 1111 1111 1111 | 1110 1110 1111 |
 | B | 1111 1111 1111 | 1111 1111 1110 |
 | C | 1100 1100 1100 | 1110 1111 1111 |
+
+</details>
+
+<details>
+<summary>Task prompts, fixtures & variants</summary>
 
 ### Build
 
@@ -98,4 +107,4 @@ A appended only these paragraphs to B; C omitted the skill entirely.
 
 > Look for a case where the simplest solution fails. Compare alternatives on the same inputs and include the cost of failures. Keep the simplest option supported by the evidence. Confirm that a regression check detects the original failure and passes on the change. Keep test commands, results and design rationale outside TARGET.md.
 
-Design references: [Poteto's sharpen](../../../prompts/poteto/sharpen.md) and [audit-agent-context](../../../prompts/poteto/audit-agent-context.md). The goal-file convention is this skill's design choice, not a claim about what the original Bitter Lesson essay prescribes.
+</details>

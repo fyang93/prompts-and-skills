@@ -1,25 +1,41 @@
-# agent-delegation
+<p align="center">
+  <a href="https://github.com/norepfy/pi-buff"><img src="assets/agent-delegation.svg" width="96" height="96" alt="agent-delegation"></a>
+</p>
 
-[简体中文](README.zh.md)
+<h1 align="center">agent-delegation</h1>
 
-Delegate tasks to interactive coding agents in [Herdr](references/herdr.md) or [Tern](references/tern.md).
+<p align="center">
+  <a href="README.zh.md">简体中文</a> · <a href="https://github.com/norepfy/pi-buff">pi-buff</a>
+</p>
 
-Run `scripts/delegate --help` in the target project. The launcher detects the backend from the calling pane and uses interactive tabs, native session records, and parent-scoped receipts.
+Delegate tasks to interactive coding agents in [Herdr](references/herdr.md) or [Tern](references/tern.md), reading replies from each agent's session file. Pairs with [`pi-wake`](https://github.com/norepfy/pi-wake) for background notifications.
 
-| Backend | Supported callers and targets |
+## Permissions and safety
+
+> **Warning:** In Herdr, delegated `claude`, `agy`, and `codex` start with permission bypass flags (`--dangerously-skip-permissions` / `--dangerously-bypass-approvals-and-sandbox`).
+
+- Policy: `.agents/agent-delegation.json` ([configure.md](references/configure.md)); project overrides global.
+- Any configured harness (even `"claude": {}`) pre-authorizes cross-harness dispatch; unconfigured ones need `--user-requested`.
+- Runs stay in the caller's workspace (`parent.workspace_id` in Herdr). Never inject into editors, approve dialogs, or resubmit uncertain delivery—check `pending` from the same parent and directory.
+- Pi tabs with drafts (`draft_present`) stay open until cleared.
+
+## Quick start
+
+Install: `npx pibuff --skill agent-delegation` (`.agents/skills/` or `~/.agents/skills/`). Run from your project:
+
+```sh
+DELEGATE=".agents/skills/agent-delegation/scripts/delegate" # or "$HOME/.agents/skills/agent-delegation/scripts/delegate"
+"$DELEGATE" config
+"$DELEGATE" run --label "audit" --task "Review src/auth.ts for edge cases."
+```
+
+| Backend | Callers and targets |
 | --- | --- |
 | Herdr | Pi, Claude Code, Codex, OpenCode, agy |
-| Tern | Pi → Pi (tested on Linux, Tern 0.9.36 and Pi 1.11.0) |
+| Tern | Pi → Pi (Linux, Tern 0.9.36, Pi 1.11.0) |
 
-Policy files live at `.agents/agent-delegation.json` (see [configure.md](references/configure.md)).
-
-Replies come from the agent's own session file, so closing the tab never loses the result. With [`pi-wake`](../../packages/pi-wake/README.md) enabled, background tasks notify Pi when done.
-
-For Pi, use `ask RECEIPT --task TEXT` from the same parent and directory with the latest receipt. For 24 hours after automatic cleanup, this reopens the original session, not its running processes. The deadline does not affect uncollected replies. Use `collect` before following up on or closing an asynchronous turn. A nonzero `pendingChildren` means the child still has results to collect: ask it to finish, in the original dispatch directory rather than reassigning the work.
-
-Continuation checks the transcript and visible terminal ownership. Tern can only detect another launch that includes the session path or ID in its block command. Don't continue a session concurrently after manually resuming it in another terminal, an existing shell, or Pi itself. Collect outstanding replies and finish kept sessions before upgrading.
-
-One-shot Claude sessions disable background commands and background subagents. Shell commands stop at timeout instead of keeping the tab open. Set a suitable timeout for long commands, or use `--keep` to retain the session and leave Claude’s background settings unchanged. Delegation itself still supports `--async`.
+<details>
+<summary>How it works</summary>
 
 ```mermaid
 flowchart LR
@@ -32,7 +48,45 @@ flowchart LR
   F --> G
 ```
 
-## Verification
+</details>
+
+<details>
+<summary>Commands</summary>
+
+Use the same parent pane and working directory for receipt commands:
+
+- `"$DELEGATE" --help` — list options and active policy summary.
+- `"$DELEGATE" config` — show active policy.
+- `"$DELEGATE" run [--label TITLE] --task TEXT` — delegate a single task (`--async`, `--keep`, `--thinking`).
+- `"$DELEGATE" batch [--label TITLE] TASK ...` — dispatch parallel tasks.
+- `"$DELEGATE" pending` — check uncertain or uncollected deliveries.
+- `"$DELEGATE" collect RECEIPT... [--keep]` — fetch replies from async or timed-out runs.
+- `"$DELEGATE" ask RECEIPT --task TEXT` — follow up on a kept or auto-closed Pi session (within 24h).
+- `"$DELEGATE" close RECEIPT` — close a kept Pi session.
+- `"$DELEGATE" revoke --kind NAME` — clear a session-level cross-harness grant.
+
+</details>
+
+<details>
+<summary>Continuation and host nuances</summary>
+
+**Pi continuation**
+- Run `"$DELEGATE" ask RECEIPT --task TEXT` from the same parent and directory using the latest receipt. For 24 hours after automatic cleanup, this reopens the original session context—not its running processes. The deadline does not affect uncollected replies.
+- Run `"$DELEGATE" collect` before following up on or closing an asynchronous turn.
+- A nonzero `pendingChildren` means the child still has results to collect: ask it to finish in the original dispatch directory rather than reassigning the work.
+- Continuation checks the transcript and visible terminal ownership. Tern can only detect another launch that includes the session path or ID in its block command. Do not continue a session concurrently after manually resuming it in another terminal, an existing shell, or Pi itself.
+- Collect outstanding replies and finish kept sessions before upgrading.
+
+**Claude one-shot sessions**
+- Background commands and background subagents are disabled. Shell commands stop at timeout instead of keeping the tab open.
+- Set a suitable timeout for long commands, or pass `--keep` to retain the session and leave Claude's background settings unchanged. Delegation itself still supports `--async`.
+
+</details>
+
+<details>
+<summary>Verification</summary>
 
 - `python3 tests/skills/agent-delegation/check_tern_delegation.py` (local model fixture)
 - `python3 tests/skills/agent-delegation/check_herdr_goal.py` (requires configured Herdr clients)
+
+</details>
