@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -26,6 +27,9 @@ loader = importlib.machinery.SourceFileLoader("agent_link", str(SCRIPT))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 module = importlib.util.module_from_spec(spec)
 loader.exec_module(module)
+
+REJECTED = (404, 405)
+HOST_ROLE = {"X-Agent-Link-Role": "host"}  # Not a privilege: guests can spoof it.
 
 
 def http_request(url, method="GET", data=None, headers=None, timeout=30.0):
@@ -110,50 +114,44 @@ class UnitTests(unittest.TestCase):
             self.assertFalse(temporary.exists())
             self.assertEqual(config.read_text(), original)
 
-    def test_download_checks_publication_before_transfer(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        with mock.patch.object(module.os, "link", side_effect=PermissionError()), mock.patch.object(module, "open_http") as get:
-            with self.assertRaisesRegex(module.UploadError, "hard links"):
-                module.http_download("https://example.invalid/file", root / "dest", {"id": "file", "size": 99}, {})
-        get.assert_not_called()
-        self.assertEqual(list(root.iterdir()), [])
+    def test_client_does_not_follow_redirects(self):
+        hits = []
 
-    def test_download_retry_validates_range_and_handles_old_servers(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        dest = root / "received"
-        data = b"123456"
-        entry = {"id": "file", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        class Redirect(BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(302 if self.path == "/start" else 200)
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
-        def response(body, status=200, **headers):
-            resp = io.BytesIO(body)
-            resp.status, resp.headers = status, headers
-            return resp
+            do_POST = do_GET
 
-        # A short 200 should cause a Range retry. Never append a misaligned response.
-        url = "https://example.invalid/file"
-        with mock.patch.object(time, "sleep"), mock.patch.object(module, "open_http", side_effect=[
-            response(data[:2]), response(data[2:], 206, **{"Content-Range": "bytes 1-4/6"}),
-            response(data), response(data),
-        ]) as get:
-            with self.assertRaisesRegex(module.UploadError, "range"):
-                module.http_download(url, dest, entry, {})
-            self.assertFalse(dest.exists())
-            self.assertEqual(get.call_args.args[0].get_header("Range"), "bytes=2-")
-            # A full 200 in response to Range must restart rather than concatenate.
-            module.http_download(url, dest, entry, {})
-            self.assertEqual(get.call_args.args[0].get_header("Range"), "bytes=2-")
-            self.assertEqual(dest.read_bytes(), data)
-            del entry["sha256"]
-            module.http_download(url, root / "legacy", entry, {})
-            self.assertEqual((root / "legacy").read_bytes(), data)
+            def log_message(self, *args):
+                pass
+
+        server = self.enterContext(HTTPServer(("127.0.0.1", 0), Redirect))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/start"
+        for payload in (None, {"text": "private"}):
+            with self.subTest(payload=payload):
+                hits.clear()
+                try:
+                    status, _ = module.http_json(url, payload)
+                except (OSError, module.UploadError):
+                    status = None
+                self.assertNotEqual(status, 200)
+                self.assertEqual(hits, ["/start"])
 
     def test_only_dns_failures_are_retried_for_messages(self):
         req = module.client_request("https://test.trycloudflare.com/session/message", data=b"{}")
         failed = urllib.error.URLError(socket.gaierror("not yet available"))
-        with mock.patch.object(urllib.request, "urlopen", side_effect=[failed, mock.sentinel.ok]), \
+        with mock.patch.object(module.HTTP, "open", side_effect=[failed, mock.sentinel.ok]), \
              mock.patch.object(time, "sleep"):
             self.assertIs(module.open_http(req, 10), mock.sentinel.ok)
-        with mock.patch.object(urllib.request, "urlopen", side_effect=urllib.error.URLError("timeout")) as post:
+        with mock.patch.object(module.HTTP, "open", side_effect=urllib.error.URLError("timeout")) as post:
             with self.assertRaises(urllib.error.URLError):
                 module.open_http(req, 10)
             self.assertEqual(post.call_count, 1)
@@ -167,7 +165,7 @@ class UnitTests(unittest.TestCase):
         ):
             module.wait_for_public_link(link)
         self.assertEqual(get.call_count, 2)
-        self.assertEqual(get.call_args.kwargs["headers"]["X-Agent-Link-Role"], "host")
+        self.assertNotIn("X-Agent-Link-Role", get.call_args.kwargs.get("headers") or {})
         wrong = dict(ready, link="https://link.example.com/another-channel")
         with mock.patch.object(module, "http_json", return_value=(200, wrong)):
             with self.assertRaises(module.StartupError):
@@ -216,6 +214,7 @@ class UploadFailureTests(unittest.TestCase):
     def test_raw_and_chunked_share_quota_and_file_publication(self):
         self.state.max_bytes = 2 * len(self.data)
         self.h.upload_simple(self.q)
+        self.assertEqual(self.h.json.call_args.args[:2], (200, {"ok": True}))
         self.h.rfile = io.BytesIO(self.data)
         self.h.chunk(self.q)
         self.assertEqual(self.h.json.call_args.args[0], 200)
@@ -256,8 +255,8 @@ class UploadFailureTests(unittest.TestCase):
         with mock.patch.object(module, "notify_arrival") as notify:
             self.h.finish_upload()
             success = self.h.json.call_args
-            self.assertEqual(success.args[0], 200)
-            self.assertEqual(success.args[1]["files"][0]["id"], first["id"])
+            self.assertEqual(success.args[:2], (200, {"ok": True, "fids": ["a", "b"]}))
+            self.assertEqual(self.state.saved[0]["id"], first["id"])
             self.h.finish_upload()
             self.assertEqual(self.h.json.call_args, success)
             notify.assert_called_once_with("file", 1)
@@ -287,7 +286,7 @@ class UploadFailureTests(unittest.TestCase):
         self.assertEqual((state.received, state.reserved), (state.max_bytes, state.max_bytes))
         self.h.finish_upload()
         success = self.h.json.call_args
-        self.assertEqual(success.args[0], 200)
+        self.assertEqual(success.args[:2], (200, {"ok": True, "fids": ["abc", "def"]}))
         state.hydrate(json.loads(state.state_file.read_text()))
         self.h.finish_upload()
         self.assertEqual(self.h.json.call_args, success)
@@ -325,20 +324,24 @@ class UploadFailureTests(unittest.TestCase):
         self.assertEqual(self.h.json.call_args.args[0], 200)
         self.assertEqual(json.loads(self.state.state_file.read_text())["incoming_seq"], 1)
 
-    def test_only_explicit_empty_object_finishes_all(self):
+    def test_finish_requires_explicit_nonempty_fids(self):
         self.h.chunk(self.q)
-        for body in (b"", b'{"fids":', b"[]", b"null", b'{"fid":"abc"}', b'{"sha256":{}}',
-                     b'{"fids":["abc"],"sha256":{"other":1}}', b"{} "):
+        for body in (b"", b'{"fids":', b"[]", b"null", b"{}", b'{"fids":[]}', b'{"fids":null}',
+                     b'{"fid":"abc"}', b'{"sha256":{}}', b'{"fids":["abc"],"sha256":{"other":1}}'):
             with self.subTest(body=body):
                 self.h.rfile = io.BytesIO(body)
-                self.h.headers["Content-Length"] = str(len(body) + (body == b"{} "))
+                self.h.headers["Content-Length"] = str(len(body))
                 self.h.finish_upload()
                 self.assertEqual(self.h.json.call_args.args[0], 400)
                 self.assertFalse(self.state.saved or self.state.incoming_seq)
-        self.h.rfile = io.BytesIO(b"{}")
-        self.h.headers["Content-Length"] = "2"
-        self.h.finish_upload()
-        self.assertEqual(self.h.json.call_args.args[0], 200)
+        valid = b'{"fids":["abc"]}'
+        # A truncated body is rejected even when the bytes that arrived parse.
+        for length, expected in ((len(valid) + 1, 400), (len(valid), 200)):
+            self.h.rfile = io.BytesIO(valid)
+            self.h.headers["Content-Length"] = str(length)
+            self.h.finish_upload()
+            self.assertEqual(self.h.json.call_args.args[0], expected)
+        self.assertEqual(self.h.json.call_args.args[1], {"ok": True, "fids": ["abc"]})
         self.assertEqual(self.state.incoming_seq, 1)
 
     @mock.patch.object(module, "CHUNK_SIZE", 5)
@@ -451,24 +454,34 @@ class SessionStateTests(unittest.TestCase):
         full = OSError(errno.ENOSPC, "disk full")
         with mock.patch.object(os, "replace", side_effect=full):
             message = http_request(link + "/message", "POST", b'{"text":"hello"}')
-            close = http_request(link + "/close", "POST", b'{"sender":"peer"}')
-        self.assertEqual((message[0], close[0]), (500, 500))
+            try:
+                closed = module.main(["close", "test"])
+            except OSError:  # The script entry point reports this as a failure.
+                closed = 1
+        self.assertEqual(message[0], 500)
+        self.assertNotEqual(closed, 0)
         receipt.assert_not_called()
         notify.assert_not_called()
         self.assertFalse(self.state.messages or self.state.next_seq or self.state.incoming_seq)
         self.assertFalse(self.state.done.is_set())
         self.assertIsNone(self.state.closed_by)
         self.assertEqual(self.state.status, "active")
-        self.assertEqual(json.loads(self.path.read_text())["messages"], [])
+        saved = json.loads(self.path.read_text())
+        self.assertEqual(saved["messages"], [])
+        self.assertNotEqual(saved["status"], "closed")
 
         self.assertEqual(http_request(link + "/message", "POST", b'{"text":"hello"}')[0], 200)
-        self.assertEqual(http_request(link + "/close", "POST", b'{"sender":"peer"}')[0], 200)
+        self.assertIn(http_request(link + "/close", "POST")[0], REJECTED)
+        self.assertFalse(self.state.done.is_set())
+        with mock.patch.object(module.HTTP, "open") as http:
+            self.assertEqual(module.main(["close", "test"]), 0)
+        http.assert_not_called()
         receipt.assert_called_once_with("test", "message", 1, 1)
         notify.assert_called_once_with("message", 1)
         saved = json.loads(self.path.read_text())
         msg, = saved["messages"]
         self.assertEqual((msg["seq"], msg["incoming_seq"], saved["incoming_seq"]), (1, 1, 1))
-        self.assertEqual((saved["status"], saved["closed_by"]), ("closed", "peer"))
+        self.assertEqual(saved["status"], "closed")
         self.assertEqual(module.main(["resume", "test"]), 1)
         self.start.assert_not_called()
 
@@ -529,7 +542,7 @@ class SessionStateTests(unittest.TestCase):
         self.start.assert_called_once()
 
 
-class ChannelTests(unittest.TestCase):
+class LinkFixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
@@ -543,11 +556,14 @@ class ChannelTests(unittest.TestCase):
         self.env.pop("PI_WAKE_ACTIVE_SESSION", None)
         self.env["AGENT_LINK_OUT"] = str(self.root / "out")
         self.env["AGENT_LINK_STATE_DIR"] = str(self.root / "state")
+        # Direct module calls keep their private upload seed here too.
+        self.enterContext(mock.patch.dict(
+            os.environ, AGENT_LINK_STATE_DIR=self.env["AGENT_LINK_STATE_DIR"]))
         self.tokens = []
 
     def tearDown(self):
         for token in self.tokens:
-            if self.cli("close", token, "--sender", "test-cleanup").returncode:
+            if self.cli("close", token).returncode:
                 self.cli("stop", token)
         self.tmp.cleanup()
 
@@ -566,44 +582,60 @@ class ChannelTests(unittest.TestCase):
         return json.loads(result.stdout)
 
     def start_channel(self, note="", extra=()):
-        data = self.cli_json("receive", "--local", "--detach", "--note", note, *extra)
-        self.tokens.append(data["token"])
+        opened = self.cli_json("receive", "--local", "--detach", "--note", note, *extra)
+        self.tokens.append(opened["token"])
+        self.assertNotIn("send_cmd", opened)
+        data = {**self.cli_json("status", opened["token"]), **opened}
         self.assertTrue(data["link"].startswith("http://127.0.0.1:"))
-        self.assertEqual(data["status"], "waiting")
+        self.assertIn(data["link"], opened["message"])
         return data
 
+    def resume_channel(self, token, timeout=60):
+        resumed = self.cli_json("resume", token, timeout=timeout)
+        self.assertNotIn("send_cmd", resumed)
+        return {**self.cli_json("status", token), **resumed}
+
+    def saved_file(self, token, fid):
+        entry, = [f for f in self.cli_json("status", token)["files"] if f.get("fid") == fid]
+        return entry
+
+
+class ChannelTests(LinkFixture):
     @unittest.skipUnless(os.environ.get("AGENT_LINK_LIVE_TEST") == "1", "opens public Quick Tunnels")
     def test_public_quick_tunnel_and_resume(self):
         self.env["HOME"] = str(self.root)
         start = time.monotonic()
-        opened = self.cli_json("receive", "--detach", "--note", "live test", timeout=150)
+        invitation = self.cli_json("receive", "--detach", "--note", "live test", timeout=150)
         created_at = time.monotonic()
-        token, link = opened["token"], opened["link"]
+        token = invitation["token"]
         self.tokens.append(token)
-        reused = self.cli_json("status", token)
+        self.assertNotIn("send_cmd", invitation)
+        opened = self.cli_json("status", token)
+        link = opened["link"]
         print(f"verified invitation: {created_at - start:.2f}s; reuse: {time.monotonic() - created_at:.2f}s", flush=True)
-        self.assertEqual(reused["message"], opened["message"])
-        self.assertTrue(reused["active"])
+        self.assertEqual(opened["message"], invitation["message"])
+        self.assertTrue(opened["active"])
         self.assertEqual(opened["mode"], "quick")
         self.assertFalse(opened["peer_seen"])
         self.assertRegex(link, r"^https://[a-z0-9-]+\.trycloudflare\.com/" + token + "$")
-        self.assertIn(link, opened["message"])
+        self.assertIn(link, invitation["message"])
+        self.assertIn("live test", invitation["message"])
 
         def request(path, method="GET", body=None):
             req = module.client_request(link + path, method=method, data=body)
             with module.open_http(req, 15) as resp:
                 return resp.status, resp.read()
 
-        self.assertIn(b"/message", request("")[1])
-        code, _ = request("/message", "POST", b'{"text":"before restart"}')
-        self.assertEqual(code, 200)
+        instructions = request("")[1]
+        self.assertIn(b"/message", instructions)
+        self.assertNotIn(b"live test", instructions)
+        code, body = request("/message", "POST", b'{"text":"before restart"}')
+        self.assertEqual((code, json.loads(body)), (200, {"ok": True}))
         self.assertEqual(self.cli_json("recv", token)["messages"][0]["text"], "before restart")
-        shared = self.root / "hello.txt"
-        shared.write_bytes(b"hello")
-        code, _ = request("/file?name=hello.txt", "PUT", shared.read_bytes())
-        self.assertEqual(code, 200)
+        code, body = request("/file?name=hello.txt", "PUT", b"hello")
+        self.assertEqual((code, json.loads(body)), (200, {"ok": True}))
         self.cli_json("stop", token)
-        resumed = self.cli_json("resume", token, timeout=150)
+        resumed = self.resume_channel(token, timeout=150)
         self.assertEqual(resumed["mode"], "quick")
         self.assertTrue(resumed["link_changed"])
         self.assertNotEqual(resumed["link"], link)
@@ -611,38 +643,38 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(resumed["token"], token)
         self.assertEqual(resumed["expires_ts"], opened["expires_ts"])
         self.assertEqual(resumed["messages"][0]["text"], "before restart")
-        self.cli_json("send", token, "after restart")
-        received = self.cli_json("recv", resumed["link"], "--after", "1")
+        self.cli_json("send", resumed["link"], "after restart")
+        received = self.cli_json("recv", token, "--after", "1")
         self.assertEqual(received["messages"][0]["text"], "after restart")
-        downloads = self.root / "downloads"
-        self.cli_json("download", resumed["link"], "--out", downloads)
-        self.assertEqual((downloads / shared.name).read_bytes(), shared.read_bytes())
+        self.assertEqual(Path(received["files"][0]["path"]).read_bytes(), b"hello")
 
-    def test_link_instructions_http_only(self):
-        data = self.start_channel(note="请把发票发来")
+    def test_link_instructions_are_deposit_only_and_hide_the_note(self):
+        note = "请把发票发来"
+        data = self.start_channel(note=note)
         link = data["link"]
         code, body, headers = http_request(link)
         self.assertEqual(code, 200)
         text = body.decode()
         self.assertIn("text/markdown", headers.get("Content-Type", ""))
-        self.assertIn("请把发票发来", text)
         self.assertIn(link, text)
         self.assertNotIn("client.py", text)
         self.assertNotIn("python", text.lower())
         self.assertEqual(data["message"].count("\n"), 0)
-        for endpoint in ("message", "messages", "file", "files", "begin", "chunk", "status", "finish", "close"):
+        self.assertIn(note, data["message"])
+        self.assertNotIn(note, text)
+        for endpoint in ("message", "file", "begin", "chunk", "status", "finish"):
             self.assertIn(f"{link}/{endpoint}", text)
+        for endpoint in ("messages", "files", "file?id=", "close"):
+            self.assertNotIn(f"{link}/{endpoint}", text)
 
-        code, body, _ = http_request(link + "?format=json")
-        self.assertEqual(code, 200)
-        payload = json.loads(body)
-        self.assertEqual(payload["note"], "请把发票发来")
-        self.assertNotIn("client_py", payload)
-        self.assertIn("请把发票发来", payload["instructions"])
-
-        code, body, _ = http_request(link, headers={"Accept": "application/json"})
-        self.assertEqual(code, 200)
-        self.assertEqual(json.loads(body)["service"], "agent-link")
+        for url, headers in ((link + "?format=json", {}), (link, {"Accept": "application/json"})):
+            code, body, _ = http_request(url, headers=headers)
+            self.assertEqual(code, 200)
+            payload = json.loads(body)
+            self.assertEqual((payload["service"], payload["link"]), ("agent-link", link))
+            self.assertNotIn("note", payload)
+            self.assertNotIn("client_py", payload)
+            self.assertNotIn(note, json.dumps(payload, ensure_ascii=False))
 
         self.assertEqual(http_request(link + "/client.py")[0], 404)
 
@@ -689,78 +721,91 @@ class ChannelTests(unittest.TestCase):
         with self.assertRaisesRegex(module.UploadError, "50 GiB"):
             module.upload_files(link, [str(path)])
 
-    def test_raw_upload_identifies_client_and_preserves_host_role(self):
+    def test_raw_upload_identifies_client_and_spoofed_role_is_still_incoming(self):
         data = self.start_channel()
-        with mock.patch.object(urllib.request, "urlopen", wraps=urllib.request.urlopen) as requests:
-            status, response = module.http_json(
-                data["link"] + "/file?name=test.txt", method="PUT", raw=b"test",
-                headers={"X-Agent-Link-Role": "host"},
-            )
-        self.assertEqual(status, 200, response)
+        link, token = data["link"], data["token"]
+        with mock.patch.object(module.HTTP, "open", wraps=module.HTTP.open) as requests:
+            response = module.http_json(link + "/file?name=test.txt", method="PUT", raw=b"test", headers=HOST_ROLE)
+        self.assertEqual(response, (200, {"ok": True}))
         self.assertRegex(requests.call_args.args[0].get_header("User-agent", ""), r"^agent-link/")
-        self.assertFalse(self.cli_json("status", data["token"])["peer_seen"])
+        self.assertEqual(http_request(link + "/message", "POST", b'{"text":"hi","sender":"host"}', HOST_ROLE)[0], 200)
+        state = self.cli_json("status", token)
+        self.assertTrue(state["peer_seen"])
+        self.assertEqual(state["incoming_seq"], 2)
+        incoming = self.cli_json("wait", token, "--incoming", "--timeout", "0")
+        self.assertEqual((len(incoming["messages"]), len(incoming["files"])), (1, 1))
+        self.assertEqual(len(list((self.root / "cache/pi-wake/inbox/test-session").glob("*.json"))), 2)
 
-    def test_bidirectional_messages_files_download_and_close(self):
-        data = self.start_channel(note="发文件并对话")
+    def test_raw_http_guest_can_only_deposit(self):
+        note = "私下说明-XYZ"
+        data = self.start_channel(note=note)
         link, token = data["link"], data["token"]
         out_dir = Path(data["out_dir"])
 
-        peer_file = self.root / "peer.txt"
-        peer_file.write_text("from peer\n", encoding="utf-8")
-        result = self.cli_json("upload", link, "--sender", "peer", str(peer_file))
-        self.assertEqual(result["files"][0]["name"], "peer.txt")
-        self.assertEqual(result["files"][0]["sender"], "peer")
-        self.assertEqual((out_dir / "peer.txt").read_text(encoding="utf-8"), "from peer\n")
+        code, body, _ = http_request(link + "/message", "POST", '{"sender":"peer","text":"message-body-XYZ"}'.encode())
+        self.assertEqual((code, json.loads(body)), (200, {"ok": True}))
+        code, body, _ = http_request(link + "/file?name=peer-secret.txt&sender=peer", "PUT", b"file-body-XYZ\n")
+        self.assertEqual((code, json.loads(body)), (200, {"ok": True}))
 
-        sent = self.cli_json("send", link, "--sender", "peer", "hello host")
-        self.assertEqual(sent["message"]["seq"], 1)
+        received = self.cli_json("recv", token)
+        message, = received["messages"]
+        entry, = received["files"]
+        self.assertEqual((message["seq"], message["sender"], message["text"]), (1, "peer", "message-body-XYZ"))
+        self.assertEqual((entry["name"], entry["sender"]), ("peer-secret.txt", "peer"))
+        self.assertEqual(entry["path"], str(out_dir / "peer-secret.txt"))
+        self.assertEqual(Path(entry["path"]).read_bytes(), b"file-body-XYZ\n")
+        file_id = self.cli_json("status", token)["files"][0]["id"]
 
-        received = self.cli_json("recv", token, "--after", "0")
-        self.assertEqual(received["messages"][0]["text"], "hello host")
-        self.assertEqual(received["files"][0]["name"], "peer.txt")
-        self.assertEqual(received["files"][0]["path"], str(out_dir / "peer.txt"))
+        # Neither loopback access, a spoofed role nor a known file ID grants reads.
+        private = (note, "message-body-XYZ", "peer-secret.txt", "file-body-XYZ", str(out_dir), file_id)
+        paths = ("/messages", "/messages?after=0&wait=0", "/file", f"/file?id={file_id}", "/files", "/status")
+        for headers in ({}, HOST_ROLE, {"Cf-Connecting-Ip": "203.0.113.10"}):
+            for method, path in [(m, p) for m in ("GET", "HEAD") for p in paths] + [("POST", "/close")]:
+                with self.subTest(method=method, path=path, headers=headers):
+                    code, body, response_headers = http_request(link + path, method, headers=headers)
+                    self.assertIn(code, REJECTED)
+                    for secret in private:
+                        self.assertNotIn(secret, body.decode() + str(response_headers))
+            for path in ("", "?format=json"):
+                body = http_request(link + path, headers=headers)[1].decode()
+                for secret in private:
+                    self.assertNotIn(secret, body)
+        self.assertTrue(self.cli_json("status", token)["active"])
 
-        reply = self.cli_json("send", token, "--sender", "host", "got it")
-        self.assertEqual(reply["message"]["seq"], 2)
-        guest = self.cli_json("recv", link, "--after", "1")
-        self.assertEqual([m["text"] for m in guest["messages"]], ["got it"])
-
-        host_file = self.root / "host.bin"
-        host_file.write_bytes(b"host-data-123")
-        self.cli_json("upload", token, "--sender", "host", str(host_file))
-        guest = self.cli_json("recv", link, "--after", "2")
-        host_entry = next(f for f in guest["files"] if f["name"] == "host.bin")
-        self.assertEqual(host_entry["sender"], "host")
-
-        # Requests arriving through the tunnel (with Cloudflare's client-IP header)
-        # must not reveal local host paths.
-        code, body, _ = http_request(
-            link + "/messages?after=0",
-            headers={"Cf-Connecting-Ip": "203.0.113.10"},
-        )
-        self.assertEqual(code, 200)
-        remote_files = json.loads(body)["files"]
-        self.assertTrue(remote_files)
-        self.assertTrue(all("path" not in f for f in remote_files))
-
-        dl_dir = self.root / "downloads"
-        downloaded = self.cli_json("download", link, "--out", str(dl_dir), "--id", host_entry["id"])
-        self.assertEqual(len(downloaded["files"]), 1)
-        self.assertEqual((dl_dir / "host.bin").read_bytes(), b"host-data-123")
-
-        closed = self.cli_json("close", link, "--sender", "peer")
+        closed = self.cli_json("close", token)
         self.assertEqual(closed["status"], "closed")
         waited = self.cli_json("wait", token, "--timeout", "10")
         self.assertEqual(waited["status"], "closed")
-        self.assertEqual(waited["closed_by"], "peer")
-        self.assertEqual({f["name"] for f in waited["files"]}, {"peer.txt", "host.bin"})
-        self.assertEqual([m["text"] for m in waited["messages"]], ["hello host", "got it"])
-
+        self.assertFalse(waited["process_alive"])
+        self.assertEqual([f["name"] for f in waited["files"]], ["peer-secret.txt"])
+        self.assertEqual([m["text"] for m in waited["messages"]], ["message-body-XYZ"])
+        self.assertEqual(Path(entry["path"]).read_bytes(), b"file-body-XYZ\n")
         try:
-            code, body, _ = http_request(link)
-            self.assertEqual(code, 410)
+            self.assertEqual(http_request(link)[0], 410)
         except urllib.error.URLError:
             pass
+
+    def test_cli_separates_guest_link_from_host_token(self):
+        data = self.start_channel()
+        link, token = data["link"], data["token"]
+        source = self.root / "peer.txt"
+        source.write_bytes(b"from peer")
+        self.assertTrue(self.cli_json("send", link, "--sender", "peer", "hello")["ok"])
+        result = self.cli_json("upload", link, "--sender", "peer", source)
+        before = self.cli_json("status", token)
+        entry, = before["files"]
+        self.assertEqual(result, {"ok": True, "files": [{
+            "name": "peer.txt", "size": 9, "sender": "peer",
+            "sha256": hashlib.sha256(b"from peer").hexdigest(), "fid": entry["fid"],
+        }]})
+        for args in (("send", token, "reply"), ("upload", token, source),
+                     ("recv", link), ("close", link), ("download", link)):
+            with self.subTest(command=args[0]):
+                self.assertNotEqual(self.cli(*args).returncode, 0)
+        after = self.cli_json("status", token)
+        self.assertTrue(after["active"])
+        for key in ("messages", "files", "incoming_seq"):
+            self.assertEqual(after[key], before[key])
 
     def test_private_state_and_finish_retry_after_lost_response_and_restart(self):
         state = Path(self.env["AGENT_LINK_STATE_DIR"])
@@ -777,109 +822,108 @@ class ChannelTests(unittest.TestCase):
             self.assertEqual((state / f"{token}.{suffix}").stat().st_mode & 0o777, 0o600)
         source = self.root / "file.bin"
         source.write_bytes(b"first")
+        digest = hashlib.sha256(b"first").hexdigest()
         original_time = source.stat().st_mtime_ns
         post = module.http_json
         finishes = []
 
-        def lose_first_reply(url, **kwargs):
-            result = post(url, **kwargs)
+        def lose_first_reply(url, payload=None, **kwargs):
+            result = post(url, payload, **kwargs)
             if url.endswith("/finish"):
-                finishes.append((kwargs["payload"], result))
+                finishes.append((payload, result))
                 if len(finishes) == 1:
                     raise ConnectionResetError("lost reply")
             return result
 
         with mock.patch.object(module, "http_json", lose_first_reply), mock.patch.object(time, "sleep"):
-            uploaded = module.upload_files(link, [str(source)])
+            uploaded, = module.upload_files(link, [str(source)])["files"]
         self.assertEqual(len(finishes), 2)
         self.assertEqual(finishes[0], finishes[1])
-        payload, (code, response) = finishes[0]
-        self.assertEqual(code, 200)
-        self.assertEqual(response["files"], uploaded["files"])
-        self.assertEqual(uploaded["files"][0]["sha256"], hashlib.sha256(b"first").hexdigest())
+        payload, response = finishes[0]
+        fid, = payload["fids"]
+        self.assertEqual(payload["sha256"], {fid: digest})
+        self.assertEqual(response, (200, {"ok": True, "fids": [fid]}))
+        self.assertEqual((uploaded["fid"], uploaded["sha256"]), (fid, digest))
 
         self.cli_json("stop", token)
         (state / f"{token}.log").chmod(0o644)
         self.cli_json("resume", token)
         self.assertEqual((state / f"{token}.log").stat().st_mode & 0o777, 0o600)
-        fid, = payload["fids"]
-        self.assertEqual(post(link + "/status", {"fids": [fid]})[1]["files"][fid], [0])
-        self.assertEqual(post(link + "/finish", {"fids": [fid]}), (200, response))
+        code, chunks = post(link + "/status", {"fids": [fid, "unknown"]})
+        self.assertEqual((code, chunks["files"]), (200, {fid: [0]}))
+        self.assertEqual(chunks.keys() - {"ok"}, {"files"})
+        self.assertEqual(post(link + "/finish", {"fids": [fid]}), response)
         self.assertEqual(http_request(link + f"/chunk?fid={fid}&size=5&index=0", "PUT", b"other")[0], 409)
         snapshot = self.cli_json("status", token)
         self.assertEqual((len(snapshot["files"]), snapshot["incoming_seq"], snapshot["received_bytes"]), (1, 1, 5))
 
+        # Same path, size and mtime, but a new version: never reuse its FID.
         source.write_bytes(b"other")
         os.utime(source, ns=(original_time, original_time))
         replacement = self.cli_json("upload", link, source)["files"][0]
-        self.assertNotEqual(replacement["id"], uploaded["files"][0]["id"])
-        self.assertEqual(Path(replacement["path"]).read_bytes(), b"other")
+        self.assertNotEqual(replacement["fid"], fid)
+        self.assertEqual(Path(self.saved_file(token, replacement["fid"])["path"]).read_bytes(), b"other")
+        self.assertEqual(Path(self.saved_file(token, fid)["path"]).read_bytes(), b"first")
 
-    def test_download_ranges_resume_and_corruption(self):
-        link = self.start_channel()["link"]
-        content = b"0123456789"
-        entry = module.http_json(link + "/file?name=source", method="PUT", raw=content)[1]["file"]
-        self.assertEqual(entry["sha256"], hashlib.sha256(content).hexdigest())
-        url = link + "/file?id=" + entry["id"]
-        for requested, expected, crange in [
-            ("3-", b"3456789", "3-9"), ("2-5", b"2345", "2-5"), ("-2", b"89", "8-9")
-        ]:
-            status, body, headers = http_request(url, headers={"Range": "bytes=" + requested})
-            self.assertEqual((status, body), (206, expected))
-            self.assertEqual(headers["Content-Range"], f"bytes {crange}/10")
-            self.assertEqual(headers["Accept-Ranges"], "bytes")
-        for requested in ("10-", "4-2", "-0"):
-            status, _, headers = http_request(url, headers={"Range": "bytes=" + requested})
-            self.assertEqual((status, headers["Content-Range"]), (416, "bytes */10"))
+    def test_upload_fid_is_private_stable_and_version_specific(self):
+        link = "https://link.example.com/channel"
+        path = (self.root / "file.bin").resolve()
+        sha = hashlib.sha256(b"first").hexdigest()
+        args = (link, path, "peer", sha)
+        fid = module.upload_fid(*args)
+        self.assertTrue(module.FID_RE.fullmatch(fid))
+        self.assertGreaterEqual(len(fid), 22)  # At least 128 bits in base64url.
+        self.assertNotIn(sha, fid)
+        self.assertEqual(module.upload_fid(*args), fid)  # Needed to resume.
+        variants = {
+            module.upload_fid(link + "2", path, "peer", sha),
+            module.upload_fid(link, path.with_name("other.bin"), "peer", sha),
+            module.upload_fid(link, path, "someone", sha),
+            module.upload_fid(link, path, "peer", hashlib.sha256(b"other").hexdigest()),
+        }
+        self.assertEqual(len(variants | {fid}), 5)
+        state = Path(self.env["AGENT_LINK_STATE_DIR"])
+        self.assertEqual(state.stat().st_mode & 0o077, 0)
+        files = [p for p in state.rglob("*") if p.is_file()]
+        self.assertTrue(files)
+        for file in files:
+            self.assertEqual(file.stat().st_mode & 0o077, 0, file)
+        # Knowing all inputs is not enough without this machine's seed.
+        with mock.patch.dict(os.environ, AGENT_LINK_STATE_DIR=str(self.root / "elsewhere")):
+            self.assertNotEqual(module.upload_fid(*args), fid)
 
-        dest = self.root / "source"
-        open_http = module.open_http
-        requests = []
-
-        def disconnect(req, timeout):
-            requests.append(req.get_header("Range"))
-            response = open_http(req, timeout)
-            if len(requests) == 1:
-                response.read = mock.Mock(side_effect=[response.read(3), ConnectionResetError()])
-            return response
-
-        with mock.patch.object(module, "open_http", disconnect), mock.patch.object(module, "CLIENT_RETRIES", 1):
-            with self.assertRaises(module.UploadError):
-                module.http_download(url, dest, entry, {})
-            self.assertFalse(dest.exists())
-            module.http_download(url, dest, entry, {})
-        self.assertEqual(requests, [None, "bytes=3-"])
-        self.assertEqual(dest.read_bytes(), content)
-
-        Path(entry["path"]).write_bytes(b"x" * len(content))
-        failed = self.cli_json("download", link, "--out", self.root, expect=1)
-        self.assertIn("checksum", failed["error"])
-        self.assertEqual(dest.read_bytes(), content)
-        self.assertFalse((self.root / "source (1)").exists())
-        self.assertFalse(list(self.root.glob("*.part")))
-
-    def test_legacy_fid_conflicts_do_not_block_new_content(self):
+    def test_raw_fids_work_but_are_never_probed_by_the_client(self):
         source = self.root / "legacy.bin"
         source.write_bytes(b"new")
         digest = hashlib.sha256((source.name + str(source.resolve())).encode()).hexdigest()[:10]
-        fid = f"3-{module.base36(int(source.stat().st_mtime))}-{digest}"
+        os.utime(source, (36**5, 36**5))  # Legacy clients encoded mtime in base 36.
+        legacy = f"3-100000-{digest}"
+        post = module.http_json
         for published in (False, True):
             with self.subTest(published=published):
-                quota = 6 if published else 3
-                data = self.start_channel(extra=("--max-gb", str(quota / 1024**3)))
-                link = data["link"]
-                self.assertEqual(http_request(link + f"/chunk?fid={fid}&size=3&index=0", "PUT", b"old")[0], 200)
+                data = self.start_channel(extra=("--max-gb", str(6 / 1024**3)))
+                link, token = data["link"], data["token"]
+                self.assertEqual(http_request(link + f"/chunk?fid={legacy}&size=3&index=0", "PUT", b"old")[0], 200)
+                finish = lambda: post(link + "/finish", {"fids": [legacy]})
+                success = (200, {"ok": True, "fids": [legacy]})
                 if published:
-                    self.assertEqual(module.http_json(link + "/finish", {"fids": [fid]})[0], 200)
-                else:
-                    with self.assertRaisesRegex(module.UploadError, "422"):
-                        module.upload_files(link, [str(source)])
-                uploaded, = module.upload_files(link, [str(source)])["files"]
-                self.assertEqual(Path(uploaded["path"]).read_bytes(), b"new")
-                state = self.cli_json("status", data["token"])
-                self.assertNotEqual(state["files"][-1]["fid"], fid)
-                self.assertEqual(state["received_bytes"], quota)
-                self.assertEqual(state["incoming_seq"], 1 + published)
+                    self.assertEqual(finish(), success)
+                requests = []
+
+                def record(url, payload=None, **kwargs):
+                    requests.append(url + json.dumps(payload))
+                    return post(url, payload, **kwargs)
+
+                with mock.patch.object(module, "http_json", record):
+                    uploaded, = module.upload_files(link, [str(source)])["files"]
+                self.assertTrue(requests)
+                self.assertFalse([r for r in requests if legacy in r])
+                self.assertNotEqual(uploaded["fid"], legacy)
+                self.assertEqual(finish(), success)
+                self.assertEqual(Path(self.saved_file(token, uploaded["fid"])["path"]).read_bytes(), b"new")
+                self.assertEqual(Path(self.saved_file(token, legacy)["path"]).read_bytes(), b"old")
+                state = self.cli_json("status", token)
+                self.assertEqual((state["received_bytes"], state["incoming_seq"]), (6, 2))
                 self.assertEqual(list(Path(data["staging"]).iterdir()), [])
 
     def test_chunked_upload_resumes_and_verifies(self):
@@ -887,12 +931,10 @@ class ChannelTests(unittest.TestCase):
         link, token = data["link"], data["token"]
         size = 9 * 1024 * 1024 + 123
         content = (b"0123456789abcdef" * ((size // 16) + 1))[:size]
+        digest = hashlib.sha256(content).hexdigest()
         path = self.root / "big.bin"
         path.write_bytes(content)
-        resolved = path.resolve()
-        st = resolved.stat()
-        digest = hashlib.sha256((resolved.name + str(resolved)).encode()).hexdigest()[:10]
-        fid = f"{module.base36(st.st_size)}-{module.base36(int(st.st_mtime))}-{digest}"
+        fid = module.upload_fid(link, path.resolve(), "peer", digest)
 
         first = content[: module.CHUNK_SIZE]
         query = urllib.parse.urlencode(
@@ -909,7 +951,7 @@ class ChannelTests(unittest.TestCase):
         )
         code, body, _ = http_request(
             f"{link}/chunk?{query}",
-            method="POST",
+            method="PUT",
             data=first,
             headers={"Content-Type": "application/octet-stream"},
             timeout=120,
@@ -917,16 +959,27 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(code, 200, msg=body)
         self.assertEqual(json.loads(body)["done"], 1)
 
-        result = module.upload_files(link, [str(path)], sender="peer")
-        self.assertEqual(result["files"][0]["name"], "big.bin")
-        self.assertEqual(result["files"][0]["size"], size)
-        self.assertEqual(result["files"][0]["sender"], "peer")
+        post = module.http_json
+        sent = []
+
+        def record(url, *args, **kwargs):
+            parsed = urllib.parse.urlparse(url)
+            if parsed.path.endswith("/chunk"):
+                sent.append(urllib.parse.parse_qs(parsed.query)["index"])
+            return post(url, *args, **kwargs)
+
+        with mock.patch.object(module, "http_json", record):
+            uploaded, = module.upload_files(link, [str(path)], sender="peer")["files"]
+        # The pre-uploaded first chunk must be reused, not sent twice.
+        self.assertEqual(sent, [["1"]])
+        self.assertEqual(uploaded, {"name": "big.bin", "size": size, "sender": "peer",
+                                    "sha256": digest, "fid": fid})
 
         state = self.cli_json("status", token)
-        out_path = Path(state["files"][0]["path"])
-        self.assertEqual(out_path.name, "big.bin")
-        self.assertEqual(hashlib.sha256(out_path.read_bytes()).hexdigest(), hashlib.sha256(content).hexdigest())
-        # The pre-uploaded first chunk must have been reused, not sent twice.
+        entry, = state["files"]
+        out_path = Path(entry["path"])
+        self.assertEqual((out_path.name, entry["fid"], entry["sha256"]), ("big.bin", fid, digest))
+        self.assertEqual(hashlib.sha256(out_path.read_bytes()).hexdigest(), digest)
         self.assertEqual(state["received_bytes"], size)
         staging = Path(data["staging"])
         leftovers = list(staging.glob("*.part")) + list(staging.glob("*.json"))
@@ -945,7 +998,7 @@ class ChannelTests(unittest.TestCase):
         self.assertTrue(stopped["stopped"])
         self.assertFalse(stopped["process_alive"])
 
-        resumed = self.cli_json("resume", token)
+        resumed = self.resume_channel(token)
         self.assertEqual(resumed["status"], "active")
         self.assertNotEqual(resumed["process_birth"], data["process_birth"])
         self.assertEqual(resumed["link"], link)
@@ -963,9 +1016,11 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(received["files"][0]["name"], "before.txt")
 
         self.cli_json("stop", token)
-        closed = self.cli_json("close", token, "--sender", "host")
+        closed = self.cli_json("close", token)
         self.assertEqual(closed["status"], "closed")
-        self.assertTrue(closed["offline"])
+        final = self.cli_json("status", token)
+        self.assertEqual([m["text"] for m in final["messages"]], ["before stop", "after resume"])
+        self.assertTrue(Path(final["files"][0]["path"]).exists())
         cannot_resume = self.cli("resume", token)
         self.assertEqual(cannot_resume.returncode, 1)
         self.assertIn("closed", json.loads(cannot_resume.stdout)["error"])
@@ -977,8 +1032,7 @@ class ChannelTests(unittest.TestCase):
         self.assertTrue(data["active"])
         self.assertFalse(data["peer_seen"])
 
-        # Host commands addressed by token are host activity, not peer presence.
-        self.cli_json("send", token, "--sender", "host", "hello peer")
+        # Reading the local inbox is not peer presence.
         self.cli_json("recv", token, "--after", "0")
         state = self.cli_json("status", token)
         self.assertEqual(state["status"], "waiting")
@@ -1007,12 +1061,12 @@ class ChannelTests(unittest.TestCase):
         self.assertFalse(stopped["active"])
         self.assertTrue(stopped["peer_seen"])
 
-        resumed = self.cli_json("resume", token)
+        resumed = self.resume_channel(token)
         self.assertEqual(resumed["status"], "active")
         self.assertTrue(resumed["active"])
         self.assertTrue(resumed["peer_seen"])
 
-        closed = self.cli_json("close", token, "--sender", "host")
+        closed = self.cli_json("close", token)
         self.assertEqual(closed["status"], "closed")
         final = self.cli_json("status", token)
         self.assertFalse(final["active"])
@@ -1036,17 +1090,15 @@ class ChannelTests(unittest.TestCase):
         other = self.start_channel()
         self.assertEqual(self.cli_json("status", "--token", token)["token"], token)
         self.cli_json("stop", other["token"])
-        self.assertEqual(self.cli_json("resume", other["token"])["received_bytes"], 0)
+        self.assertEqual(self.resume_channel(other["token"])["received_bytes"], 0)
 
-        resumed = self.cli_json("resume", token)
+        resumed = self.resume_channel(token)
         self.assertEqual(resumed["link"], link)
         # The full partial file must count before any request looks up its FID.
         self.assertEqual(resumed["max_bytes"], size + 3)
         self.assertEqual(resumed["received_bytes"], len(first))
         self.assertEqual(http_request(link + "/file?name=over", "PUT", b"four")[0], 413)
-        reply = self.root / "reply.txt"
-        reply.write_text("ack")
-        self.cli_json("upload", token, reply)
+        self.assertEqual(http_request(link + "/file?name=fits", "PUT", b"ack")[0], 200)
         code, body, _ = http_request(
             f"{link}/status",
             method="POST",
@@ -1069,8 +1121,8 @@ class ChannelTests(unittest.TestCase):
             headers={"Content-Type": "application/json"},
         )
         self.assertEqual(code, 200, msg=body)
-        saved = json.loads(body)["files"][0]
-        dest = Path(saved["path"])
+        self.assertEqual(json.loads(body), {"ok": True, "fids": [fid]})
+        dest = Path(self.saved_file(token, fid)["path"])
         self.assertEqual(dest.stat().st_size, size)
         self.assertEqual(dest.read_bytes(), first + second)
 
@@ -1131,7 +1183,7 @@ class ChannelTests(unittest.TestCase):
 
     def test_message_pagination_does_not_skip_after_first_page(self):
         data = self.start_channel()
-        link = data["link"]
+        link, token = data["link"], data["token"]
         total = 503
         for i in range(1, total + 1):
             code, body, _ = http_request(
@@ -1141,20 +1193,17 @@ class ChannelTests(unittest.TestCase):
                 headers={"Content-Type": "application/json"},
             )
             self.assertEqual(code, 200, msg=body)
-        code, body, _ = http_request(link + "/messages?after=0")
-        self.assertEqual(code, 200)
-        page = json.loads(body)
+        page = self.cli_json("recv", token, "--after", "0")
         self.assertEqual(len(page["messages"]), 500)
         self.assertEqual(page["messages"][0]["seq"], 1)
         self.assertEqual(page["next"], 500)
 
-        code, body, _ = http_request(f"{link}/messages?after={page['next']}")
-        page2 = json.loads(body)
+        page2 = self.cli_json("recv", token, "--after", page["next"])
         self.assertEqual([m["seq"] for m in page2["messages"]], [501, 502, 503])
+        self.assertEqual(page2["messages"][-1]["text"], "m503")
         self.assertEqual(page2["next"], 503)
 
-        code, body, _ = http_request(f"{link}/messages?after=503")
-        page3 = json.loads(body)
+        page3 = self.cli_json("recv", token, "--after", "503")
         self.assertEqual(page3["messages"], [])
         self.assertEqual(page3["next"], 503)
 
@@ -1174,41 +1223,45 @@ class ChannelTests(unittest.TestCase):
             )
             return code, json.loads(response)
 
-        code, first = put("../evil.txt", b"one")
-        self.assertEqual(code, 200)
-        self.assertEqual(first["file"]["name"], "evil.txt")
-        code, second = put("../evil.txt", b"two", sha=hashlib.sha256(b"two").hexdigest())
-        self.assertEqual(code, 200)
-        self.assertEqual(second["file"]["name"], "evil (1).txt")
+        # The guest is not told the sanitized or deduplicated name.
+        self.assertEqual(put("../evil.txt", b"one"), (200, {"ok": True}))
+        self.assertEqual(put("../evil.txt", b"two", sha=hashlib.sha256(b"two").hexdigest()), (200, {"ok": True}))
 
         code, bad = put("bad.txt", b"abc", sha="0" * 64)
         self.assertEqual(code, 422)
         self.assertIn("checksum", bad["error"])
 
         files = self.cli_json("status", token)["files"]
-        self.assertEqual({f["name"] for f in files}, {"evil.txt", "evil (1).txt"})
+        self.assertEqual({f["name"]: f["sha256"] for f in files}, {
+            "evil.txt": hashlib.sha256(b"one").hexdigest(),
+            "evil (1).txt": hashlib.sha256(b"two").hexdigest(),
+        })
         self.assertEqual((Path(data["out_dir"]) / "evil.txt").read_bytes(), b"one")
         self.assertEqual((Path(data["out_dir"]) / "evil (1).txt").read_bytes(), b"two")
 
-    def test_http_wait_for_files_and_messages_without_scripts(self):
-        link = self.start_channel()["link"]
+    def test_recv_waits_for_files_and_messages(self):
+        data = self.start_channel()
+        link, token = data["link"], data["token"]
         with ThreadPoolExecutor(max_workers=1) as pool:
-            pending = pool.submit(http_request, link + "/messages?wait=5")
-            time.sleep(0.2)
+            pending = pool.submit(self.cli_json, "recv", token, "--wait", "20")
+            time.sleep(0.7)
             self.assertFalse(pending.done())
             self.assertEqual(http_request(link + "/file?name=example", "PUT", b"bytes")[0], 200)
-            first = json.loads(pending.result(timeout=2)[1])
+            first = pending.result(timeout=10)
+            self.assertNotIn("timeout", first)
             self.assertEqual((first["next"], first["next_files"]), (0, 1))
             self.assertEqual(first["files"][0]["name"], "example")
-            pending = pool.submit(http_request, link + "/messages?after=0&after_files=1&wait=5")
-            time.sleep(0.2)
+            self.assertEqual(Path(first["files"][0]["path"]).read_bytes(), b"bytes")
+            pending = pool.submit(self.cli_json, "recv", token, "--after", "0", "--after-files", "1", "--wait", "20")
+            time.sleep(0.7)
             self.assertFalse(pending.done())
             self.assertEqual(http_request(link + "/message", "POST", b'{"text":"done"}')[0], 200)
-            second = json.loads(pending.result(timeout=2)[1])
+            second = pending.result(timeout=10)
             self.assertEqual((second["next"], second["next_files"]), (1, 1))
             self.assertEqual(second["messages"][0]["text"], "done")
-            idle = json.loads(http_request(link + "/messages?after=1&after_files=1&wait=0.1")[1])
+            idle = self.cli_json("recv", token, "--after", "1", "--after-files", "1", "--wait", "0.1")
             self.assertTrue(idle["timeout"])
+            self.assertEqual((idle["next"], idle["next_files"]), (1, 1))
 
     def test_incoming_wait_and_desktop_notification(self):
         notifications = self.root / "calls"
@@ -1219,10 +1272,8 @@ class ChannelTests(unittest.TestCase):
         self.env.update(AGENT_LINK_NOTIFY="1", PATH=str(self.root) + os.pathsep + self.env["PATH"])
         data = self.start_channel()
         token, link = data["token"], data["link"]
-        self.cli_json("send", token, "host message")
-        reply = self.root / "host.txt"
-        reply.write_text("private contents")
-        self.cli_json("upload", token, reply)
+        source = self.root / "private.txt"
+        source.write_text("private contents")
         http_request(link)
         self.cli_json("wait", token, "--incoming", "--timeout", "0", expect=124)
         self.assertFalse(notifications.exists())
@@ -1239,24 +1290,25 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(result["messages"], [])
         self.assertEqual(Path(result["files"][0]["path"]).read_bytes(), b"data")
         self.assertIn("uploaded_at", result["files"][0])
-        received = self.cli_json("recv", token, "--after", "1", "--after-files", "1", "--wait", "0.2")
+        received = self.cli_json("recv", token, "--wait", "0.2")
         self.assertNotIn("timeout", received)
-        self.assertEqual(received["next_files"], 2)
+        self.assertEqual((received["next"], received["next_files"]), (0, 1))
         self.cli_json("stop", token)
         self.cli_json("resume", token)
         self.cli_json("wait", token, "--incoming", "--after", "1", "--timeout", "0", expect=124)
         self.cli_json("send", link, "private message")
-        self.cli_json("upload", link, reply)
-        self.cli_json("close", link)
+        self.cli_json("upload", link, source)
+        # Closing stops the server, so let its last desktop alert go out first.
+        for _ in range(60):
+            if notifications.exists() and len(notifications.read_text().splitlines()) == 3:
+                break
+            time.sleep(0.05)
+        self.cli_json("close", token)
         result = self.cli_json("wait", token, "--incoming", "--after", "1")
         self.assertEqual(result["next"], 3)
         self.assertEqual([m["text"] for m in result["messages"]], ["private message"])
         self.assertEqual(len(result["files"]), 1)
         self.assertEqual(result["status"], "closed")
-        for _ in range(30):
-            if notifications.exists() and len(notifications.read_text().splitlines()) == 3:
-                break
-            time.sleep(0.05)
         calls = notifications.read_text()
         self.assertEqual(len(calls.splitlines()), 3)
         self.assertNotIn("private", calls)
@@ -1298,7 +1350,7 @@ class ChannelTests(unittest.TestCase):
         )
         self.assertEqual(code, 413)
 
-        got = self.cli_json("recv", link, "--wait", "0.2", "--interval", "0.05")
+        got = self.cli_json("recv", token, "--wait", "0.2")
         self.assertTrue(got["timeout"])
         self.assertEqual(got["messages"], [])
 
@@ -1324,12 +1376,8 @@ class ChannelTests(unittest.TestCase):
         inbox = self.root / "cache" / "pi-wake" / "inbox"
         session_inbox = inbox / "test-session"
 
-        host_send = "host secret message"
-        host_file = self.root / "host-secret.txt"
-        host_file.write_text("host data", encoding="utf-8")
-        self.cli_json("send", token, "--sender", "host", host_send)
-        self.cli_json("upload", token, "--sender", "host", str(host_file))
         self.cli_json("recv", token, "--after", "0")
+        self.cli_json("status", token)
         self.assertFalse(session_inbox.exists())
 
         peer_message = "这是私密消息内容-XYZ"
@@ -1337,8 +1385,7 @@ class ChannelTests(unittest.TestCase):
         peer_file.write_text("peer data", encoding="utf-8")
         self.cli_json("send", link, "--sender", "peer", peer_message)
         self.cli_json("upload", link, "--sender", "peer", str(peer_file))
-        self.cli_json("send", token, "--sender", "host", "another host message")
-        self.cli_json("upload", token, "--sender", "host", str(host_file))
+        self.cli_json("recv", token, "--after", "0")
 
         receipts = sorted(session_inbox.glob("*.json"))
         self.assertEqual(len(receipts), 2)
@@ -1347,7 +1394,7 @@ class ChannelTests(unittest.TestCase):
             text = receipt_file.read_text(encoding="utf-8")
             payload = json.loads(text)
             payloads.append(payload)
-            for secret in (token, peer_message, peer_file.name):
+            for secret in (token, peer_message, peer_file.name, "收据路由"):
                 self.assertNotIn(secret, text)
                 self.assertNotIn(secret, receipt_file.name)
                 self.assertNotIn(secret, str(receipt_file))
@@ -1366,6 +1413,8 @@ class ChannelTests(unittest.TestCase):
         try:
             other = self.start_channel(note="隔离会话")
             self.cli_json("send", other["link"], "--sender", "peer", "隔离消息")
+            # The token allows local inspection from another session, without a receipt.
+            self.assertEqual(self.cli_json("recv", token)["messages"][0]["text"], peer_message)
         finally:
             self.env = previous_env
         other_receipts = sorted((inbox / "other-session").glob("*.json"))

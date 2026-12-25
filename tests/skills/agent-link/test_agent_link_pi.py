@@ -109,8 +109,9 @@ class PiTests(unittest.TestCase):
                     "apiKey": "test", "models": [{"id": "test"}]}
         (self.agent / "models.json").write_text(json.dumps({"providers": {"mock": provider}}))
 
-    def rpc(self, directory, *args):
-        pi = subprocess.Popen(["pi", "--mode", "rpc", "--approve", "--no-session", "--no-mcp",
+    def rpc(self, directory, *args, persistent=False):
+        storage = [] if persistent else ["--no-session"]
+        pi = subprocess.Popen(["pi", "--mode", "rpc", "--approve", *storage, "--no-mcp",
                                "--no-prompt-templates", "--no-context-files", *args],
                               cwd=directory, env=self.env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL)
@@ -130,6 +131,7 @@ class PiTests(unittest.TestCase):
             pi.stdout.close()
 
         self.addCleanup(stop)
+        self.stop_rpc = stop
         threading.Thread(target=read, daemon=True).start()
 
         def send(kind, **payload):
@@ -330,6 +332,48 @@ class PiTests(unittest.TestCase):
         self.assertEqual(self.cli("recv", state["token"])["messages"][0]["text"], "normal delivery")
         time.sleep(1.5)
         self.assertEqual(self.model.prompts, [])
+
+    def test_named_delivery_while_offline_wakes_only_the_restored_pi_session(self):
+        self.package("install", "--local")
+        self.start_model()
+        send, until = self.rpc(self.project, "--model", "mock/test", persistent=True)
+        send("prompt", message="Start a saved session.")
+        until("agent_settled")
+        send("get_state")
+        first = until("response")["data"]
+        self.stop_rpc()
+
+        self.env["PI_SESSION_ID"] = first["sessionId"]
+        alice = self.cli("receive", "--local", "--detach")
+        self.addCleanup(self.cli, "close", alice["token"])
+        self.env["PI_SESSION_ID"] = "other-session"
+        bob = self.cli("receive", "--local", "--detach")
+        self.addCleanup(self.cli, "close", bob["token"])
+        self.cli("pair", "Alice", bob["token"], alice["link"], "--turns", "1")
+        self.cli("send", "Alice", "private offline message")
+        self.env.pop("PI_SESSION_ID")
+        pending = Path(self.env["XDG_CACHE_HOME"], "pi-wake/inbox", first["sessionId"])
+        self.assertEqual(len(list(pending.glob("*.json"))), 1)
+
+        other, response = self.rpc(self.project, "--model", "mock/test")
+        other("get_state")
+        self.assertNotEqual(first["sessionId"], response("response")["data"]["sessionId"])
+        time.sleep(1.4)
+        self.assertEqual(len(self.model.prompts), 1)
+        self.stop_rpc()
+        send, until = self.rpc(self.project, "--model", "mock/test", "--session", first["sessionFile"],
+                               persistent=True)
+        until("agent_settled", 15)
+        send("get_state")
+        self.assertEqual(first["sessionId"], until("response")["data"]["sessionId"])
+        self.assertEqual(len(self.model.prompts), 2)
+        self.assertIn("agent-link:", self.model.prompts[-1])
+        self.assertNotIn("private offline message", self.model.prompts[-1])
+        self.assertFalse(list(pending.glob("*.json")))
+        self.env["PI_SESSION_ID"] = first["sessionId"]
+        self.cli("pair", "Bob", alice["token"], bob["link"])
+        message, = self.cli("recv", "Bob")["messages"]
+        self.assertEqual(message["text"], "private offline message")
 
     def test_busy_session_defers_both_receipts_then_wakes(self):
         self.install_skill()
