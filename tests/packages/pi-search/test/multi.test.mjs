@@ -109,10 +109,72 @@ test("match typographic spaces and soft line breaks without changing the quoted 
   assert.match(await pdf("Ship date"), /PDF p\. 2/);
 });
 
-test("validate array bounds and literals before fetching", async () => {
-  const read = fixture("six");
-  for (const match of [[], Array(7).fill("x"), ["ok", " "], ["ok", 42]]) {
+const terms = Array.from({ length: 16 }, (_, i) => `item-${i + 1}:`);
+const facts = terms.map((term, i) => term + " " + (100 + i));
+const envelope = { maxBytes: 51200, maxLines: 2000 };
+
+test("Pi and the reader agree on batch bounds; invalid input never reaches a reader", async () => {
+  const { default: register } = await import("../../../../packages/pi-search/index.ts");
+  const { validateToolArguments } = await import("@earendil-works/pi-ai");
+  const tools = {};
+  register({ on() {}, registerCommand() {}, registerTool(tool) { tools[tool.name] = tool; } });
+  const validate = (match) => validateToolArguments(tools.read_page, { name: "read_page", arguments: { url, match } });
+  let calls = 0;
+  const read = (match) => readPage({ url, match }, config, null, async () => { calls++; return "item-1: found"; });
+  for (const match of [[], [...terms, "extra"]]) assert.throws(() => validate(match), /match/);
+  for (const match of [[], [...terms, "extra"], ["ok", " "], ["ok", 42]]) {
     await assert.rejects(read(match), /match/);
   }
-  assert.match(await read(["one", "two", "three", "four", "five", "six"]), /six/);
+  assert.equal(calls, 0);
+  for (const count of [1, 6, 7, 14, 16]) {
+    const match = terms.slice(0, count);
+    assert.deepEqual(validate(match).match, match);
+    assert.match(await read(match), /item-1: found/);
+  }
+});
+
+test("one extraction finds sixteen distant values and preserves their PDF page labels", async () => {
+  for (const pdf of [false, true]) {
+    let calls = 0;
+    const body = pdf ? { pdf: facts.join("\f") } : facts.join(".".repeat(1200));
+    const result = await readPage({ url, match: terms }, { read: ["http"] }, null, async () => {
+      calls++;
+      return body;
+    }, null, envelope);
+    assert.equal(calls, 1);
+    for (const [i, fact] of facts.entries()) {
+      assert.ok(result.includes((pdf ? `[PDF p. ${i + 1}]\n` : "") + fact), fact);
+    }
+  }
+});
+
+test("a small budget pages large batches instead of returning just the labels", async () => {
+  const read = fixture(facts.join(".".repeat(1200)));
+  const first = await read(terms);
+  const offset = Number(first.match(/… offset=(\d+)$/)?.[1]);
+  assert.ok(offset > 0 && offset <= config.maxChars);
+  const next = await read(terms, offset);
+  const joined = first.slice(0, first.lastIndexOf("\n")) + next.slice(next.indexOf("\n") + 1);
+  for (const fact of facts) assert.ok(joined.includes(fact), fact);
+});
+
+test("touching repeat windows keep their separators", async () => {
+  const result = await fixture("x".repeat(480))(["x", "other"]);
+  assert.match(result, /x+\n…\nx+\n…\nx+$/);
+});
+
+test("paging a large batch of CJK headings recovers later evidence without another download", async () => {
+  const headings = terms.map((_, i) => `章节【${i + 1}】`);
+  const sections = headings.map((h, i) => h + "\n\n" + "正文".repeat(850) + facts[i]);
+  const page = sections.join("文".repeat(700) + "\n\n");
+  let calls = 0;
+  const cache = pageCache(async () => { calls++; return page; });
+  const read = (offset, output) => readPage({ url, match: headings, offset }, { read: ["http"] }, null, cache, null, output);
+  const full = await read(0);
+  const first = await read(0, envelope);
+  const [, offset] = first.match(/\n… offset=(\d+)$/);
+  const second = await read(Number(offset), envelope);
+  assert.equal(first.slice(0, first.lastIndexOf("\n")) + second.slice(second.indexOf("\n") + 1), full);
+  assert.equal(calls, 1);
+  for (const section of sections) assert.ok(full.includes(section));
 });
