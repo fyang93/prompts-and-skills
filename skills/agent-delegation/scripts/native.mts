@@ -294,7 +294,7 @@ export async function supervise(parent: Pane) {
   let release: Awaited<ReturnType<typeof guardSession>> | undefined;
   let verify: ReturnType<typeof owner> | undefined;
   const saveProof = (ref: Source, text: string, end?: number, error?: string) => {
-    sessionMarker('delegated', ref.session).claim();
+    sessionMarker('delegated', ref.session).claim(job.grant.root);
     pointer.proof = { ...ref, answerHash: digest(text), end };
     if (error) pointer.error = error;
     state.write(key, pointer);
@@ -338,6 +338,7 @@ export async function supervise(parent: Pane) {
     await verify();
     pid = await launchNative(tab, focus, job, assigned, spend);
     const launchedAt = Date.now();
+    let marked = false;
     let accepted = false;
     let settled = 0, failures = 0;
     let lastObserve = 0;
@@ -361,8 +362,12 @@ export async function supervise(parent: Pane) {
         await sleep(100);
         continue;
       }
+      // Herdr may bind the native session only after the first observation.
+      if (!marked && current.agent_session) {
+        sessionMarker('delegated', sessionBinding(current).id).claim(job.grant.root);
+        marked = true;
+      }
       if (!accepted) {
-        if (current.agent_session) sessionMarker('delegated', sessionBinding(current).id).claim();
         accepted = true;
         pointer.accepted = true;
         pointer.deadline = Date.now() + nativeTimings.leaseMs;

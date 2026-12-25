@@ -63,6 +63,8 @@ class Model(BaseHTTPRequestHandler):
             command = shlex.join([str(CLI), "run", "--task", task.replace("tree-", "leaf-")])
             if task == "tree-async":
                 command = 'mkdir leaf && cd leaf && ' + command + ' --async'
+        if task == "tree-review":
+            command = shlex.join([str(CLI), "run", "--kind", "codex", "--task", "Verify-" + uuid4().hex]) + " || :"
         if task == "finish-tree":
             lookup = "import json,sys; job, = json.load(sys.stdin); print(job['receipt'])"
             cli = shlex.quote(str(CLI))

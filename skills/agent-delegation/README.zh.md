@@ -15,7 +15,8 @@
 > **警告：** 在 Herdr 中，委派启动的 `claude`、`agy`、`codex` 默认附带免确认参数（`--dangerously-skip-permissions` / `--dangerously-bypass-approvals-and-sandbox`）。
 
 - 策略：`.agents/agent-delegation.json`（[configure.md](references/configure.md)），项目覆盖全局。
-- 配置中的 harness（含 `"claude": {}`）即预授权跨调用；未配置须传 `--user-requested`。
+- 在 Herdr 中，配置中的 harness（含 `"claude": {}`）即预授权。用户明确要求 Claude 审核时，根会话可先执行 `grant --kind claude` 再委派 Pi，也可在首次直接调用 Claude 时传 `--user-requested`。
+- 根会话和全部子会话共享会话授权，唤醒和 `ask` 后仍有效，直至撤销。用途限制由模型遵守，脚本不隔离任务。每次派发仍检查当前目录的模型白名单。
 - 限定在当前工作区（Herdr 的 `parent.workspace_id`）。勿注入编辑器、代点确认或重发状态不明任务，请在同一父会话与目录查 `pending`。
 - 有草稿（`draft_present`）的 Pi 标签页保留至草稿清空。
 
@@ -63,7 +64,8 @@ flowchart LR
 - `"$DELEGATE" collect RECEIPT... [--keep]` — 查收异步或超时任务的回复。
 - `"$DELEGATE" ask RECEIPT --task TEXT` — 追问自动回收的 Pi、Claude 或 agy 会话（24 小时内），也可追问驻留的 Pi。
 - `"$DELEGATE" close RECEIPT` — 关闭驻留的 Pi 会话。
-- `"$DELEGATE" revoke --kind NAME` — 撤销当前会话的跨 harness 授权。
+- `"$DELEGATE" grant --kind NAME` — 预登记用户授权，不启动模型（仅 Herdr 根会话）。
+- `"$DELEGATE" revoke --kind NAME` — 对整条委派链撤销该授权，包括配置授权，不中断已提交的任务（仅 Herdr 根会话）。
 
 </details>
 

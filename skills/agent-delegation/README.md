@@ -15,7 +15,8 @@ Delegate tasks to interactive coding agents in [Herdr](references/herdr.md) or [
 > **Warning:** In Herdr, delegated `claude`, `agy`, and `codex` start with permission bypass flags (`--dangerously-skip-permissions` / `--dangerously-bypass-approvals-and-sandbox`).
 
 - Policy: `.agents/agent-delegation.json` ([configure.md](references/configure.md)); project overrides global.
-- Any configured harness (even `"claude": {}`) pre-authorizes cross-harness dispatch; unconfigured ones need `--user-requested`.
+- In Herdr, configured harnesses (even `"claude": {}`) are pre-authorized. If the user requests Claude, the root can run `grant --kind claude` before delegating to Pi, or use `--user-requested` on its first direct Claude run.
+- Session grants cover all descendants until revoked, including after wake and `ask`. Agents must follow any limits on purpose; the CLI does not isolate tasks. The dispatch directory's model allowlist still applies.
 - Runs stay in the caller's workspace (`parent.workspace_id` in Herdr). Never inject into editors, approve dialogs, or resubmit uncertain delivery—check `pending` from the same parent and directory.
 - Pi tabs with drafts (`draft_present`) stay open until cleared.
 
@@ -63,7 +64,8 @@ Use the same parent pane and working directory for receipt commands:
 - `"$DELEGATE" collect RECEIPT... [--keep]` — fetch replies from async or timed-out runs.
 - `"$DELEGATE" ask RECEIPT --task TEXT` — follow up on auto-closed Pi, Claude or agy sessions (within 24h), or a kept Pi session.
 - `"$DELEGATE" close RECEIPT` — close a kept Pi session.
-- `"$DELEGATE" revoke --kind NAME` — clear a session-level cross-harness grant.
+- `"$DELEGATE" grant --kind NAME` — register the user's authorization without starting a model (Herdr root only).
+- `"$DELEGATE" revoke --kind NAME` — block future use of that grant, including configured access, for the session tree (Herdr root only). Already submitted work continues.
 
 </details>
 

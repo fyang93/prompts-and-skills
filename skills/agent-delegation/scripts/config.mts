@@ -3,8 +3,8 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { digest, sessionGrants, sessionMarker } from './state.mts';
-import { nativeTargets, parentKind, sessionBinding, type RequestPane } from './parent.mts';
+import { digest, sessionGrants, sessionMarker, type RootSession } from './state.mts';
+import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
 
 type Resources = Record<string, { models?: string[]; error?: string }>;
 type Config = { harnesses?: Resources };
@@ -107,20 +107,24 @@ export async function activeConfiguration(requested?: string) {
   return config;
 }
 
-export type Grant = { pane: string; owner: string; cross?: boolean; issue?: boolean; gen?: number };
+export type Grant = { pane: string; owner: string; root: RootSession | null; cross?: boolean; issue?: boolean; gen?: number };
 export type Dispatch = { kind: string; task: string; model?: string; grant: Grant };
 
-function canAttest(parent: RequestPane) {
-  const ref = parent.agent_session;
-  if (!ref || Object.hasOwn(parent.tokens ?? {}, 'hd_parent')) return false;
-  const { id } = sessionBinding(parent);
-  return !sessionMarker('delegated', id).exists() &&
-    (id === ref.value || !sessionMarker('delegated', ref.value).exists());
+function authority(parent: RequestPane) {
+  const { agent, id } = sessionBinding(parent);
+  const value = parent.agent_session!.value;
+  let binding = sessionMarker('delegated', id).binding();
+  if (binding === undefined && id !== value) binding = sessionMarker('delegated', value).binding();
+  const delegated = binding !== undefined || Object.hasOwn(parent.tokens ?? {}, 'hd_parent');
+  return { caller: agent, delegated, root: delegated ? binding ?? null : { agent, id } };
 }
 
-function grantKey(parent: RequestPane, kind: string) {
-  const { agent, id } = sessionBinding(parent);
+function grantKey({ agent, id }: RootSession, kind: string) {
   return digest(JSON.stringify([agent, id, kind]));
+}
+
+function checkTarget(kind: string) {
+  if (kind !== 'pi' && !nativeTargets.has(kind)) throw Error('interactive_adapter_required');
 }
 
 function readGrant(key: string): { active: boolean; gen: number } {
@@ -130,35 +134,37 @@ function readGrant(key: string): { active: boolean; gen: number } {
   return { active: saved.active !== false, gen };
 }
 
-export function revokeGrant(kind: string, parent: RequestPane) {
-  if (kind !== 'pi' && !nativeTargets.has(kind)) throw Error('interactive_adapter_required');
-  const key = grantKey(parent, kind);
+export function setSessionGrant(kind: string, parent: RequestPane, active: boolean) {
+  checkTarget(kind);
+  const { delegated, root } = authority(parent);
+  if (delegated || !root) throw Error('root_session_required');
+  const key = grantKey(root, kind);
   const current = readGrant(key);
-  sessionGrants.write(key, { active: false, gen: current.gen + 1 });
-  return { status: current.active ? 'revoked' : 'none', kind };
+  sessionGrants.write(key, { active, gen: active ? current.gen : current.gen + 1 });
+  return { status: active ? 'granted' : current.active ? 'revoked' : 'none', kind };
 }
 
 export function authorize(kind: string, requested: string | undefined, parent: RequestPane,
   explicitTask?: string, harnesses = configuration().harnesses): { model?: string; grant: Grant } {
-  if (kind !== 'pi' && !nativeTargets.has(kind)) throw Error('interactive_adapter_required');
-  const caller = parentKind(parent);
+  checkTarget(kind);
+  const { caller, delegated, root } = authority(parent);
   const cross = caller !== kind;
   if (!cross && explicitTask !== undefined) throw Error('invalid_user_request');
 
-  const configured = Object.hasOwn(harnesses, kind);
-
-  let issue = false;
-  let gen: number | undefined;
-  if (cross) {
-    const explicit = !!explicitTask?.trim();
-    const denied = explicit ? 'user_request_unconfirmed' : 'user_request_required';
-    if (!canAttest(parent)) throw Error(denied);
-    const saved = readGrant(grantKey(parent, kind));
-    gen = saved.gen;
-    const preauthorized = configured && saved.gen === 0;
-    if (!saved.active && !preauthorized) {
-      if (!explicit) throw Error(denied);
-      issue = true;
+  const { source, value, kind: type } = parent.agent_session!;
+  const owner = digest(JSON.stringify([caller, source, type, value]));
+  const grant: Grant = { pane: parent.pane_id, owner, root };
+  if (cross) grant.cross = true;
+  // A Claude child of Pi cannot keep launching Claude after the root revokes it.
+  if (cross || (root && root.agent !== kind)) {
+    if (!root) throw Error('delegation_root_unknown');
+    const saved = readGrant(grantKey(root, kind));
+    grant.gen = saved.gen;
+    const configured = Object.hasOwn(harnesses, kind) && saved.gen === 0;
+    if (!saved.active && !configured) {
+      if (delegated) throw Error(saved.gen ? 'root_grant_revoked' : 'root_grant_required');
+      if (!explicitTask?.trim()) throw Error('user_request_required');
+      grant.issue = true;
     }
   }
 
@@ -169,15 +175,12 @@ export function authorize(kind: string, requested: string | undefined, parent: R
     throw Error('model_not_allowed');
   }
   const selected = requested ?? allowed?.[0];
-  const { source, value, kind: type } = parent.agent_session!;
-  const owner = digest(JSON.stringify([caller, source, type, value]));
-  const grant: Grant = { pane: parent.pane_id, owner };
-  if (cross) {
-    grant.cross = true;
-    grant.gen = gen;
-    if (issue) grant.issue = true;
-  }
   return { model: selected, grant };
+}
+
+export function sameGrant(a: Grant, b: Grant) {
+  return a.pane === b.pane && a.owner === b.owner && a.cross === b.cross && a.gen === b.gen &&
+    a.root?.agent === b.root?.agent && a.root?.id === b.root?.id;
 }
 
 // Re-read the caller before submission, then persist session-scoped cross-harness authorization.
@@ -187,11 +190,11 @@ export async function confirmGrant(job: Dispatch, herdr: <T>(...args: string[]) 
   try {
     ({ pane } = await herdr<{ pane: RequestPane }>('pane', 'get', grant.pane));
     const next = authorize(kind, selected, pane, grant.issue ? task : undefined);
-    if (next.model !== selected || next.grant.pane !== grant.pane ||
-        next.grant.owner !== grant.owner || !!next.grant.cross !== !!grant.cross ||
-        (grant.issue && next.grant.gen !== grant.gen)) throw Error();
+    if (next.model !== selected || !sameGrant(next.grant, grant)) throw Error();
+    if (next.grant.issue && submit) {
+      sessionGrants.write(grantKey(next.grant.root!, kind), { active: true, gen: next.grant.gen });
+    }
   } catch { throw Error('authorization_changed'); }
-  if (grant.issue && submit) sessionGrants.write(grantKey(pane, kind), { active: true, gen: grant.gen ?? 0 });
 }
 
 export function resourceHelp(resources: Resources, parent?: RequestPane, tern = false) {
@@ -199,11 +202,12 @@ export function resourceHelp(resources: Resources, parent?: RequestPane, tern = 
     ? 'Tern shortcut: Pi → Pi. Other workflows: references/tern.md or tern COMMAND --help.'
     : 'Herdr: defaults to caller’s harness. Only beyond this shortcut: herdr --skill.'];
   if (!tern) lines.push('One-shot Claude: no background Bash or subagents; shell commands stop at timeout. --keep leaves Claude settings unchanged.');
-  if (!tern && (!parent || canAttest(parent))) lines.push(
-    'Configured harnesses in agent-delegation.json are pre-authorized for cross-harness dispatch in non-delegated sessions.',
-    'For an unconfigured harness explicitly requested by the user (valid for this session until revoked):',
+  if (!tern && (!parent?.agent_session || !authority(parent).delegated)) lines.push(
+    'Configured harnesses are pre-authorized. For a harness explicitly requested by the user, register once for this session and its descendants:',
+    '  grant --kind NAME  (before delegating; starts no model), or on first direct use:',
     '  run --user-requested --kind <pi|' + [...nativeTargets].join('|') + '> --task TEXT',
-    'Reuse the same target without --user-requested. Revoke for this session: revoke --kind NAME.');
+    'Reuse without --user-requested. Revoke for the whole session: revoke --kind NAME.');
+  else if (!tern) lines.push('Use existing root grants without extra flags. Report missing grants to the parent, not the user.');
   const configured = Object.entries(resources).filter(([kind, { models }]) => models && (!tern || kind === 'pi'));
   for (const [kind, { models, error }] of configured) {
     if (error) lines.push(kind + ': ' + error);

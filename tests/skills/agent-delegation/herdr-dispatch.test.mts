@@ -166,13 +166,25 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   writeFileSync(join(cwd, 'parent'), JSON.stringify(origParent));
   assert.equal((await run('agy', '--user-requested')).reason, 'agent_blocked');
   assert.equal((await run('claude', '--user-requested')).reason, 'agent_blocked');
+  const calls = () => readFileSync(join(cwd, 'calls'), 'utf8').match(/tab create/g)?.length;
+  const started = calls();
+  assert.match(help, /grant --kind NAME/);
+  assert.deepEqual(JSON.parse(await call(0, 'grant', '--kind', 'codex')), { status: 'granted', kind: 'codex' });
+  assert.equal(JSON.parse(await call(1, 'grant', '--kind', 'other')).reason, 'interactive_adapter_required');
+  assert.equal(JSON.parse(await call(1, 'grant', '--kind', 'claude', '--task', 'x')).reason, 'invalid_grant');
+  assert.equal(calls(), started);
+  assert.equal((await run('codex')).reason, 'native_turn_unconfirmed');
+  assert.equal(calls(), started! + 1);
   const child = JSON.parse(readFileSync(join(cwd, 'parent'), 'utf8'));
   child.pane.tokens = { hd_parent: 'outer' };
   writeFileSync(join(cwd, 'parent'), JSON.stringify(child));
   writeFileSync(path, turn('delegated'));
-  assert.doesNotMatch(await call(0, '--help'), /--user-requested/);
-  assert.equal((await run('claude')).reason, 'user_request_required');
-  assert.equal((await run('agy', '--user-requested')).reason, 'user_request_unconfirmed');
+  assert.doesNotMatch(await call(0, '--help'), /--user-requested|grant --kind|revoke --kind/);
+  for (const command of ['grant', 'revoke']) {
+    assert.equal(JSON.parse(await call(1, command, '--kind', 'agy')).reason, 'root_session_required');
+  }
+  assert.equal((await run('claude')).reason, 'delegation_root_unknown');
+  assert.equal((await run('agy', '--user-requested')).reason, 'delegation_root_unknown');
   assert.equal(readFileSync(join(cwd, 'prompts'), 'utf8').split('\n').at(-2), 'review-claude');
 
   // Default routing follows the actual caller, even inside a cross-harness delegation.
@@ -199,11 +211,11 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   subscription = 'lost';
   assert.equal(JSON.parse(await call(1, 'run', '--task', 'no observation')).reason, 'focus_unavailable');
   assert.doesNotMatch(readFileSync(join(cwd, 'calls'), 'utf8').slice(afterVisit.length), /tab create/);
-  assert.equal((await run('pi')).reason, 'user_request_required');
-  assert.equal((await run('agy')).reason, 'user_request_required');
-  assert.equal((await run('pi', '--user-requested')).reason, 'user_request_unconfirmed');
+  assert.equal((await run('pi')).reason, 'delegation_root_unknown');
+  assert.equal((await run('agy')).reason, 'delegation_root_unknown');
+  assert.equal((await run('pi', '--user-requested')).reason, 'delegation_root_unknown');
   const receipt = 'agent.pi.p0-' + 'a'.repeat(24) + '.' + 'b'.repeat(24);
-  assert.equal(JSON.parse(await call(1, 'ask', receipt, '--task', 'new turn')).reason, 'user_request_required');
+  assert.equal(JSON.parse(await call(1, 'ask', receipt, '--task', 'new turn')).reason, 'delegation_root_unknown');
   const tabs = readFileSync(join(cwd, 'calls'), 'utf8').match(/tab create/g)?.length;
   delete child.pane.agent_session;
   writeFileSync(join(cwd, 'parent'), JSON.stringify(child));

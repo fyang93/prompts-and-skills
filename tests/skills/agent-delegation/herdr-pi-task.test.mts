@@ -84,7 +84,7 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
       },
     };
     const { receipt } = await submit(host, { name, task: 'task', model: 'p/m', native: [], keep: name === 'resident' },
-      'workspace', { pane: 'parent', owner: 'owner', cross: true }, async () => {});
+      'workspace', { pane: 'parent', owner: 'owner', root: { agent: 'claude', id: 'root' }, cross: true }, async () => {});
     const answer = await replay(receipt, true);
     assert.equal(answer.status, reason ? 'unconfirmed' : 'result_candidate');
     assert.equal(answer.cleanup, kept ? 'kept' : 'closed');
@@ -97,7 +97,7 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
     if (!reason) {
       const prior = pointer(receipt);
       const ask = () => submit(host, { name, model: 'p/m', receipt, native: [], task: 'next' },
-        'workspace', { pane: 'parent', owner: 'owner' }, async () => {});
+        'workspace', { pane: 'parent', owner: 'owner', root: { agent: 'claude', id: 'root' } }, async () => {});
       await assert.rejects(ask(), /reply_uncollected/);
       if (kept) {
         await assert.rejects(collect(host, receipt, false, true), /reply_uncollected/);

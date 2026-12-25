@@ -193,7 +193,7 @@ def native_caller(hd, root, cwd, kind, kept, task):
         return child
     finally:
         code, denied = run("--kind", "pi")
-        if code != 1 or denied.get("reason") != "user_request_required" or denied.get("pane"):
+        if code != 1 or denied.get("reason") != "root_grant_required" or denied.get("pane"):
             raise RuntimeError(f"{kind}: unauthorized Pi dispatch not rejected")
 
 

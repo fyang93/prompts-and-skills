@@ -207,7 +207,7 @@ export async function submit(host: PiTerminal, job: Submission, session: string,
     const hash = digest(JSON.stringify([grant, target, path, anchor, model])).slice(0, 24);
     const receipt = [name, 'pi', anchor, hash, model && Buffer.from(model).toString('base64url')].filter(Boolean).join('.');
     pending = { receipt, path, target: { pane, name, anchor, model }, pi: target, resume, cleanup: 'pending' };
-    sessionMarker('delegated', path).claim();
+    sessionMarker('delegated', path).claim(grant.root);
     remember(pending);
     await confirm();
     check(piSize(path) === size && (!prior || stamp(path) === prior.resume?.stamp), 'session_changed');

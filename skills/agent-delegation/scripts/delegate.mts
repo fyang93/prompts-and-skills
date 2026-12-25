@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { parentState } from './state.mts';
 import { nativeTargets, parentKind } from './parent.mts';
-import { activeConfiguration, authorize, configuration, confirmGrant, piNeedsTrustFallback, resourceHelp, revokeGrant, type Grant } from './config.mts';
+import { activeConfiguration, authorize, configuration, confirmGrant, piNeedsTrustFallback, resourceHelp, sameGrant, setSessionGrant, type Grant } from './config.mts';
 import { acknowledge, bindParent, pointer, recovered } from './pi-recovery.mts';
 import { collect, dispatch, submit } from './pi-task.mts';
 import { herdr, herdrParent, herdrTerminal, type Pane } from './herdr.mts';
@@ -19,7 +19,6 @@ Pi run/batch: choose --thinking ${thinkingLevels.join('|')} for the task, or omi
 ask RECEIPT --task TEXT  (latest collected receipt; auto-closed Pi or Herdr Claude/agy within 24h; kept Pi)
 close RECEIPT  (kept Pi only)
 pending | collect RECEIPT... [--keep]  (same parent + directory)
-revoke --kind NAME  (clear session cross-harness grant)
 --async, or a sync wait that runs out, returns submitted (with wake: true|false). If wake is true, wait for event then run pending/collect; otherwise collect later.
 Do not set a short timeout on synchronous run (stderr prints receipt= once the pane opens).
 --keep: only on explicit request. Public titles; no secrets.
@@ -67,7 +66,7 @@ async function main() {
     check(expected && Array.isArray(argv) && argv.every(s => typeof s === 'string'), 'invalid_command');
   }
   if (argv[0] === 'config' && argv.length === 1) return activeConfiguration();
-  if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'close', 'revoke'].includes(argv[0]))) {
+  if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'close', 'grant', 'revoke'].includes(argv[0]))) {
     const { harnesses } = await activeConfiguration();
     const parent = process.env.HERDR_PANE_ID ? await herdrParent().catch(() => undefined) : undefined;
     const options = argv[1] ? '\nPi run: --name NAME; run/batch: -- PI_ARGS (e.g. --tools read --no-mcp).' : '';
@@ -85,7 +84,7 @@ async function main() {
       'user-requested': { type: 'boolean' }, kind: { type: 'string' }, model: { type: 'string' }, label: { type: 'string', multiple: true },
     },
   });
-  check(supervising || ['batch', 'run', 'collect', 'ask', 'close', 'pending', 'revoke'].includes(command), 'invalid_command');
+  check(supervising || ['batch', 'run', 'collect', 'ask', 'close', 'pending', 'grant', 'revoke'].includes(command), 'invalid_command');
   check(!worker || ['batch', 'run', 'ask'].includes(command), 'invalid_command');
   const parent: Pane = await (inTern ? ternParent() : herdrParent());
   const session = parent.agent_session?.value;
@@ -95,9 +94,10 @@ async function main() {
     const { supervise } = await import('./native.mts');
     return supervise(parent);
   }
-  if (command === 'revoke') {
-    check(token === undefined && !native.length && Object.keys(values).length === 1 && typeof values.kind === 'string', 'invalid_revoke');
-    return revokeGrant(values.kind, parent);
+  if (command === 'grant' || command === 'revoke') {
+    check(!inTern, 'not_wrapped');
+    check(token === undefined && !native.length && Object.keys(values).length === 1 && typeof values.kind === 'string', 'invalid_' + command);
+    return setSessionGrant(values.kind, parent, command === 'grant');
   }
   if (command === 'pending') {
     check(token === undefined && !native.length && !Object.keys(values).length, 'invalid_pending');
@@ -127,8 +127,7 @@ async function main() {
   async function send(task: string, name: string, grant: Grant, model?: string, receipt?: string,
     title?: string, options: string[] = [], models?: string[]) {
     try {
-      check(expected && expected.pane === grant.pane && expected.owner === grant.owner &&
-        !!expected.cross === !!grant.cross, 'authorization_changed');
+      check(expected && sameGrant(expected, grant), 'authorization_changed');
       const args = [...options];
       if (piNeedsTrustFallback()) args.unshift('--no-approve');
       if (model) args.unshift('--model', model);
@@ -138,8 +137,7 @@ async function main() {
           if (!inTern) return confirmGrant({ task, model, kind: 'pi', grant }, herdr, true);
           const current = await ternParent();
           const policy = authorize('pi', model, current);
-          check(!grant.cross && policy.model === model && grant.pane === current.pane_id &&
-            policy.grant.owner === grant.owner, 'authorization_changed');
+          check(!grant.cross && policy.model === model && sameGrant(policy.grant, grant), 'authorization_changed');
         });
     } catch (error) { return failure(error, { receipt }); }
   }

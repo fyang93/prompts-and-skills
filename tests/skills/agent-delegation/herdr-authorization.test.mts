@@ -15,7 +15,8 @@ let parent: { pane_id: string; agent: string; tokens?: Record<string, string>;
 let authorize: typeof import('../../../skills/agent-delegation/scripts/config.mts').authorize;
 let configuration: typeof import('../../../skills/agent-delegation/scripts/config.mts').configuration;
 let confirmGrant: typeof import('../../../skills/agent-delegation/scripts/config.mts').confirmGrant;
-let revokeGrant: typeof import('../../../skills/agent-delegation/scripts/config.mts').revokeGrant;
+let setSessionGrant: typeof import('../../../skills/agent-delegation/scripts/config.mts').setSessionGrant;
+const revokeGrant = (kind: string, pane: typeof parent) => setSessionGrant(kind, pane, false);
 let resourceHelp: typeof import('../../../skills/agent-delegation/scripts/config.mts').resourceHelp;
 let piNeedsTrustFallback: typeof import('../../../skills/agent-delegation/scripts/config.mts').piNeedsTrustFallback;
 let sessionMarker: typeof import('../../../skills/agent-delegation/scripts/state.mts').sessionMarker;
@@ -37,7 +38,7 @@ before(async () => {
   writeFileSync(path, '');
   process.env.HOME = home;
   process.chdir(cwd);
-  ({ authorize, configuration, confirmGrant, revokeGrant, resourceHelp, piNeedsTrustFallback } =
+  ({ authorize, configuration, confirmGrant, setSessionGrant, resourceHelp, piNeedsTrustFallback } =
     await import('../../../skills/agent-delegation/scripts/config.mts'));
   ({ sessionMarker } = await import('../../../skills/agent-delegation/scripts/state.mts'));
 });
@@ -91,11 +92,70 @@ test('revoke during an in-flight first authorization prevents launch and grant p
   assert.throws(() => authorize('claude', undefined, parent), /user_request_required/);
 });
 
-test('delegated children can re-delegate same harness but cannot attest cross-harness', () => {
+
+test('root grants follow the live delegation tree, not a pane, turn, directory or sibling root', async () => {
+  const makePi = (name: string) => {
+    const value = join(home, name + '.jsonl');
+    writeFileSync(value, '');
+    return { ...parent, pane_id: name, agent_session: { ...parent.agent_session, value } };
+  };
+  const child = makePi('child'), grandchild = makePi('grandchild'), unrelated = makePi('other');
+  const first = authorize('pi', undefined, parent);
+  sessionMarker('delegated', child.agent_session.value).claim(first.grant.root);
+  const second = authorize('pi', undefined, child);
+  sessionMarker('delegated', grandchild.agent_session.value).claim(second.grant.root);
+  assert.throws(() => once('claude', undefined, child), /root_grant_required/);
+  for (const active of [true, false]) {
+    assert.throws(() => setSessionGrant('claude', grandchild, active), /root_session_required/);
+  }
+  assert.deepEqual(setSessionGrant('claude', parent, true), { status: 'granted', kind: 'claude' });
+  assert.throws(() => authorize('claude', undefined, unrelated), /user_request_required/);
+  assert.throws(() => authorize('agy', undefined, child), /root_grant_required/);
+  const resumed = { ...grandchild, pane_id: 'after-wake', tokens: { hd_parent: 'new-pane' } };
+  const read = <T>() => Promise.resolve({ pane: resumed } as T);
+  const dispatch = () => ({ ...authorize('claude', 'sonnet', resumed), kind: 'claude', task: 'review' });
+  const job = dispatch();
+  await confirmGrant(job, read, true);
+  assert.equal(once('claude', undefined, child).grant.issue, undefined);
+  assert.equal(job.grant.root?.id, path);
+
+  const other = join(home, 'other-project');
+  mkdirSync(join(other, '.agents'), { recursive: true });
+  writeFileSync(join(other, '.agents', 'agent-delegation.json'), '{"harnesses":{"claude":{"models":["opus"]}}}');
+  process.chdir(other);
+  try {
+    assert.throws(dispatch, /model_not_allowed/);
+    assert.equal(authorize('claude', undefined, child).model, 'opus');
+    revokeGrant('claude', parent);
+    assert.throws(() => once('claude', 'opus', resumed), /root_grant_revoked/);
+  } finally { process.chdir(cwd); }
+  assert.throws(dispatch, /root_grant_revoked/);
+  setSessionGrant('claude', parent, true);
+  await assert.rejects(confirmGrant(job, read, true), /authorization_changed/);
+  await confirmGrant(dispatch(), read, true);
+});
+
+test('a native descendant uses the same grant record even for its own harness', async () => {
+  const id = '00000000-0000-4000-8000-000000000123';
+  const child = { pane_id: 'c', agent: 'claude',
+    agent_session: { agent: 'claude', source: 'herdr:claude', kind: 'path', value: join(home, id + '.jsonl') } };
+  const first = once('claude');
+  await confirmGrant({ ...first, kind: 'claude', task: 'review' }, <T>() => Promise.resolve({ pane: parent } as T), true);
+  sessionMarker('delegated', id).claim(first.grant.root);
+  assert.equal(authorize('claude', undefined, child).grant.cross, undefined);
+  writeFileSync(global, '{"harnesses":{"agy":{}}}');
+  assert.equal(authorize('agy', undefined, child).grant.issue, undefined);
+  revokeGrant('agy', parent);
+  assert.throws(() => authorize('agy', undefined, child), /root_grant_revoked/);
+  revokeGrant('claude', parent);
+  assert.throws(() => authorize('claude', undefined, child), /root_grant_revoked/);
+});
+
+test('token-only and old empty markers never become independent roots', () => {
   const childWithToken = { ...parent, tokens: { hd_parent: 'outer' } };
   assert.equal(authorize('pi', undefined, childWithToken).grant.cross, undefined);
-  assert.throws(() => once('agy', undefined, childWithToken), /user_request_unconfirmed/);
-  assert.throws(() => authorize('agy', undefined, childWithToken), /user_request_required/);
+  assert.throws(() => once('agy', undefined, childWithToken), /delegation_root_unknown/);
+  assert.throws(() => authorize('agy', undefined, childWithToken), /delegation_root_unknown/);
   assert.doesNotMatch(resourceHelp(configuration().harnesses, childWithToken), /--user-requested/);
 
   const markerSession = join(home, 'worker.jsonl');
@@ -103,7 +163,7 @@ test('delegated children can re-delegate same harness but cannot attest cross-ha
   const childWithMarker = { ...parent, agent_session: { ...parent.agent_session, value: markerSession } };
   sessionMarker('delegated', markerSession).claim();
   assert.equal(authorize('pi', undefined, childWithMarker).grant.cross, undefined);
-  assert.throws(() => once('agy', undefined, childWithMarker), /user_request_unconfirmed/);
+  assert.throws(() => once('agy', undefined, childWithMarker), /delegation_root_unknown/);
 });
 
 test('project config overrides global, global is fallback, first model is default', () => {
@@ -128,10 +188,10 @@ test('project config overrides global, global is fallback, first model is defaul
   assert.equal(authorize('agy', undefined, parent).model, 'g1');
   assert.equal(authorize('agy', undefined, parent).grant.issue, undefined);
 
-  // Delegated children still cannot cross-harness delegate even for configured harnesses.
+  // A token without a verified root cannot bypass a possible root revocation.
   const childWithToken = { ...parent, tokens: { hd_parent: 'outer' } };
-  assert.throws(() => authorize('agy', 'g1', childWithToken), /user_request_required/);
-  assert.throws(() => once('agy', 'g1', childWithToken), /user_request_unconfirmed/);
+  assert.throws(() => authorize('agy', 'g1', childWithToken), /delegation_root_unknown/);
+  assert.throws(() => once('agy', 'g1', childWithToken), /delegation_root_unknown/);
 
   // Revoking temporarily disables even a configured harness for the current session.
   assert.deepEqual(revokeGrant('agy', parent), { status: 'none', kind: 'agy' });

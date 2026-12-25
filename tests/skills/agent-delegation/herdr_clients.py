@@ -54,7 +54,7 @@ def clients(root):
     project = root / "empty"
     project.mkdir()
     (root / ".agents").mkdir()
-    (root / ".agents/agent-delegation.json").write_text('{"harnesses":{"codex":{},"opencode":{}}}')
+    (root / ".agents/agent-delegation.json").write_text('{"harnesses":{"opencode":{}}}')
     codex = root / ".codex"
     codex.mkdir()
     user = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
@@ -129,6 +129,20 @@ def exercise_pi():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             check_recursive(call, panes, panes())
+            # A real child Pi invokes the native CLI; the root never launches Codex.
+            before = panes()
+            assert call("grant", "--kind", "codex")["status"] == "granted" and panes() == before
+            review = call("run", "--task", "tree-review", "--", "--tools", "bash")
+            assert json.loads(review["result"])["result"] == "first-ok", review
+            second = call("ask", review["receipt"], "--task", "tree-review")
+            assert json.loads(second["result"])["result"] == "first-ok", second
+            assert call("revoke", "--kind", "codex")["status"] == "revoked"
+            denied = call("ask", second["receipt"], "--task", "tree-review")
+            assert json.loads(denied["result"])["reason"] == "root_grant_revoked", denied
+            call("grant", "--kind", "codex")
+            resumed = call("ask", denied["receipt"], "--task", "tree-review")
+            assert json.loads(resumed["result"])["result"] == "first-ok" and panes() == before, resumed
+            print("PASS: Pi → Pi → Codex root grant, ask, revoke and re-grant", flush=True)
             prior = set(agent.glob("sessions/*/*.jsonl"))
             first = call("run", "--task", "original")
             session, = set(agent.glob("sessions/*/*.jsonl")) - prior

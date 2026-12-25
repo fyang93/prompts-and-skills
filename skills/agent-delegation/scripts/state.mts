@@ -18,6 +18,8 @@ function available(dir: string, create = false) {
   return true;
 }
 
+export type RootSession = { agent: string; id: string };
+
 // Session markers follow a native session across pane/cwd changes. No prompt,
 // answer or reusable credential is written. Exclusive creation arbitrates races.
 export function sessionMarker(kind: 'delegated', identity: string) {
@@ -25,9 +27,18 @@ export function sessionMarker(kind: 'delegated', identity: string) {
   const path = join(root, name);
   return {
     exists: () => available(root) && !!lstatSync(path, { throwIfNoEntry: false }),
-    claim() {
+    // Absent = not marked; an old empty marker is delegated without a known root.
+    binding(): RootSession | null | undefined {
+      if (!this.exists()) return undefined;
+      const raw = readFileSync(path, 'utf8');
+      if (!raw) return null;
+      const saved = JSON.parse(raw);
+      if (typeof saved?.agent !== 'string' || typeof saved.id !== 'string') throw Error('invalid_session_marker');
+      return saved;
+    },
+    claim(binding: RootSession | null = null) {
       available(root, true);
-      try { writeFileSync(path, '', { flag: 'wx', mode: 0o600 }); }
+      try { writeFileSync(path, binding ? JSON.stringify(binding) : '', { flag: 'wx', mode: 0o600 }); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         return false;
