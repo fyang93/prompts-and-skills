@@ -68,6 +68,74 @@ test("workspace IPC binds a group sender to a live controller delivery, not work
   } finally { await workers.close(); await f.cleanup(); }
 });
 
+test("admin DM IPC binds the original DM, ignores forged and released deliveries and enables only admin workers", { timeout: 8000 }, async () => {
+  const f = await fixture({ PI_LARK_ADMIN_DM: "inherited" });
+  const seen: string[] = [];
+  const workers = new HerdrWorkers({ ...f.options, adminId: "ou_owner", onRequest: async (key, request) => {
+    if (request.action === "admin-dm") seen.push([key, request.senderId, request.chatId, request.preview].join("/"));
+    return { ok: true, text: "ok" };
+  } });
+  try {
+    for (const key of ["ou_owner", "ou_guest", "group:oc_group"]) {
+      const worker = await workers.open(key);
+      let finish!: () => void;
+      const done = new Promise<void>(resolve => { finish = resolve; });
+      const group = key.startsWith("group:");
+      await worker.run("ADMIN-DM", e => { if (e.type === "done") finish(); }, undefined,
+        { userId: group ? "ou_owner" : key, chatId: "original", chatType: group ? "group" : "p2p" });
+      await done;
+    }
+    assert.deepEqual(seen, ["ou_owner/ou_owner/original/1", "ou_guest/ou_guest/original/disabled"]);
+  } finally { await workers.close(); await f.cleanup(); }
+});
+
+test("reply IPC ignores forged destinations and rejects automatic-turn text and stale senders", { timeout: 6000 }, async () => {
+  const f = await fixture(), seen: unknown[] = [];
+  const workers = new HerdrWorkers({ ...f.options, onRequest: async (key, request) => {
+    seen.push({ key, ...request }); return { ok: true, text: "sent" };
+  } });
+  try {
+    const worker = await workers.open("group:oc_room");
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    await worker.run("REPLY", e => { if (e.type === "done") finish(); }, undefined,
+      { userId: "member", chatId: "oc_room", chatType: "group" });
+    await done;
+    assert.deepEqual(seen, [
+      { key: "group:oc_room", action: "reply", senderId: "member", path: "f", name: undefined, text: undefined },
+      { key: "group:oc_room", action: "reply", senderId: undefined, path: "p", name: undefined, text: "done" },
+    ]);
+  } finally { await workers.close(); await f.cleanup(); }
+});
+
+test("a deferred reply checks the original admin DM once, never a newer delivery; stop cancels it", { timeout: 8000 }, async t => {
+  const f = await fixture();
+  const seen: unknown[] = [];
+  const workers = new HerdrWorkers({ ...f.options, adminId: "owner", onRequest: async (_, request) => {
+    seen.push(request);
+    return { ok: true, text: "" };
+  } });
+  try {
+    const worker = await workers.open("owner");
+    async function run(text: string) {
+      let finish!: () => void;
+      const done = new Promise<void>(resolve => { finish = resolve; });
+      await worker.run(text, e => { if (e.type === "done") finish(); }, undefined,
+        { userId: "owner", chatId: text === "DEFER" ? "original" : "other", chatType: "p2p" });
+      await done;
+    }
+    await run("DEFER"); await run("RESUME");
+    assert.deepEqual(seen, [], "a grant cannot enable automatic forwarding");
+    await run("DEFER"); await worker.interrupt!(); await run("RETURN");
+    assert.equal(seen.length, 0);
+    await run("DEFER"); await run("RETURN");
+    assert.deepEqual(seen, [{ action: "admin-dm", senderId: "owner", chatId: "original", replyText: "result" }]);
+    t.mock.timers.enable({ apis: ["Date"] });
+    await run("DEFER"); t.mock.timers.tick(30 * 60_000); await run("RETURN");
+    assert.equal(seen.length, 1);
+  } finally { await workers.close(); await f.cleanup(); }
+});
+
 test("model choices persist in native Pi history, including before the first prompt", { timeout: 10000 }, async () => {
   const f = await fixture(), chosen = { provider: "p", id: "chosen" };
   const options = { ...f.options, model: { provider: "p", id: "default" } };

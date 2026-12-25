@@ -32,13 +32,38 @@ if (process.argv[2] === "--child") {
         id: message.id, parentId: leaf.type === "session" ? null : leaf.id, timestamp: new Date().toISOString(),
         content: message.text, display: true }) + "\n");
       send({ type: "accepted", id: message.id });
-      if (message.text === "WORKSPACE") {
-        const request = { type: "request", action: "workspace", senderId: "ou_admin", args: ["docs", "--help"] };
+      if (message.text === "WORKSPACE" || message.text === "ADMIN-DM") {
+        const request = { type: "request", action: message.text.toLowerCase(), senderId: "ou_admin", chatId: "fake",
+          preview: config.env.PI_LARK_ADMIN_DM ?? "disabled", args: ["docs", "--help"] };
         send({ ...request, id: "forged", deliveryId: "unknown" });
         send({ ...request, id: "real", deliveryId: message.id });
         send({ type: "release", id: message.id });
         send({ ...request, id: "replay", deliveryId: message.id });
         send({ type: "done", text: "workspace test" });
+        continue;
+      }
+      if (["DEFER", "RESUME", "RETURN"].includes(message.text)) {
+        const token = "a".repeat(32);
+        if (message.text === "DEFER") {
+          send({ type: "defer", id: token, deliveryId: message.id });
+          send({ type: "release", id: message.id });
+          send({ type: "defer", id: "b".repeat(32), deliveryId: message.id });
+        } else {
+          for (const [id, key] of [["forged", "b".repeat(32)], ["once", token], ["replay", token]]) {
+            send({ type: "request", id, action: "resume", token: key, deliveryId: message.id, chatId: "fake", text: message.text === "RETURN" ? "result" : undefined });
+          }
+        }
+        send({ type: "done", text: message.text });
+        continue;
+      }
+      if (message.text === "REPLY") {
+        const req = { type: "request", action: "reply", senderId: "forged", chatId: "wrong" };
+        send({ ...req, id: "dual", deliveryId: message.id, text: "not during auto" });
+        send({ ...req, id: "file", deliveryId: message.id, path: "f" });
+        send({ type: "release", id: message.id });
+        send({ ...req, id: "stale", deliveryId: message.id, path: "stale" });
+        send({ ...req, id: "later", text: "done", path: "p" });
+        send({ type: "done", text: message.text });
         continue;
       }
       if (message.text === "NO_OUTPUT") continue;

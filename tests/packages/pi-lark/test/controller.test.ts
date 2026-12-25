@@ -429,7 +429,7 @@ test("quoted files are prepared only after authorization and their cache paths r
 test("mention-only replies resolve quotes after authorization before rejecting empty text", async () => {
   const { dir, config } = await fixture("lark-empty-quote-");
   const transport = new FakeTransport();
-  const prepared: string[] = [], prompts: string[] = [];
+  const prepared: string[] = [], prompts: string[] = [], origins: (string | undefined)[] = [];
   (transport as BotTransport).prepareMessage = async (message) => {
     prepared.push(message.id);
     if (message.id === "quote") return { ...message, quotedText: "请解释这段代码" };
@@ -439,7 +439,7 @@ test("mention-only replies resolve quotes after authorization before rejecting e
     return message;
   };
   const bot = new BotController({ config, stateDir: dir, transport,
-    workers: { async open() { return { async run(text) { prompts.push(text); }, async close() {} }; }, async close() {} } });
+    workers: { async open() { return { async run(text, _emit, _signal, _sender, userText) { prompts.push(text); origins.push(userText); }, async close() {} }; }, async close() {} } });
   try {
     await bot.start();
     for (const id of ["quote", "file", "empty", "unavailable", "no-parent", "denied"]) {
@@ -450,6 +450,7 @@ test("mention-only replies resolve quotes after authorization before rejecting e
     await bot.drain();
     assert.deepEqual(prepared, ["quote", "file", "empty", "unavailable"]);
     assert.equal(prompts.length, 2);
+    assert.deepEqual(origins, ["", ""]);
     assert.equal(prompts[0], "Quote:\n请解释这段代码");
     assert.match(prompts[1]!, /\/private\/cache\/report\.csv/);
     assert(prompts.every((text) => !text.includes("(empty)")));
@@ -582,6 +583,7 @@ test("/stop bypasses a full FIFO, checks authorization, isolates chats and never
     assert.equal(calls.length, 21, "only the active group turn stops; queued messages still run");
     assert.equal(calls.filter((s) => s.endsWith("|first")).length, 1);
     assert.equal(bot.status.queued, 0, "handoff accounting is released");
+    assert.equal((await bot.handleWorkerRequest("group:oc_room", { action: "reply", text: "late" })).ok, false);
     await bot.receive({ ...msg("idle-stop"), text: "/stop" }); await bot.drain();
     assert(transport.sends.some((s) => s.reply === "idle-stop" && s.text === "当前没有会话。"));
     assert.deepEqual(errors, []);
@@ -905,13 +907,118 @@ test("file delivery is routed to the originating chat and reports failures witho
   try {
     await bot.start();
     await bot.receive({ ...msg("input", "ou_a"), chatId: "oc_user" }); await bot.drain();
-    const sent = await bot.handleWorkerRequest("ou_a", { action: "send-file", path: "/tmp/result.xlsx", name: "result.xlsx" });
+    const sent = await bot.handleWorkerRequest("ou_a", { action: "reply", path: "/tmp/result.xlsx", name: "result.xlsx" });
     assert.deepEqual(files, [{ chat: "oc_user", path: "/tmp/result.xlsx", name: "result.xlsx" }]);
     assert.equal(sent.ok, true);
     transport.sendFile = async () => { throw new Error("upload failed"); };
-    const failed = await bot.handleWorkerRequest("ou_a", { action: "send-file", path: "/tmp/result.xlsx" });
+    const failed = await bot.handleWorkerRequest("ou_a", { action: "reply", path: "/tmp/result.xlsx" });
     assert.equal(failed.ok, false);
     assert.equal(files.length, 1, "failed sends are not retried");
+  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("reply uses only the authorized bound chat, with independent file/text outcomes and no fallback", async () => {
+  const { dir, config } = await fixture("lark-reply-", { pushTarget: teamTarget });
+  const transport = new FakeTransport(), files: string[] = [];
+  const bot = new BotController({ config, stateDir: dir, transport, workers: {
+    async open() { return { async run() {}, async close() {} }; }, async close() {}, async reset() {},
+  } });
+  const ask = async (text: string) => { await bot.receive(msg(text)); await bot.drain(); };
+  const reply = (text = "result") => bot.handleWorkerRequest("ou_a", { action: "reply", text });
+  const both = () => bot.handleWorkerRequest("ou_a", { action: "reply", path: "report", text: "delivered" });
+  try {
+    await bot.start();
+    assert.equal((await reply()).ok, false);
+    await ask("first");
+    assert.equal((await reply()).ok, true);
+    assert.deepEqual(transport.sends.map(s => [s.chat, s.text]), [["chat_ou_a", "result"]]);
+    assert.equal((await reply("x".repeat(12001))).ok, false);
+    transport.sendFile = async chat => { files.push(chat); return "file"; };
+    assert.equal((await both()).ok, true);
+    const send = transport.send;
+    transport.send = async () => { throw new Error("ambiguous"); };
+    assert.match((await both()).text, /文件已发送.*文字未能确认.*勿自动重发/);
+    transport.send = send;
+    assert.deepEqual(files, ["chat_ou_a", "chat_ou_a"]);
+    transport.sendFile = async () => { throw new Error("upload failed"); };
+    assert.match((await both()).text, /文字未发送/);
+    assert.equal(transport.sends.length, 2);
+    for (const cmd of ["/stop", "/new"]) {
+      await ask(cmd);
+      assert.equal((await reply()).ok, false);
+      await ask("after " + cmd);
+      assert.equal((await reply()).ok, true);
+    }
+    const file = join(dir, "config.json");
+    await writePrivateJson(file, { ...config, allowlist: [] });
+    assert.equal((await reply()).ok, false);
+    await writePrivateJson(file, config);
+    assert.equal((await reply()).ok, false, "regrant alone is not a fresh input");
+    assert(transport.sends.every(s => s.chat === "chat_ou_a"));
+  } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+});
+
+for (const wholeGroup of [false, true]) {
+  test(`a second group speaker does not interrupt an upload or suppress another member's reply (group grant: ${wholeGroup})`, async () => {
+    const { dir, config } = await fixture("lark-two-speakers-", { groups: wholeGroup ? ["oc_room"] : [] });
+    const transport = new FakeTransport();
+    const uploading = deferred(), proceed = deferred();
+    let delivered = false;
+    transport.sendFile = async (chat: string, _path: string, _name?: string, check?: () => Promise<void>) => {
+      assert.equal(chat, "oc_room");
+      uploading.resolve(); await proceed.promise; await check!();
+      delivered = true; return "file";
+    };
+    let output!: (event: import("../../../../packages/pi-lark/src/types.ts").WorkerEvent) => void;
+    const worker = { async run(_text: string, emit: typeof output) { output = emit; }, async close() {} };
+    const bot = new BotController({ config, stateDir: dir, transport, workers: {
+      async open() { return worker; }, async close() {},
+    } });
+    async function ask(userId: string) {
+      await bot.receive({ ...msg("ask-" + userId, userId), chatId: "oc_room", chatType: "group", mentionedBot: true });
+      await bot.drain();
+    }
+    try {
+      await bot.start(); await ask("ou_a");
+      const pending = bot.handleWorkerRequest("group:oc_room", { action: "reply", senderId: "ou_a", path: "report" });
+      await uploading.promise;
+      await ask("ou_b");
+      if (!wholeGroup) {
+        await writePrivateJson(join(dir, "config.json"), { ...config, allowlist: ["ou_a"] });
+        const denied = await bot.handleWorkerRequest("group:oc_room", { action: "reply", senderId: "ou_b", path: "other" });
+        assert.equal(denied.ok, false);
+        assert.equal((await bot.handleWorkerRequest("group:oc_room", { action: "reply", text: "stale" })).ok, false);
+      }
+      proceed.resolve();
+      assert.equal((await pending).ok, true);
+      assert.equal(delivered, true);
+      output({ type: "done", text: "answer for A" }); await bot.drain();
+      assert.deepEqual(transport.updates, ["answer for A"]);
+    } finally { proceed.resolve(); await bot.stop(); await rm(dir, { recursive: true, force: true }); }
+  });
+}
+
+test("group replies recheck access after upload; revocation blocks the file and caption", async () => {
+  const { dir, config } = await fixture("lark-group-reply-", { groups: ["oc_room"] });
+  const transport = new FakeTransport();
+  let delivered = false;
+  transport.sendFile = async (chat: string, _path: string, _name?: string, check?: () => Promise<void>) => {
+    assert.equal(chat, "oc_room");
+    await writePrivateJson(join(dir, "config.json"), { ...config, groups: [] });
+    await check!();
+    delivered = true; return "file";
+  };
+  const bot = new BotController({ config, stateDir: dir, transport, workers: {
+    async open() { return { async run() {}, async close() {} }; }, async close() {},
+  } });
+  try {
+    await bot.start();
+    await bot.receive({ ...msg("ask", "ou_member"), chatId: "oc_room", chatType: "group", mentionedBot: true }); await bot.drain();
+    assert.equal((await bot.handleWorkerRequest("group:oc_room", { action: "reply", text: "ok" })).ok, true);
+    const result = await bot.handleWorkerRequest("group:oc_room", { action: "reply", path: "p", text: "caption" });
+    assert.equal(result.ok, false);
+    assert.equal(delivered, false);
+    assert.deepEqual(transport.sends.map(s => [s.chat, s.text]), [["oc_room", "ok"]]);
   } finally { await bot.stop(); await rm(dir, { recursive: true, force: true }); }
 });
 

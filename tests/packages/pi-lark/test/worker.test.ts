@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import workerExtension from "../../../../packages/pi-lark/src/worker-extension.ts";
 
-async function harness(t: TestContext, options: { fail?: boolean; brand?: string } = {}) {
-  const keys = ["PI_LARK_SOCKET", "PI_LARK_RUN_ID", "PI_LARK_TOKEN", "PI_LARK_WORKER", "PI_LARK_BRAND"];
+async function harness(t: TestContext, options: { fail?: boolean; brand?: string; admin?: boolean; confirm?: () => Promise<boolean> } = {}) {
+  const keys = ["PI_LARK_SOCKET", "PI_LARK_RUN_ID", "PI_LARK_TOKEN", "PI_LARK_WORKER", "PI_LARK_BRAND", "PI_LARK_ADMIN_DM", "PI_SESSION_ENTRY"];
   const old = keys.map((key) => process.env[key]);
   const root = await mkdtemp(join(tmpdir(), "pi-lark-worker-test-"));
   let peer: Socket | undefined;
@@ -37,15 +37,18 @@ async function harness(t: TestContext, options: { fail?: boolean; brand?: string
   keys.forEach((key) => delete process.env[key]);
   Object.assign(process.env, { PI_LARK_SOCKET: path, PI_LARK_RUN_ID: "run", PI_LARK_TOKEN: "token" });
   if (options.brand) process.env.PI_LARK_BRAND = options.brand;
+  if (options.admin) process.env.PI_LARK_ADMIN_DM = "1";
+  const bridges = new Map<string, any>();
   const prompts: { message: any; options: any }[] = [];
   const statuses = new Map<string, string | undefined>();
   let aborts = 0, shutdowns = 0;
   const context = { isIdle: () => false, hasPendingMessages: () => true,
     abort() { aborts++; }, shutdown() { shutdowns++; },
-    ui: { notify() {}, setStatus(key: string, text?: string) { statuses.set(key, text); }, theme: { fg: () => { throw new Error("status must not use theme colors"); } } } };
+    ui: { confirm: options.confirm ?? (async () => false), notify() {}, setStatus(key: string, text?: string) { statuses.set(key, text); }, theme: { fg: () => { throw new Error("status must not use theme colors"); } } } };
   const emit = (name: string, event: unknown = {}) => handlers.get(name)?.(event, context);
   const tools = new Map<string, any>();
   workerExtension({ on(name: string, handler: Function) { handlers.set(name, handler); },
+    events: { emit(name: string, data: unknown) { bridges.set(name, data); } },
     registerTool(tool: any) { tools.set(tool.name, tool); },
     sendMessage(message: any, opts: any) {
       prompts.push({ message, options: opts });
@@ -57,7 +60,7 @@ async function harness(t: TestContext, options: { fail?: boolean; brand?: string
   const until = async (type: string) => { for (;;) { const value = await next(); if (value.type === type) return value; } };
   assert.deepEqual(await next(), { type: "hello", runId: "run", token: "token" });
   assert.deepEqual(await next(), { type: "ready" });
-  return { messages, prompts, tools, statuses, next, until, emit,
+  return { messages, prompts, tools, statuses, next, until, emit, bridges,
     start(index = prompts.length - 1) { emit("message_start", { message: { role: "custom", ...prompts[index]!.message } }); },
     get aborts() { return aborts; }, get shutdowns() { return shutdowns; },
     send(message: object) { peer!.write(`${JSON.stringify(message)}\n`); },
@@ -82,8 +85,55 @@ test("busy Pi accepts successive follow-ups without waiting for any answer, even
   assert.equal(h.messages.some((m) => m.type === "done"), false);
 });
 
+test("a generic entry binds consent to one input and hands off only the final output", async t => {
+  const h = await harness(t, { admin: true });
+  const entry = h.bridges.get("pi:session-entry");
+  assert.throws(() => entry.current(), /管理员私聊/);
+  h.send({ type: "prompt", id: "d1", text: "question\n\nQuote:\nnot the user", userText: "question", sender: { userId: "owner", chatId: "dm", chatType: "p2p" } });
+  await h.until("accepted"); h.start();
+  const origin = entry.current();
+  assert.equal(origin.input, "question");
+  const check = origin.authorize();
+  const auth = await h.until("request");
+  assert.equal(auth.deliveryId, "d1");
+  assert.equal(auth.preview, undefined);
+  h.send({ type: "response", id: auth.id, ok: true });
+  await check;
+  const deliver = origin.defer();
+  const token = (await h.until("defer")).id;
+  h.finish("sent"); await h.until("release");
+  assert.throws(() => origin.defer(), /结束/);
+  await assert.rejects(origin.authorize(), /结束/);
+  h.emit("message_start", { message: { role: "user", content: "local" } });
+  h.finish("local result");
+  const returned = deliver("only final", new AbortController().signal);
+  const result = await h.until("request");
+  assert.deepEqual(result, { type: "request", action: "resume", token, text: "only final", id: result.id });
+  h.send({ type: "response", id: result.id, ok: true });
+  await returned;
+  assert(!JSON.stringify(h.messages).includes("local result"));
+  assert.equal(origin.signal.aborted, false);
+  h.send({ type: "abort", id: "stop" }); await h.until("accepted");
+  assert.equal(origin.signal.aborted, true);
+});
+
+test("a custom message cannot switch a local turn to automatic forwarding, even with old reply metadata", async t => {
+  const h = await harness(t, { admin: true });
+  assert(!h.bridges.has("pi-lark:admin-dm"));
+  for (const steer of [false, true]) {
+    h.emit("message_start", { message: { role: "user", content: "local" } });
+    if (steer) h.emit("message_start", { message: { role: "assistant" } });
+    await h.emit("message_start", { message: { role: "custom", customType: "task", details: { larkReply: "a".repeat(32) } } });
+    await assert.rejects(h.tools.get("lark_reply").execute("id", { text: "private" }), /未确认/);
+    h.finish("private answer");
+  }
+  h.send({ type: "abort", id: "barrier" }); await h.until("accepted");
+  assert(!h.messages.some(m => m.type === "request" || m.type === "done"));
+});
+
 test("background continuations cannot inherit a completed Lark turn", { timeout: 3000 }, async (t) => {
   const h = await harness(t);
+  assert.equal(h.bridges.size, 0);
   h.send({ type: "prompt", id: "first", text: "question" }); await h.until("accepted"); h.start();
   h.emit("tool_execution_start", { toolName: "subagent" }); await h.until("progress");
   h.emit("message_end", { message: { role: "custom", customType: "subagent_result", content: "private payload" } });
@@ -324,15 +374,50 @@ test("workspace tool only acts in remote turns and binds queued senders, not mod
   await assert.rejects(tool.execute("id", args), /当前飞书/);
 });
 
-test("single file-send tool routes the path through controller IPC", { timeout: 3000 }, async (t) => {
-  const h = await harness(t);
-  const tool = h.tools.get("lark_send_file");
-  assert.ok(tool);
-  const result = tool.execute("call", { path: "/project/out.xlsx" });
+test("lark_reply combines text and files with no recipient; chat answers cannot double-send", { timeout: 3000 }, async t => {
+  const h = await harness(t), tool = h.tools.get("lark_reply");
+  assert.ok(tool); assert(!h.tools.has("lark_send_file"));
+  for (const invalid of [{}, { name: "x" }, { text: " " }, { text: "好".repeat(4001) }, { path: "" }, { text: "hi", name: "f" }])
+    await assert.rejects(tool.execute("id", invalid));
+  h.send({ type: "prompt", id: "d", text: "report", sender: { userId: "owner", chatId: "dm", chatType: "p2p" } });
+  await h.until("accepted"); h.start();
+  await assert.rejects(tool.execute("id", { text: "manual" }), /自动回复/);
+  await assert.rejects(tool.execute("id", { text: "manual", path: "report" }), /自动回复/);
+  const file = tool.execute("id", { path: "report" });
   const request = await h.until("request");
-  assert.deepEqual({ action: request.action, path: request.path }, { action: "send-file", path: "/project/out.xlsx" });
+  assert.deepEqual(request, { type: "request", action: "reply", deliveryId: "d", path: "report", id: request.id });
   h.send({ type: "response", id: request.id, ok: true, text: "文件已发送" });
-  assert.match(JSON.stringify(await result), /文件已发送/);
+  assert.match(JSON.stringify(await file), /文件已发送/);
+  h.finish("auto"); await h.until("release");
+  for (const body of [{ text: "later" }, { text: "done", path: "report", name: "report.pdf" }]) {
+    h.emit("message_start", { message: { role: "custom", customType: "task" } });
+    const pending = tool.execute("id", { ...body, chatId: "not-a-destination" });
+    const call = await h.until("request");
+    assert.deepEqual(call, { type: "request", action: "reply", id: call.id, ...body });
+    h.send({ type: "response", id: call.id, ok: true, text: "sent" });
+    await pending;
+    h.finish("not for automatic forwarding");
+  }
+  h.send({ type: "abort", id: "barrier" }); await h.until("accepted");
+  assert.deepEqual(h.messages.filter(m => m.type === "done").map(m => m.text), ["auto"]);
+  assert.equal(h.messages.filter(m => m.type === "request").length, 3);
+});
+
+test("local replies require confirmation for the same input", { timeout: 3000 }, async t => {
+  let allow = false;
+  const h = await harness(t, { confirm: async () => allow }), tool = h.tools.get("lark_reply");
+  h.emit("message_start", { message: { role: "user", content: "local" } });
+  await assert.rejects(tool.execute("id", { text: "private" }), /未确认/);
+  allow = true;
+  const stale = tool.execute("id", { path: "/private" });
+  h.emit("message_start", { message: { role: "user", content: "different" } });
+  await assert.rejects(stale, /已切换/);
+  const current = tool.execute("id", { text: "public" });
+  const call = await h.until("request");
+  assert.equal(call.text, "public");
+  h.send({ type: "response", id: call.id, ok: false, text: "结果不明" });
+  await assert.rejects(current, /结果不明/);
+  assert.equal(h.messages.filter(m => m.type === "request").length, 1);
 });
 
 test("push tools use controller IPC and do not carry chat credentials", { timeout: 3000 }, async (t) => {

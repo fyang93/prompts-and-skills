@@ -144,6 +144,46 @@ fs.writeFileSync(root + "bin/lark-cli", ${JSON.stringify(cli)}, {mode:0o700});`,
   return { calls, sent, run, save, config, personal, controller, cards, nextCard, updates, deletes, titleFile };
 }
 
+test("extension authorization requires the admin DM and a fresh matching card, never group or allowlist access", { timeout: 6000 }, async t => {
+  const { controller, nextCard, cards, sent } = await fixture(t);
+  const admin = "ou_admin", chat = "dm-admin";
+  await controller.receive({ id: "admin", userId: admin, chatId: chat, chatType: "p2p", text: "hi" });
+  await controller.drain();
+  const run = (key: string, senderId: string, chatId: string, preview?: string) =>
+    controller.handleWorkerRequest(key, { action: "admin-dm", senderId, chatId, preview });
+  assert.equal((await run("ou_a", "ou_a", "dm-ou_a")).ok, false);
+  assert.equal((await run("group:oc_group", admin, "oc_group", "secret")).ok, false);
+  assert.equal((await run(admin, admin, "switched", "secret")).ok, false);
+  assert.equal((await run(admin, admin, chat)).ok, true);
+  assert.equal(cards.length, 0);
+  const deliver = (chatId: string) => controller.handleWorkerRequest(admin,
+    { action: "admin-dm", senderId: admin, chatId, replyText: "delayed result" });
+  assert.equal((await deliver("wrong")).ok, false);
+  assert.equal((await deliver(chat)).ok, true);
+  assert.deepEqual(sent.filter(m => m.text === "delayed result"), [{ chat, text: "delayed result" }]);
+  assert.equal(cards.length, 0);
+  const send = () => run(admin, admin, chat, "ask → Alice#12345678\nstatus?");
+  const first = send();
+  const a = await nextCard();
+  const click = controller.handleCardAction.bind(controller);
+  assert.equal(a.chat, chat);
+  assert.match(JSON.stringify(a.card), /status\?/);
+  await click(a.id, chat, "ou_a", a.confirm);
+  await click(a.id, "oc_group", admin, a.confirm);
+  await click(a.id, chat, admin, a.cancel);
+  assert.equal((await first).ok, false);
+  const second = send();
+  const b = await nextCard(1);
+  await click(a.id, chat, admin, a.confirm);
+  await click(b.id, chat, admin, b.confirm);
+  assert.equal((await second).ok, true);
+  const pending = send();
+  const c = await nextCard(2);
+  await controller.receive({ id: "stop", userId: admin, chatId: chat, chatType: "p2p", text: "/stop" });
+  await click(c.id, chat, admin, c.confirm);
+  assert.equal((await pending).ok, false);
+});
+
 test("workspace: bot only in groups, isolated native CLI, no inherited login or CLI management", async t => {
   const f = await fixture(t);
   const group = "group:oc_group";

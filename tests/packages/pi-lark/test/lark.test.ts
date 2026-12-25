@@ -183,6 +183,11 @@ test("uploads and sends user-selected local files as native file messages", asyn
       file_type: "xls", file_name: "report.xlsx", file: Buffer.from("workbook"),
     });
     assert.equal(fake.calls.create[0].data.msg_type, "file");
+    let checks = 0;
+    await assert.rejects(transport.sendFile("oc_1", "out/report.xlsx", undefined, async () => {
+      if (++checks === 2) throw Error("revoked after upload");
+    }), /revoked after upload/);
+    assert.equal(fake.calls.create.length, 1, "no file message after revocation");
     assert.deepEqual(JSON.parse(fake.calls.create[0].data.content), { file_key: "uploaded-file-key" });
     await writeFile(outside, "user selected this file");
     assert.equal(await transport.sendFile("oc_1", outside), "out-1", "files outside the project are allowed when explicitly selected");
