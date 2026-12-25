@@ -25,6 +25,7 @@ test("Codemode-only requests expose recall to the model but not to script storag
         call("codemode",{code:'store("control","STORAGE-OK"); try { const v=await tools.session_recall({query:"SAMPLE-KEY"}); store("old",v); return v } catch { return "unavailable" }'},"save"),
         call("codemode",{code:'return [load("control"),load("old")]'},"load"),
         call("session_recall",{query:"SAMPLE-KEY"},"query"),
+        call("session_recall",{search:"sample frozen"},"keywords"),
         ()=>fauxAssistantMessage("Finished")
       ]);
       pi.registerProvider("offline",{
@@ -45,11 +46,12 @@ test("Codemode-only requests expose recall to the model but not to script storag
   const lines=path=>readFileSync(path,"utf8").trim().split("\n").map(JSON.parse);
   const requests=lines(join(cwd,"visible.jsonl"));
   const results=lines(session).map(e=>e.message).filter(m=>m?.role==="toolResult");
-  assert.deepEqual(results.map(m=>m.toolCallId),["save","load","query"]);
+  assert.deepEqual(results.map(m=>m.toolCallId),["save","load","query","keywords"]);
   assert.match(JSON.stringify(results[1].content),/STORAGE-OK/);
   assert.match(JSON.stringify(results[2].content),/FROZEN-VALUE/);
   assert.doesNotMatch(JSON.stringify(results.slice(0,2)),/FROZEN-VALUE/);
-  assert.equal(requests.length,4);
+  assert.match(JSON.stringify(results[3].content),/FROZEN-VALUE/);
+  assert.equal(requests.length,5);
   for(const names of requests) {
     assert.ok(names.includes("session_recall")&&names.includes("codemode")&&!names.includes("read"),names);
   }
