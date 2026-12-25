@@ -30,7 +30,42 @@ test("literal search returns bounded newest-first snippets around late tool evid
   const hits = await recall(branch, { query });
   assert.match(hits, /^\[latest .*trace\[0\]\.\*evidence.*entry-29 /s);
   assert.doesNotMatch(hits, /regex|entry-0 /);
+  assert.ok(hits.includes(`offset=49900 metadata=call=call\n> … ${"x".repeat(100)}${query}${"y".repeat(100)} …`));
   assert.ok(hits.length < 5000);
+});
+
+test("finishing a receipt at EOF keeps the denial and the original source offset", async () => {
+  const prefix = "Previous run 📁\n";
+  const query = "build[9]";
+  const line = "🚫 Deployment denied: approval unknown. The following is a dry-run report only, not a release order: " +
+    query + " checked the manifest against the staged build and verified both target regions without sending any writes; receipt=DRY-493";
+  const hit = await recall([message("audit", prefix + line)], { query });
+  assert.equal(hit, `[audit user] offset=${prefix.length}\n> … ${line}`);
+});
+
+test("only complete the matched line, across all quoted line separators", async () => {
+  const query = "job\r\nstatus:";
+  const data = "x".repeat(100);
+  for (const br of ["\r\n", "\r", "\n", "\v", "\f", "\u0085", "\u2028", "\u2029"]) {
+    const branch = [message("log", query + data + " failed" + br + "next")];
+    assert.equal(await recall(branch, { query }), `[log user] offset=0\n> job\r\n> status:${data} failed …`);
+
+    const other = [message("log", "done" + br + data + " unrelated")];
+    const quoted = `[log user] offset=0\n> done${br}> `;
+    assert.equal(await recall(other, { query: "done" }), quoted + data.slice(br.length) + " …");
+    assert.equal(await recall(other, { query: "done" + br }), quoted + data + " …");
+  }
+});
+
+test("allow exactly 100 more UTF-16 units after the pair-safe edge or keep the original snippet", async () => {
+  const query = "digest:";
+  const original = query + "a".repeat(99) + "📎";
+  const extra = "🔑".repeat(50);
+  for (const ending of ["", "\nnext"]) {
+    const hit = (tail: string) => recall([message("key", original + tail + ending)], { query });
+    assert.equal(await hit(extra), `[key user] offset=0\n> ${original}${extra}${ending ? " …" : ""}`);
+    assert.equal(await hit(extra + "!"), `[key user] offset=0\n> ${original} …`);
+  }
 });
 
 test("exact lookup pages without splitting emoji and stops at the end", async () => {
