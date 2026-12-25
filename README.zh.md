@@ -42,6 +42,39 @@ npx pibuff --package pi-goal pi-browse pi-compact pi-wake
 
 </details>
 
+## 常见使用流程
+
+使用 `pi-buff` 的一种典型方式是：先用 `bitter-lesson` 定好目标，再用 `/goal` 持续推进执行，过程中按需把其他扩展、技能和提示词拉进来做方案讨论、后台验证与交叉审核：
+
+<p align="center">
+  <img src="assets/workflow.zh.svg" alt="pi-buff 典型开发工作流：设定 GOAL.md、方案讨论与分工、/goal 推进实现、验证与回归、Claude 与 agy 交叉审核后推送。" width="100%">
+</p>
+
+### 典型案例：端到端完成一次功能改造或重构
+
+1. **用 [bitter-lesson](skills/bitter-lesson/SKILL.md) 设定 `GOAL.md`**  
+   让 Pi 创建或更新项目根目录的 `GOAL.md`（多目标项目可按模块拆分到 `.goals/<topic>.md`），只写清**预期结果**、**硬约束**和**可观测的验收标准**，避免把实现步骤写死。遇到边界不清的设计，可以先通过 [agent-delegation](skills/agent-delegation/README.zh.md) 拉 `claude`、`agy` 一起讨论（例如：*“先和 Claude、agy 圆桌讨论把目标定下来，让 agy 执笔更新 `GOAL.md`”*）。也可以在 `GOAL.md` 里直接挂上 [`audit-agent-context.md`](prompts/poteto/audit-agent-context.md) 或 [`reduce-architecture-entropy.md`](prompts/khazix/reduce-architecture-entropy.md) 作为固定验收门禁。
+
+2. **通过 `/goal`（[pi-goal](https://github.com/norepfy/pi-goal)）启动并推进执行**  
+   在目标里直接写清验证方式和审核门禁，让 Pi 持续推进直到达标：
+
+   > `/goal` 按 `GOAL.md` 推进这次改动。先和 Claude 确认方案再动手；改完用真实数据和实验结果证明相对改前有收益；最后交给 Claude 和 agy 交叉审核，双方验收通过再 push。
+
+3. **让 `pi-buff` 的其他组件在过程中协同参与**
+   - **方案讨论、分工与交叉审核（[agent-delegation](skills/agent-delegation/README.zh.md)）：** 在 Herdr/Tern 中分派 `claude`、`agy`、`codex` 或子 Pi 会话，做方案取舍、并行开发（例如代码与文案/上下文文档分工）以及独立终审。
+   - **后台长任务与回传（[pi-wake](https://github.com/norepfy/pi-wake)）：** 把耗时的测试、评测或异步委派放到后台跑，结束后自动唤醒当前会话汇报。
+   - **长会话连续性（[pi-compact](https://github.com/norepfy/pi-compact)）：** 上下文快满时零模型调用生成本地检查点，同时保留原始工具输出与回执可随时回查。
+   - **真实验证与查证（[pi-browse](https://github.com/norepfy/pi-browse)、[pi-search](https://github.com/norepfy/pi-search)）：** 在已登录的 Chrome 里验证前端改动，或检索网页与 PDF 资料。
+   - **跨会话 / 跨设备协作（[pi-peer](https://github.com/norepfy/pi-peer)、[agent-link](#agent-link)）：** 用 `pi-peer` 在本机命名 Pi 会话之间传话，用 `agent-link` 通过临时投递链接跨设备收发文件与消息。
+
+4. **安装这套流程常用组合**
+
+   ```sh
+   npx pibuff --skill bitter-lesson agent-delegation --package pi-goal pi-wake pi-compact pi-browse
+   ```
+
+   *（如需同样的验收门禁提示词，可再加 `--prompt audit-agent-context reduce-architecture-entropy`。）*
+
 ## 扩展（9）
 
 除了使用 `pibuff`（Git），你也可以直接从 npm 安装已发布的包，例如 `pi install npm:pi-buff-peer`（并非所有包都已发布到 npm；每个包仅选一种来源，切换前请先在原安装范围移除旧来源）。
