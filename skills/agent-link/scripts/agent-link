@@ -1158,6 +1158,11 @@ def launch_tunnel(cmd: list[str]) -> tuple[subprocess.Popen, str]:
     return proc, found[0]
 
 
+def is_inbox(link: str, status: int, info: dict) -> bool:
+    return (status == 200 and info.get("service") == "agent-link"
+            and info.get("deposit_only") is True and info.get("link") == link)
+
+
 def wait_for_public_link(link: str) -> None:
     # DNS and edge routing (HTTP 530) can lag behind tunnel registration.
     deadline = time.monotonic() + 45
@@ -1170,8 +1175,8 @@ def wait_for_public_link(link: str) -> None:
             if time.monotonic() >= deadline:
                 raise StartupError(f"opening public link: {exc}") from exc
         time.sleep(0.5)
-    if status != 200 or info.get("service") != "agent-link" or info.get("link") != link:
-        raise StartupError(f"opening link (HTTP {status}): {info.get('error') or 'unexpected response'}")
+    if not is_inbox(link, status, info):
+        raise StartupError(f"cannot verify deposit-only link (HTTP {status})")
 
 
 def stop_proc(proc: subprocess.Popen | None) -> None:
@@ -1481,7 +1486,7 @@ def cmd_receive(args) -> int:
 
 
 def resolve_state_path(session_arg: str | None) -> Path | None:
-    if session_arg:
+    if session_arg is not None:
         token = session_arg
         if not FID_RE.fullmatch(token):
             return None
@@ -1491,7 +1496,13 @@ def resolve_state_path(session_arg: str | None) -> Path | None:
         files = sorted(state_dir().glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
     except OSError:
         return None
-    return files[0] if files else None
+    # An omitted token means the latest inbox in this session, not the
+    # most recently touched inbox anywhere on this machine.
+    session = receipt_session()
+    for path in files:
+        if json.loads(path.read_text(encoding="utf-8")).get("receipt_session", "") == session:
+            return path
+    return None
 
 
 def owner_path(path: Path, pid: int, birth: str) -> Path:
@@ -1634,8 +1645,7 @@ def cmd_wait(args) -> int:
         time.sleep(args.interval)
 
 
-def stop_owner(path: Path) -> dict:
-    data = read_state(path)
+def stop_owner(path: Path, data: dict) -> dict:
     if data["process_alive"]:
         probe_owner(path, data, stop=True)
         deadline = time.monotonic() + 10
@@ -1648,7 +1658,9 @@ def stop_owner(path: Path) -> dict:
 
 
 def close_inbox(path: Path, sender: str) -> dict:
-    data = stop_owner(path)
+    current = read_state(path)
+    offline = not current["process_alive"]
+    data = stop_owner(path, current)
     if data["status"] in ("closed", "done"):
         return {"ok": True, "status": "closed", "closed_by": data.get("closed_by"), "already_closed": True}
     if data["status"] == "expired":
@@ -1657,7 +1669,7 @@ def close_inbox(path: Path, sender: str) -> dict:
     data.update(status="closed", closed_by=safe_sender(sender), error=None)
     data.pop("process_alive", None)
     write_state(path, data)
-    return {"ok": True, "status": "closed", "closed_by": data["closed_by"], "offline": True}
+    return {"ok": True, "status": "closed", "closed_by": data["closed_by"], "offline": offline}
 
 
 def resume_inbox(path: Path) -> int:
@@ -1946,8 +1958,7 @@ def check_peer(link: str) -> None:
         status, info = http_json(f"{link}?format=json", timeout=5)
     except (OSError, HTTPException, ValueError):
         raise ValueError("peer inbox unreachable") from None
-    if (status != 200 or info.get("service") != "agent-link"
-            or info.get("deposit_only") is not True or info.get("link") != link):
+    if not is_inbox(link, status, info):
         raise ValueError(f"cannot verify deposit-only peer inbox (HTTP {status})")
 
 
@@ -1979,9 +1990,10 @@ def cmd_pair(args) -> dict:
 
 
 def cmd_status(args) -> dict:
-    path = resolve_state_path(args.session)
-    if path or args.session is None:
-        return read_state(path or local_path(None))
+    if args.session is None:
+        return read_state(local_path(None))
+    if path := resolve_state_path(args.session):
+        return read_state(path)
     pair = load_pair(pair_path(args.session))
     inbox = read_state(local_path(pair["token"]))
     try:
@@ -2058,7 +2070,7 @@ def build_parser() -> argparse.ArgumentParser:
                          help=f"total upload quota in GiB (default: 0 = unlimited; {MAX_FILE_GIB} GiB per file)")
     receive.add_argument("-j", "--parallel", type=int, default=4, help="parallel chunk uploads for the client (default: 4)")
     receive.add_argument("-p", "--port", type=int, default=0, help="local port (default: random)")
-    receive.add_argument("--note", default="", help="task/context shown to the peer AI in the link instructions")
+    receive.add_argument("--note", default="", help="Optional context included in the forwardable invitation only; not exposed in HTTP instructions.")
     receive.add_argument("--local", action="store_true", help="serve on localhost only (for testing)")
     receive.add_argument("--quick", action="store_true", help=argparse.SUPPRESS)  # compatibility
     receive.add_argument("--detach", action="store_true", help="start a Quick Tunnel in the background and print the verified invitation")
@@ -2136,7 +2148,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.command == "resume":
                     return resume_inbox(path)
                 if args.command == "stop":
-                    result = {**stop_owner(path), "stopped": True}
+                    result = {**stop_owner(path, read_state(path)), "stopped": True}
                 else:
                     result = close_inbox(path, args.sender)
         elif args.command == "status":

@@ -61,6 +61,17 @@ class PairTests(LinkFixture):
             self.assertEqual([r["kind"] for r in receipts], kinds)
             self.assertEqual({r["channel"] for r in receipts}, {data["token"][:8]})
 
+    def test_empty_tokens_and_implicit_selection_cannot_grab_another_inbox(self):
+        self.assertEqual(self.cli_json("status")["token"], self.a["token"])
+        with mock.patch.dict(self.env, AGENT_LINK_SESSION_ID="unrelated"):
+            for command in ("status", "wait", "stop"):
+                self.cli_json(command, expect=1, timeout=3)
+        for command in ("status", "recv", "stop", "close"):
+            self.cli_json(command, "", expect=1)
+        self.cli_json("pair", "Bob", "", self.a["link"], expect=1)
+        for inbox in self.a, self.b:
+            self.assertTrue(self.cli_json("status", inbox["token"])["active"])
+
     def test_only_the_original_session_can_pair_and_use_the_name(self):
         for alias, local, remote in (("Bob", self.a, self.a), ("Bob", self.b, self.a),
                                      ("../Bob", self.a, self.b), (self.b["token"], self.a, self.b)):

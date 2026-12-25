@@ -435,6 +435,8 @@ class PiTests(unittest.TestCase):
             link_skill, = [c for c in commands if c["name"] == "skill:agent-link"]
             self.assertNotEqual(link_skill["sourceInfo"]["origin"], "package")
             self.assertIn("link start", link_skill["description"])
+            send("get_state")
+            self.env["PI_SESSION_ID"] = until("response")["data"]["sessionId"]
             send("prompt", message="link start")
             result = until("agent_end", 140 if live else 15)
             self.assertIn("link start", self.model.prompts[0])

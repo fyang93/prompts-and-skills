@@ -158,7 +158,7 @@ class UnitTests(unittest.TestCase):
 
     def test_public_probe_retries_530_and_checks_the_exact_link(self):
         link = "https://link.example.com/this-channel"
-        ready = {"service": "agent-link", "link": link}
+        ready = {"service": "agent-link", "link": link, "deposit_only": True}
         with (
             mock.patch.object(module, "http_json", side_effect=[(530, {}), (200, ready)]) as get,
             mock.patch.object(time, "sleep"),
@@ -166,10 +166,10 @@ class UnitTests(unittest.TestCase):
             module.wait_for_public_link(link)
         self.assertEqual(get.call_count, 2)
         self.assertNotIn("X-Agent-Link-Role", get.call_args.kwargs.get("headers") or {})
-        wrong = dict(ready, link="https://link.example.com/another-channel")
-        with mock.patch.object(module, "http_json", return_value=(200, wrong)):
-            with self.assertRaises(module.StartupError):
-                module.wait_for_public_link(link)
+        for wrong in (dict(ready, link="https://link.example.com/another-channel"), dict(ready, deposit_only=False)):
+            with mock.patch.object(module, "http_json", return_value=(200, wrong)):
+                with self.assertRaises(module.StartupError):
+                    module.wait_for_public_link(link)
 
 
 class UploadFailureTests(unittest.TestCase):
