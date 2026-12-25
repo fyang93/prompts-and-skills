@@ -114,7 +114,9 @@ export function packageInfo({ name, source }, sources, scope) {
         status = Array.isArray(spec.extensions) && !spec.extensions.length ? "disabled" : "registered";
       }
     } else if (entry.startsWith("npm:")) {
-      candidate = npm.exec(entry)?.[1];
+      // Pi loads Git and npm identities separately. Flag the unscoped npm
+      // edition as a conflict without claiming it for Git updates/removal.
+      candidate = npm.exec(entry.replace(/^npm:pi-buff-/, "npm:pi-"))?.[1];
     } else {
       // win32.basename accepts both slash styles without resolving the path.
       candidate = win32.basename(entry);

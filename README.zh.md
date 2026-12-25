@@ -44,6 +44,8 @@ npx pibuff --package pi-goal pi-browse pi-compact pi-wake
 
 ## 扩展（9）
 
+除了使用 `pibuff`（Git），你也可以直接从 npm 安装已发布的包，例如 `pi install npm:pi-buff-peer`（并非所有包都已发布到 npm；每个包仅选一种来源，切换前请先在原安装范围移除旧来源）。
+
 | | 扩展 | 用途 |
 | --- | --- | --- |
 | <img src="assets/pi-browse.png" width="36" height="36" alt=""> | [pi-browse](https://github.com/norepfy/pi-browse) | `/setup-browse` 连接已登录 Chrome（[信任边界](https://github.com/norepfy/pi-browse#readme)） |

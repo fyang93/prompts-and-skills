@@ -44,6 +44,8 @@ Pick a scope, confirm, run `/reload` (or restart Pi), then run `/setup-browse`.
 
 ## Extensions (9)
 
+Instead of `pibuff` (Git), you can install released packages directly from npm—e.g., `pi install npm:pi-buff-peer` (not all packages are on npm yet; choose one source per package and remove the old one first in its original scope before switching).
+
 | | Extension | Purpose |
 | --- | --- | --- |
 | <img src="assets/pi-browse.png" width="36" height="36" alt=""> | [pi-browse](https://github.com/norepfy/pi-browse) | Signed-in Chrome via `/setup-browse` ([trust boundary](https://github.com/norepfy/pi-browse#readme)) |

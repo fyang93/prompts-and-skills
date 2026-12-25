@@ -38,6 +38,16 @@ test("same name alone signals a different source", () => {
   }
 });
 
+test("the npm edition conflicts with Git but is never managed as a checkout", () => {
+  for (const spec of ["npm:pi-buff-wake", { source: "npm:pi-buff-wake@0.3.3" }]) {
+    assert.deepEqual(packageInfo(item, [spec]), { status: "different source", registeredSource: undefined, managed: undefined });
+    assert.equal(packageStatus(item, [spec, item.source]), "registered");
+  }
+  for (const spec of ["npm:pi-buff-wake-extra", "npm:@other/pi-buff-wake", "npm:pi-buff-awake"]) {
+    assert.equal(packageStatus(item, [spec]), "new");
+  }
+});
+
 test("ignore partial names, parent directories and unrelated refs", () => {
   assert.equal(packageStatus(item, []), "new");
   assert.equal(packageStatus(item, [
