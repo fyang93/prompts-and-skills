@@ -400,7 +400,10 @@ class PeerTerminal(unittest.TestCase):
             a.submit("/peer ask Bob unseen-question", "delivered")
         finally:
             self.resume.set()
-        preview = b.wait("Send this reply")
+        # The PTY may split the title and recipient across reads. Wait for the
+        # action below the preview, then check both parts of the dialog.
+        preview = b.wait("Send final answer (close request)")
+        self.assertIn("Send this reply", preview)
         self.assertIn("Alice", preview)
         b.submit("", "tool-finished-6")
         self.assertEqual(self.rows("SELECT state,answer FROM mail ORDER BY seq"),
@@ -661,7 +664,7 @@ class PeerTerminal(unittest.TestCase):
         a.submit("", "tool-finished-6")
         self.assertEqual(self.rows("SELECT body FROM mail"), [("做得怎么样了",)])
 
-    def test_lark_admin_asks_and_reads_by_original_delivery(self):
+    def test_lark_worker_peer_access_matches_entry_support(self):
         local = Terminal(self, "local")
         local.start("Alice")
         server = self.enterContext(socket.socket(socket.AF_UNIX))
@@ -669,9 +672,15 @@ class PeerTerminal(unittest.TestCase):
         server.bind(path)
         server.listen()
         server.settimeout(10)
-        self.env.update(PI_SESSION_ENTRY="managed", PI_LARK_WORKER="1", PI_LARK_SOCKET=path, PI_LARK_ADMIN_DM="1",
-                        PI_LARK_TOKEN="test", PI_LARK_RUN_ID="run")
-        remote = Terminal(self, "remote", "-e", str(ROOT / "packages/pi-lark/src/worker-extension.ts"))
+        lark = ROOT / "packages/pi-lark"
+        version = json.loads((lark / "package.json").read_text())["version"]
+        # pi-lark and pi-peer ship independently. Exercise the actual launch
+        # contract for the version pinned by the parent repository.
+        managed = tuple(map(int, version.split(".")[:2])) >= (0, 6)
+        self.env.update(PI_LARK_WORKER="1", PI_LARK_SOCKET=path, PI_LARK_TOKEN="test", PI_LARK_RUN_ID="run")
+        if managed:
+            self.env.update(PI_SESSION_ENTRY="managed", PI_LARK_ADMIN_DM="1")
+        remote = Terminal(self, "remote", "-e", str(lark / "src/worker-extension.ts"))
         sock = self.enterContext(server.accept()[0])
         sock.settimeout(8)
         stream = self.enterContext(sock.makefile("rb"))
@@ -688,6 +697,21 @@ class PeerTerminal(unittest.TestCase):
 
         self.assertEqual(receive("hello")["token"], "test")
         receive("ready")
+
+        if not managed:
+            # A legacy worker must not fall back to trusted terminal access.
+            self.calls["legacy"] = dict(op="tell", name="Alice", text="must-not-send")
+            done = f"tool-finished-{len(self.requests) + 2}"
+            send(type="prompt", id="legacy", text="provider-call-legacy",
+                 sender=dict(userId="admin", chatId="dm", chatType="p2p"))
+            receive("accepted")
+            remote.wait(done)
+            receive("done")
+            self.assertNotIn("peer", [t["function"]["name"] for t in self.requests[-2].get("tools", [])])
+            self.assertIn("not found", str(self.requests[-1]["messages"][-1]["content"]))
+            self.assertEqual(self.rows("SELECT * FROM mail"), [])
+            remote.stop()
+            return
 
         def call(key, request, preview, allow=True):
             self.calls[key] = request

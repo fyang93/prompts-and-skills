@@ -25,7 +25,7 @@ async function setup(t) {
     else process.env.PI_CODING_AGENT_DIR = previous;
     rmSync(dir, { recursive: true, force: true });
   });
-  async function session(id, named = true, saved = true) {
+  async function session(id, named = true, saved = true, entrance) {
     const file = join(dir, id + ".jsonl"), events = {}, dialogs = [], calls = [];
     if (saved) writeFileSync(file, "");
     let tool, handler, note;
@@ -65,12 +65,24 @@ async function setup(t) {
       await s.answer("Allow");
       return done;
     };
-    peer({ on: (name, fn) => { events[name] = fn; }, registerTool: value => { tool = value; },
+    const api = { on: (name, fn) => { events[name] = fn; }, registerTool: value => { tool = value; },
+      events: { on: (name, fn) => { events[name] = fn; } },
       registerFlag() {}, registerEntryRenderer() {},
       appendEntry(customType, data) { entries.push({ type: "custom", customType, data }); },
       sendMessage(message, options) { turns.push({ message, options }); },
-      registerCommand: (_, value) => { handler = value.handler; s.complete = value.getArgumentCompletions; }, appendUsage() {} });
-    s.emit("session_start");
+      registerCommand: (_, value) => { handler = value.handler; s.complete = value.getArgumentCompletions; }, appendUsage() {} };
+    if (entrance) {
+      const previous = process.env.PI_SESSION_ENTRY;
+      process.env.PI_SESSION_ENTRY = "managed";
+      try { peer(api); } finally {
+        if (previous === undefined) delete process.env.PI_SESSION_ENTRY;
+        else process.env.PI_SESSION_ENTRY = previous;
+      }
+      s.emit("pi:session-entry", { ctx, current: entrance });
+    } else {
+      peer(api);
+      s.emit("session_start");
+    }
     opened.push(s);
     if (named) await s.command("name " + id);
     return s;
@@ -79,6 +91,40 @@ async function setup(t) {
   return { alice: await session("Alice"), bob: await session("Bob"), session, tick,
     dbPath: join(dir, "agent", "pi-peer", "mail.db") };
 }
+
+test("a managed entry receives only its deferred answer, independent of installed chat apps", async t => {
+  const { bob, session, tick } = await setup(t);
+  const checks = [], deliveries = [];
+  let active = true;
+  const remote = await session("managed", false, true, () => {
+    assert.ok(active, "do not reacquire permissions after the original turn");
+    return {
+      input: "ask Bob status",
+      async authorize(preview) { checks.push(preview); },
+      defer: () => async text => { deliveries.push(text); },
+    };
+  });
+  remote.emit("message_start", { message: { role: "custom" } });
+  const send = remote.tool({ op: "ask", name: "Bob", text: "status?" });
+  await settle();
+  remote.calls.shift()(JSON.stringify({ op: "ask", target: "Bob", text: "status" }));
+  await send;
+  assert.deepEqual(checks, [undefined]);
+  remote.emit("agent_settled");
+  active = false;
+  remote.emit("message_start", { message: { role: "user", content: "local input" } });
+  await bob.command("tell . still working");
+  await tick();
+  assert.equal(remote.calls.length, 0);
+  assert.deepEqual(deliveries, []);
+  await bob.command("reply done");
+  await tick();
+  remote.calls.shift()("Bob finished.");
+  await settle();
+  await tick();
+  assert.deepEqual(deliveries, ["Bob finished."]);
+  assert.equal(remote.calls.length, 0);
+});
 
 for (const arg of ["implicit", "name", "id"]) {
   test("two merged asks: resolve an explicit name, tool argument " + arg, async t => {
