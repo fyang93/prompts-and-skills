@@ -48,7 +48,7 @@ npx pibuff --skill bitter-lesson agent-delegation --package pi-goal pi-wake pi-c
 
 ## 扩展（9）
 
-除了使用 `pibuff`（Git），你也可以直接从 npm 安装已发布的包，例如 `pi install npm:pi-buff-peer`（并非所有包都已发布到 npm；每个包仅选一种来源，切换前请先在原安装范围移除旧来源）。
+除了使用 `pibuff`（Git），你也可以直接从 npm 安装扩展，包名为 `npm:pi-buff-<后缀>`，例如 `pi install npm:pi-buff-peer`（仅限扩展，不含技能；每个扩展仅选一种来源，切换前请先在原安装范围移除旧来源）。
 
 | | 扩展 | 用途 |
 | --- | --- | --- |

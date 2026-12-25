@@ -48,7 +48,7 @@ Pick a scope, confirm, run `/reload` (or restart Pi), then run `/setup-browse`. 
 
 ## Extensions (9)
 
-Instead of `pibuff` (Git), you can install released packages directly from npm—e.g., `pi install npm:pi-buff-peer` (not all packages are on npm yet; choose one source per package and remove the old one first in its original scope before switching).
+Instead of `pibuff` (Git), you can install extensions directly from npm as `npm:pi-buff-<suffix>` (e.g., `pi install npm:pi-buff-peer`; extensions only, not skills; choose one source per extension and remove the old one first in its original scope before switching).
 
 | | Extension | Purpose |
 | --- | --- | --- |
