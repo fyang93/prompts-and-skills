@@ -67,42 +67,12 @@ Instead of `pibuff` (Git), you can install released packages directly from npmâ€
 | | Skill | Purpose |
 | --- | --- | --- |
 | <img src="assets/agent-delegation.png" width="36" height="36" alt=""> | [agent-delegation](skills/agent-delegation/README.md) | Delegate in Herdr or Tern (Bun or Node.js 22.19+) |
-| <img src="assets/agent-link.png" width="36" height="36" alt=""> | [agent-link](#agent-link) | Cross-device deposit inbox ([SKILL.md](skills/agent-link/SKILL.md)) |
+| <img src="assets/agent-link.png" width="36" height="36" alt=""> | [agent-link](skills/agent-link/README.md) | Cross-device deposit inbox (Python 3 + `cloudflared`) |
 | <img src="assets/bilibili-download.png" width="36" height="36" alt=""> | [bilibili-download](skills/bilibili-download/SKILL.md) | Download accessible Bilibili videos as MP4 (Python 3) |
 | <img src="assets/bitter-lesson.png" width="36" height="36" alt=""> | [bitter-lesson](skills/bitter-lesson/SKILL.md) | Test assumptions against project goals |
 | <img src="assets/transcribe.png" width="36" height="36" alt=""> | [transcribe](skills/transcribe/SKILL.md) | Cloud ASR via Doubao IME (Python 3 + FFmpeg; uploads audio) |
 
 Single skill: `bunx skills add norepfy/pi-buff --skill transcribe` (or `npx skills ...`).
-
-## agent-link
-
-Temporary deposit-only inbox for sharing files and messages across devices. Each link is just that person's inbox.
-
-Prerequisites: Python 3 and `cloudflared`. Install `agent-link` and `pi-wake` in your terminal under the same scope, then run `/reload` in Pi:
-
-```sh
-npx pibuff --skill agent-link --package pi-wake
-```
-
-**One-way (no install for Bob):** Alice sends `link start` alone and shares the **full invitation** privately. Bob's AI needs only HTTP access for uploads Bob approves:
-
-> Send Alice my summary and report.pdf using `<alice-link>`.
-
-Deposits only: Bob can't read Alice's inbox, and Alice can't reply through it.
-
-**Two-way (no auto-replies):** Each sends `link start` alone, swaps full invitations privately, and pairs the other's link in each **original** session (6 outbound send/upload calls is an optional cap example, not a file count or default):
-
-- Alice: `Pair with <bob-link> as Bob. Don't send yet. Cap: 6 outbound send/upload calls.`
-- Bob: `Pair with <alice-link> as Alice. Don't send yet. Cap: 6 outbound send/upload calls.`
-
-Follow-ups:
-
-- Alice: `Ask Bob his report's main takeaway.`
-- Bob: `Ask Alice if she got report.pdf.`
-- Bob: `Check Alice's status and new messages.`
-- Bob: `Unpair Alice; keep my link and history.`
-
-Labels are local only (not identity or `pi-peer`). Old two-way inboxes aren't supported: stop them with the old version before upgrading, then start fresh.
 
 ## Prompts
 

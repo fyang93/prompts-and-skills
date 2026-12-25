@@ -67,42 +67,12 @@ npx pibuff --skill bitter-lesson agent-delegation --package pi-goal pi-wake pi-c
 | | 技能 | 用途 |
 | --- | --- | --- |
 | <img src="assets/agent-delegation.png" width="36" height="36" alt=""> | [agent-delegation](skills/agent-delegation/README.zh.md) | 在 Herdr 或 Tern 分派任务（Bun 或 Node.js 22.19+） |
-| <img src="assets/agent-link.png" width="36" height="36" alt=""> | [agent-link](#agent-link) | 跨设备临时收件箱（[SKILL.md](skills/agent-link/SKILL.md)） |
+| <img src="assets/agent-link.png" width="36" height="36" alt=""> | [agent-link](skills/agent-link/README.zh.md) | 跨设备临时收件箱（Python 3 + `cloudflared`） |
 | <img src="assets/bilibili-download.png" width="36" height="36" alt=""> | [bilibili-download](skills/bilibili-download/SKILL.md) | 下载可访问的 B 站视频为 MP4（Python 3） |
 | <img src="assets/bitter-lesson.png" width="36" height="36" alt=""> | [bitter-lesson](skills/bitter-lesson/SKILL.md) | 围绕项目目标验证假设 |
 | <img src="assets/transcribe.png" width="36" height="36" alt=""> | [transcribe](skills/transcribe/SKILL.md) | 豆包云端转写（Python 3 + FFmpeg；上传音频） |
 
 单独安装技能：`bunx skills add norepfy/pi-buff --skill transcribe`（或 `npx skills ...`）。
-
-## agent-link
-
-用于跨设备收发文件和消息的临时投递收件箱。每条链接只代表本人的收件箱。
-
-前置条件：Python 3 和 `cloudflared`。在终端同一作用域下安装 `agent-link` 和 `pi-wake`，再在 Pi 中运行 `/reload`：
-
-```sh
-npx pibuff --skill agent-link --package pi-wake
-```
-
-**单向（Bob 无需安装）：** Alice 单独发送 `link start`，再私下转发**完整邀请**。Bob 的 AI 只需能通过 HTTP 上传 Bob 同意发送的内容：
-
-> 用 `<alice-link>` 把摘要和 report.pdf 发给 Alice。
-
-仅支持投递：Bob 无法读取 Alice 的收件箱，Alice 也无法通过此链接回复。
-
-**双向（不会自动回复）：** 双方各自单独发送 `link start`，私下互换完整邀请，再在各自**原会话**中配对对方链接（6 次对外发送/上传调用仅为可选示例上限，非文件数或默认值）：
-
-- Alice：`和 <bob-link> 配对，备注为 Bob。先别发。上限：6 次对外发送/上传调用。`
-- Bob：`和 <alice-link> 配对，备注为 Alice。先别发。上限：6 次对外发送/上传调用。`
-
-跟进示例：
-
-- Alice：`问 Bob 这份报告的主要结论是什么。`
-- Bob：`问 Alice 收到 report.pdf 没。`
-- Bob：`查看 Alice 的状态和新消息。`
-- Bob：`解除 Alice 配对，保留我的链接和历史。`
-
-备注名仅本地有效（不代表身份，不写入 `pi-peer`）。旧版双向收件箱已不支持：升级前先用旧版本停止，再重新创建。
 
 ## 提示词
 
