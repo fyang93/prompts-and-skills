@@ -118,7 +118,7 @@ async function close(host: PiTerminal, target: PiTab, size?: number) {
 
 function stamp(path: string) {
   const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  check(stat?.isFile(), 'session_missing');
+  check(stat && stat.isFile(), 'session_missing');
   return [stat.dev, stat.ino, stat.size, stat.ctimeNs].join(':');
 }
 
@@ -146,7 +146,7 @@ async function launch(host: PiTerminal, job: Submission, session: string, prior?
 
 export async function collect(host: PiTerminal, receipt: string, keep = false, closing = false, direct = false) {
   const answer = await replay(receipt, direct);
-  if (!closing && (answer.status === 'unconfirmed' || answer.reason === 'draft_present')) return answer;
+  if (!closing && (answer.status === 'unconfirmed' || ('reason' in answer && answer.reason === 'draft_present'))) return answer;
   if (answer.cleanup !== 'kept') {
     check(!closing, 'not_kept');
     return answer;

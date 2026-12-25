@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
+import { parentState } from './state.mts';
 import { nativeTargets, parentKind } from './parent.mts';
 import { activeConfiguration, authorize, configuration, confirmGrant, piNeedsTrustFallback, resourceHelp, revokeGrant, type Grant } from './config.mts';
 import { acknowledge, bindParent, pointer, recovered } from './pi-recovery.mts';
@@ -15,7 +16,8 @@ const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max
 const help = `run [--label TITLE] --task TEXT
 batch [--label TITLE] TASK ...  (parallel; label all or none)
 Pi run/batch: choose --thinking ${thinkingLevels.join('|')} for the task, or omit for Pi's default.
-ask RECEIPT --task TEXT | close RECEIPT  (ask: kept or auto-closed Pi within 24h; close: kept Pi)
+ask RECEIPT --task TEXT  (latest collected receipt; auto-closed Pi or Herdr Claude/agy within 24h; kept Pi)
+close RECEIPT  (kept Pi only)
 pending | collect RECEIPT... [--keep]  (same parent + directory)
 revoke --kind NAME  (clear session cross-harness grant)
 --async, or a sync wait that runs out, returns submitted (with wake: true|false). If wake is true, wait for event then run pending/collect; otherwise collect later.
@@ -27,7 +29,8 @@ const consumed = new Map<string, boolean>();
 function recordDelivery(receipt: string, answer: { status: string; cleanup?: string }, pi: boolean) {
   if (answer.status === 'submitted') return;
   const retain = answer.cleanup === 'pending' || answer.cleanup === 'unconfirmed' ||
-    (pi && (answer.cleanup === 'kept' || answer.status === 'result_candidate'));
+    (pi && (answer.cleanup === 'kept' || answer.status === 'result_candidate')) ||
+    (answer.status === 'result_candidate' && answer.cleanup === 'closed' && /^native\.(claude|agy)\./.test(receipt));
   if (!retain || 'result' in answer || 'candidate' in answer) consumed.set(receipt, retain);
 }
 
@@ -145,15 +148,22 @@ async function main() {
     const receipts = [token, ...extra];
     check(!native.length && (!extra.length || command === 'collect') && Object.keys(values).every(k => keys.includes(k)) &&
       (command !== 'ask' || values.task?.trim()) && receipts.every(r => receiptPattern.test(r) ||
-        (command === 'collect' && !values.keep && nativeReceipt.test(r))) &&
+        (command !== 'close' && !values.keep && nativeReceipt.test(r))) &&
       new Set(receipts).size === receipts.length, 'invalid_receipt');
     const jobs = receipts.map(async receipt => {
       const [name, type, , , id] = receipt.split('.');
       check(type === 'pi' ? receiptPattern.test(receipt) : nativeTargets.has(type), 'invalid_receipt');
       const model = id ? Buffer.from(id, 'base64url').toString() : undefined;
       if (type !== 'pi') {
-        check(!inTern, 'not_wrapped');
-        return nativeJob(receipt, session, undefined, undefined, parentKind(parent) === 'pi');
+        check(!inTern && !worker, 'not_wrapped');
+        const isPi = parentKind(parent) === 'pi';
+        if (command === 'collect') return nativeJob(receipt, session, undefined, undefined, isPi);
+        const { continuation } = await import('./native.mts');
+        const prior = continuation(parentState(parent.pane_id, session), receipt, type);
+        const task = promptFor(values.task!);
+        const policy = await policyFor(type, prior.model, values['user-requested'] ? task : undefined);
+        return nativeJob('native.' + type + '.' + randomBytes(16).toString('hex'), session,
+          { kind: type, task, grant: policy.grant, model: policy.model, prior: receipt }, values.async, isPi);
       }
       if (command !== 'ask') return collectPi(receipt, !!values.keep, command === 'close');
       const task = promptFor(values.task!);

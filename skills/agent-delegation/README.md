@@ -61,7 +61,7 @@ Use the same parent pane and working directory for receipt commands:
 - `"$DELEGATE" batch [--label TITLE] TASK ...` — dispatch parallel tasks.
 - `"$DELEGATE" pending` — check uncertain or uncollected deliveries.
 - `"$DELEGATE" collect RECEIPT... [--keep]` — fetch replies from async or timed-out runs.
-- `"$DELEGATE" ask RECEIPT --task TEXT` — follow up on a kept or auto-closed Pi session (within 24h).
+- `"$DELEGATE" ask RECEIPT --task TEXT` — follow up on auto-closed Pi, Claude or agy sessions (within 24h), or a kept Pi session.
 - `"$DELEGATE" close RECEIPT` — close a kept Pi session.
 - `"$DELEGATE" revoke --kind NAME` — clear a session-level cross-harness grant.
 
@@ -70,7 +70,9 @@ Use the same parent pane and working directory for receipt commands:
 <details>
 <summary>Continuation and host nuances</summary>
 
-**Pi continuation**
+**Continue the original conversation**
+- Herdr supports Pi, Claude and agy; Tern supports Pi. No harness, model or native session ID is needed. Use the new receipt after each turn. Use `run` for an independent review.
+- For Claude and agy, `ask` requires automatic cleanup, not `--keep`. It rechecks authorization and model limits against the recorded model ID. Use full IDs, not aliases, in allowlists. A spent receipt, takeover or unverifiable session never triggers fresh dispatch. Do not resend if delivery is uncertain.
 - Run `"$DELEGATE" ask RECEIPT --task TEXT` from the same parent and directory using the latest receipt. For 24 hours after automatic cleanup, this reopens the original session context—not its running processes. The deadline does not affect uncollected replies.
 - Run `"$DELEGATE" collect` before following up on or closing an asynchronous turn.
 - A nonzero `pendingChildren` means the child still has results to collect: ask it to finish in the original dispatch directory rather than reassigning the work.

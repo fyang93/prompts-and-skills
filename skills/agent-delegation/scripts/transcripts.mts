@@ -1,4 +1,4 @@
-// Verify the initial delegated turn of a fresh, identified interactive session.
+// Verify one delegated turn of an identified interactive session.
 // Never select the newest session, search transcripts for prompts or read a terminal.
 import { resolve, sep } from 'node:path';
 import { digest } from './state.mts';
@@ -79,11 +79,22 @@ export function claudeLinks(previous: string | null = null) {
       }
     }
   }
-  return { append, settled: () => !pendingTools.size };
+  return { append, settled: () => !pendingTools.size, tail: () => previous };
 }
 
-export type ClaudeTurnResult = { text: string; hasTurnDuration: boolean; backgroundPending: boolean; followUp: boolean };
-export type ClaudeTurnOptions = { requireTurnDuration?: boolean; allowBackgroundPending?: boolean };
+// A cursor binds an exact log prefix to the native parent of the next turn.
+// Keep only metadata, never copies of prompts or answers.
+export type Cursor = { bytes: number; hash: string; after: string | number; model: string };
+
+export function turnSuffix(raw: string, cursor: Cursor) {
+  const data = Buffer.from(raw);
+  if (!Number.isSafeInteger(cursor.bytes) || cursor.bytes < 1 || data[cursor.bytes - 1] !== 10 ||
+      digest(data.subarray(0, cursor.bytes).toString()) !== cursor.hash) throw Error('session_changed');
+  return data.subarray(cursor.bytes).toString();
+}
+
+export type ClaudeTurnResult = { text: string; model?: string; after: string | null; hasTurnDuration: boolean; backgroundPending: boolean; followUp: boolean };
+export type ClaudeTurnOptions = { previous?: string; requireTurnDuration?: boolean; allowBackgroundPending?: boolean };
 
 function taskNotificationId(content: unknown): string | undefined {
   const raw = typeof content === 'string' ? content :
@@ -118,7 +129,8 @@ function extractBackgroundTaskId(toolResult: unknown, bodyContent: unknown): str
 
 export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeTurnOptions = {}): ClaudeTurnResult {
   let started = false;
-  const links = claudeLinks();
+  const links = claudeLinks(options.previous);
+  let model: string | undefined;
   let finalId: string | undefined;
   let hasTurnDuration = false;
   let justCompacted = false;
@@ -201,6 +213,7 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
         break;
       }
       if (!started) {
+        requireData(!r.isMeta && !r.isCompactSummary);
         requireData(matches(Array.isArray(body) && body.length === 1 ? text(body) : body, task));
         started = true;
       } else {
@@ -249,6 +262,7 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
       requireData(Array.isArray(content) && content.length &&
         content.every(p => ['thinking', 'redacted_thinking', 'text'].includes(p.type)));
       finalId = messageId;
+      model = r.message.model;
       parts.push(...content);
       // A subsequent chunk invalidates any earlier turn_duration marker.
       hasTurnDuration = false;
@@ -259,7 +273,7 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
   if (options.allowBackgroundPending && !parts.length && (backgroundPending || resumed)) throw Error('background_pending');
   if (options.requireTurnDuration) requireData(hasTurnDuration);
   if (backgroundPending && !options.allowBackgroundPending) throw new Error('session_unconfirmed');
-  return { text: text(parts), hasTurnDuration, backgroundPending, followUp };
+  return { text: text(parts), hasTurnDuration, backgroundPending, followUp, model, after: links.tail() };
 }
 
 export function claude(raw: string, id: string, task: Task) {
@@ -320,8 +334,9 @@ export function opencode(raw: string, id: string, task: Task, model?: string) {
   return text(messages.at(-1).parts);
 }
 
-export function agy(raw: string, task: Task, model: string | undefined, session: string) {
+export function agy(raw: string, task: Task, model: string | undefined, session: string, previous?: number) {
   const all = records(raw);
+  if (previous !== undefined) requireData(all[0]?.step_index > previous);
   const first = all.findIndex(s => s.type === 'USER_INPUT');
   const next = all.findIndex((s, i) => i > first && s.type === 'USER_INPUT');
   const steps = next < 0 ? all : all.slice(0, next);
@@ -363,5 +378,5 @@ export function agy(raw: string, task: Task, model: string | undefined, session:
     last.type === 'PLANNER_RESPONSE' && last.source === 'MODEL' && last.status === 'DONE' &&
     (last.tool_calls === undefined || Array.isArray(last.tool_calls) && last.tool_calls.length === 0) &&
     typeof last.content === 'string' && last.content.trim());
-  return { text: last.content as string, followUp: next >= 0 };
+  return { text: last.content as string, followUp: next >= 0, model: last.model as string, after: last.step_index as number };
 }

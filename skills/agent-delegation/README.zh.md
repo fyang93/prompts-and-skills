@@ -61,7 +61,7 @@ flowchart LR
 - `"$DELEGATE" batch [--label TITLE] TASK ...` — 并行派发多个任务。
 - `"$DELEGATE" pending` — 核查状态不明或待查收的任务。
 - `"$DELEGATE" collect RECEIPT... [--keep]` — 查收异步或超时任务的回复。
-- `"$DELEGATE" ask RECEIPT --task TEXT` — 追问驻留或 24 小时内自动回收的 Pi 会话。
+- `"$DELEGATE" ask RECEIPT --task TEXT` — 追问自动回收的 Pi、Claude 或 agy 会话（24 小时内），也可追问驻留的 Pi。
 - `"$DELEGATE" close RECEIPT` — 关闭驻留的 Pi 会话。
 - `"$DELEGATE" revoke --kind NAME` — 撤销当前会话的跨 harness 授权。
 
@@ -70,7 +70,9 @@ flowchart LR
 <details>
 <summary>续接与宿主差异</summary>
 
-**Pi 续接**
+**续接原会话**
+- Herdr 支持 Pi、Claude 和 agy，Tern 支持 Pi。无需再填 Harness、模型或会话 ID。每轮返回新回执，下一轮用新回执；独立复审用 `run`。
+- Claude 和 agy 仅支持自动回收的会话，不支持通过 `ask` 追问 `--keep` 窗口。续接会用记录中的完整模型 ID 复查授权和模型限制，白名单请勿填别名。回执已用、会话被接手或无法核实时不会改派。送达不明时不要重发。
 - 在原父会话、原工作目录中使用最新回执执行 `"$DELEGATE" ask RECEIPT --task TEXT`。自动回收后 24 小时内可重新打开原会话上下文——恢复的是上下文，不是运行中的进程。该期限不影响未查收的回复。
 - 异步回复须先执行 `"$DELEGATE" collect`，再追问或关闭。
 - `pendingChildren` 非零表示子 Pi 还有下游结果待收，可让它回到原派发目录继续查收，无需重派任务。

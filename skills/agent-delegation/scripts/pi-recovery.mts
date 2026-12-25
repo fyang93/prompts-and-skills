@@ -19,7 +19,7 @@ export type Pointer = Binding & {
 } & ({ cleanup: 'pending'; end?: number } | { cleanup: 'closed' | 'unconfirmed' | 'kept'; end: number });
 let state: ReturnType<typeof parentState>;
 let wake = false;
-const lifetime = 24 * 60 * 60 * 1000;
+export const lifetime = 24 * 60 * 60 * 1000;
 
 export function bindParent(session?: string, pane = process.env.HERDR_PANE_ID, parentIsPi = false) {
   state = parentState(pane, session);
@@ -38,9 +38,9 @@ export function remember(pointer: Pointer) {
 }
 
 // Either side can be last. Check the other fact only after publishing our own.
-function archiveDelivered(key: string) {
+export function archiveDelivered(key: string) {
   const saved = state.read(key);
-  if (saved?.pi && saved.cleanup === 'closed' && saved.delivered) state.archive(key);
+  if (saved?.cleanup === 'closed' && saved.delivered && (saved.pi || saved.closedAt)) state.archive(key);
 }
 
 function read(key: string, archived = false): Pointer {

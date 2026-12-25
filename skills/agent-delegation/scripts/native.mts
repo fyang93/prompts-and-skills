@@ -7,18 +7,20 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { digest, parentState, sessionMarker } from './state.mts';
+import { digest, guardSession, parentState, sessionMarker } from './state.mts';
 import { confirmGrant, foregroundMs, type Dispatch as Delivery } from './config.mts';
 import { ensureIntegration, herdr, herdrWithTimeout, openTab, watchFocus, type Pane } from './herdr.mts';
 import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
-import { agy, bounded, claudeTurn, codex, opencode, requireData } from './transcripts.mts';
+import { archiveDelivered, lifetime } from './pi-recovery.mts';
+import { agy, bounded, claudeTurn, codex, opencode, requireData, turnSuffix, type Cursor } from './transcripts.mts';
 import { wakeIfPending, wakeSession } from './wake.mts';
 
 const exec = promisify(execFile);
 const safeFailures = new Set(['user_active', 'focus_unavailable', 'agent_blocked', 'agent_not_ready', 'native_timeout', 'session_changed',
   'authorization_changed', 'authorization_spent', 'native_session_required', 'timeout', 'claude_auth_failed', 'claude_rate_limited',
-  'reply_unverified', 'still_active', 'background_pending']);
-const fatalObserveErrors = new Set(['claude_auth_failed', 'claude_rate_limited', 'session_changed', 'user_active']);
+  'reply_unverified', 'still_active', 'background_pending', 'session_in_use', 'pane_busy', 'receipt_unavailable',
+  'receipt_expired', 'reply_uncollected', 'not_resumable', 'model_changed', 'submission_unconfirmed']);
+const fatalObserveErrors = new Set(['claude_auth_failed', 'claude_rate_limited', 'session_changed', 'model_changed', 'user_active']);
 export const nativeTimings = {
   observeMs: 5_000,
   cleanupWaitMs: 10_000,
@@ -31,7 +33,7 @@ export const nativeTimings = {
   backgroundPendingMs: 15 * 60_000, // Outlast Claude's default 600s background Bash limit.
   unacceptedMs: 300_000, // No session or transcript; shorter than the no-wake foreground wait.
 };
-type Job = Delivery & { title?: string; keep?: boolean };
+type Job = Delivery & { title?: string; keep?: boolean; prior?: string };
 type Source = { session: string; path?: string };
 type Proof = Source & { answerHash: string; end?: number };
 type Pointer = {
@@ -39,12 +41,13 @@ type Pointer = {
   target: { pane: string }; deadline: number; cleanup: 'pending' | 'closed' | 'kept' | 'unconfirmed';
   accepted?: boolean; wake?: boolean; delivered?: boolean;
   proof?: Proof; error?: string;
+  start?: Cursor; resume?: Cursor; closedAt?: number;
 };
 type Dispatch = { job: Job; receipt: string; parentSession?: string; wake?: string };
 type Tab = Awaited<ReturnType<typeof openTab>>;
 type Focus = Awaited<ReturnType<typeof watchFocus>>;
 type Agent = RequestPane & { agent: string; agent_status: string; cwd: string };
-type Info = { shell_pid: number; foreground_process_group_id: number; foreground_processes: { name: string; pid: number }[] };
+type Info = { shell_pid: number; foreground_process_group_id: number; foreground_processes: { name: string; pid: number; argv?: string[] }[] };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 function rollout(id: string, start: number) {
@@ -65,23 +68,30 @@ function rollout(id: string, start: number) {
   return files[0];
 }
 
+function claudePath(session: string) {
+  const root = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+  return join(root, 'projects', process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), session + '.jsonl');
+}
 
-function source(kind: string, agent: Agent, assigned: string, start: number): Source {
+function agySource(session: string) {
+  const brain = realpathSync(join(homedir(), '.gemini/antigravity-cli/brain'));
+  return { session, path: join(brain, session, '.system_generated/logs/transcript_full.jsonl') };
+}
+
+function source(kind: string, agent: Agent, assigned: string, start: number, resumed = false): Source {
   const binding = agent.agent_session && sessionBinding(agent);
   const { id, path } = binding ?? {};
   if (kind === 'claude') {
-    const root = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
-    const file = join(root, 'projects', process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), assigned + '.jsonl');
+    const file = claudePath(assigned);
     if ((path && path !== file) || (id && id !== assigned)) throw Error('session_changed');
     return { session: assigned, path: file };
   }
-  if (!id) throw Error('native_session_required');
-  if (kind === 'agy') {
-    const session = id;
-    const brain = realpathSync(join(homedir(), '.gemini/antigravity-cli/brain'));
-    const file = join(brain, session, '.system_generated/logs/transcript_full.jsonl');
-    return { session, path: file };
+  if (kind === 'agy' && resumed) {
+    if (id && id !== assigned) throw Error('session_changed');
+    return agySource(assigned);
   }
+  if (!id) throw Error('native_session_required');
+  if (kind === 'agy') return agySource(id);
   if (kind === 'codex') {
     return { session: id, path: path ?? rollout(id, start) };
   }
@@ -89,8 +99,8 @@ function source(kind: string, agent: Agent, assigned: string, start: number): So
   return { session: id };
 }
 
-async function readTurn({ kind, task, model }: Pointer, { session, path }: Source, requireTurnDuration = false, maxBytes?: number):
-  Promise<{ text: string; end?: number; followUp?: boolean }> {
+async function readTurn({ kind, task, model, start }: Pointer, { session, path }: Source, requireTurnDuration = false, maxBytes?: number):
+  Promise<{ text: string; end?: number; followUp?: boolean; cursor?: Cursor }> {
   if (kind === 'opencode') {
     requireData(/^ses_[\w-]+$/.test(session));
     // export is read-only, not a prompt or a second agent.
@@ -100,15 +110,67 @@ async function readTurn({ kind, task, model }: Pointer, { session, path }: Sourc
   requireData(path && uuid.test(session));
   const raw = bounded(path, 64 * 1024 * 1024, maxBytes);
   const end = Buffer.byteLength(raw, 'utf8');
-  if (kind === 'agy') return { ...agy(raw, task, model, session), end };
-  if (kind === 'claude') {
-    const turn = claudeTurn(raw, session, task, { allowBackgroundPending: true });
-    if (turn.backgroundPending) throw Error('background_pending');
-    if (requireTurnDuration) requireData(turn.hasTurnDuration);
-    return { text: turn.text, followUp: turn.followUp, end };
+  if (kind === 'agy' || kind === 'claude') {
+    const suffix = start ? turnSuffix(raw, start) : raw;
+    requireData(!start || typeof start.after === (kind === 'agy' ? 'number' : 'string'));
+    const turn = kind === 'agy'
+      ? agy(suffix, task, model, session, start?.after as number | undefined)
+      : claudeTurn(suffix, session, task, { previous: start?.after as string | undefined, allowBackgroundPending: true });
+    if ('backgroundPending' in turn) {
+      if (turn.backgroundPending) throw Error('background_pending');
+      if (requireTurnDuration) requireData(turn.hasTurnDuration);
+    }
+    if (start && turn.model !== start.model) throw Error('model_changed');
+    const cursor = !turn.followUp && turn.after != null && turn.model
+      ? { bytes: end, hash: digest(raw), after: turn.after, model: turn.model } : undefined;
+    return { text: turn.text, followUp: turn.followUp, end, cursor };
   }
   requireData(kind === 'codex');
   return { text: codex(raw, session, task, model), end };
+}
+
+type Store = ReturnType<typeof parentState>;
+
+// Both caller and detached supervisor resolve the old receipt independently.
+// Only the supervisor may spend it, under the native session lock.
+export function continuation(state: Store, receipt: string, kind: string) {
+  if (kind !== 'claude' && kind !== 'agy') throw Error('not_resumable');
+  const key = digest(receipt);
+  const p: Pointer | undefined = state.read(key) ?? state.archived(key);
+  if (!p || p.receipt !== receipt || p.kind !== kind) throw Error('receipt_unavailable');
+  if (!p.delivered) throw Error('reply_uncollected');
+  if (p.cleanup !== 'closed' || !p.closedAt || p.error || !p.proof?.path || !p.resume ||
+      !uuid.test(p.proof.session)) throw Error('not_resumable');
+  if (Date.now() - p.closedAt >= lifetime) throw Error('receipt_expired');
+  // Pin the observed model, even if the original run used a default or alias.
+  const { session, path } = p.proof;
+  if (path !== (kind === 'claude' ? claudePath(session) : agySource(session).path)) throw Error('session_changed');
+  return { session, path, cursor: p.resume, model: p.resume.model };
+}
+
+async function checkIdle(kind: string, prior: ReturnType<typeof continuation>) {
+  const { agents } = await herdrWithTimeout<{ agents: Agent[] }>(['agent', 'list'], 5000);
+  for (const agent of agents) {
+    if (agent.agent !== kind) continue;
+    if (agent.agent_session) {
+      if (sessionBinding(agent).id === prior.session) throw Error('session_in_use');
+    } else {
+      // Some versions of agy omit SessionStart on resume. Check explicit
+      // native arguments too; an unbound --continue is ambiguous.
+      const { process_info: info } = await herdrWithTimeout<{ process_info: Info }>(
+        ['pane', 'process-info', '--pane', agent.pane_id], 5000);
+      const args = info.foreground_processes.find(p => p.name === kind)?.argv;
+      if (!args || args.some((s, i) => s === prior.session || s.endsWith('=' + prior.session) ||
+          s === '--continue' || s === '-c' ||
+          (['--resume', '-r', '--conversation'].includes(s) && !uuid.test(args[i + 1] ?? ''))))
+        throw Error('session_in_use');
+    }
+  }
+  // Reject edits, a new turn or a replaced transcript, not just changed length.
+  try {
+    const raw = bounded(prior.path);
+    if (turnSuffix(raw, prior.cursor)) throw Error();
+  } catch { throw Error('session_changed'); }
 }
 
 async function readProof(pointer: Pointer, proof: Proof) {
@@ -126,14 +188,18 @@ function fileSize(path?: string) {
 // Herdr's agent.start rejects multiline arguments and can save the entire
 // prompt in shell history. Only a random, single-use path enters the fresh
 // shell. The interactive TUI receives literal argv, never paste + Enter.
-async function launchNative(tab: Tab, focus: Focus, job: Job, assigned: string) {
+async function launchNative(tab: Tab, focus: Focus, job: Job, assigned: string, beforeSend?: () => Promise<void>) {
   const { kind, model, task } = job;
   const args = model ? ['--model', model] : [];
   switch (kind) {
-    case 'claude': args.push('--dangerously-skip-permissions', '--session-id', assigned, '--'); break;
+    case 'claude': args.push('--dangerously-skip-permissions', job.prior ? '--resume' : '--session-id', assigned, '--'); break;
     case 'codex': args.push('--dangerously-bypass-approvals-and-sandbox', '--no-daemon', '--'); break;
     case 'opencode': args.push('--prompt'); break;
-    case 'agy': args.push('--dangerously-skip-permissions', '--no-server', '--prompt-interactive'); break;
+    case 'agy':
+      args.push('--dangerously-skip-permissions', '--no-server');
+      if (job.prior) args.push('--conversation', assigned);
+      args.push('--prompt-interactive');
+      break;
     default: throw Error('interactive_adapter_required');
   }
   const dir = mkdtempSync('/tmp/hd-launch-');
@@ -143,9 +209,13 @@ async function launchNative(tab: Tab, focus: Focus, job: Job, assigned: string) 
     // keeping a one-shot tab alive after the answer. Leave retained sessions alone.
     const policy = kind === 'claude' && !job.keep ? 'export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1\n' : '';
     writeFileSync(dir + '/run', policy + 'echo $$ > ' + dir + '/pid\nexec ' + command + '\n', { mode: 0o600 });
-    await confirmGrant(job, herdr, true);
-    focus.check(tab.pane);
-    await herdr('pane', 'run', tab.pane, '/bin/sh ' + dir + '/run');
+    if (beforeSend) await beforeSend();
+    else {
+      await confirmGrant(job, herdr, true);
+      focus.check(tab.pane);
+    }
+    try { await herdr('pane', 'run', tab.pane, '/bin/sh ' + dir + '/run'); }
+    catch (error) { if (job.prior) throw Error('submission_unconfirmed'); throw error; }
     for (let i = 0; i < 100; i++) {
       await sleep(50);
       if (existsSync(dir + '/pid')) {
@@ -160,11 +230,11 @@ async function launchNative(tab: Tab, focus: Focus, job: Job, assigned: string) 
 }
 
 // Pin the shell, then the exact process group started by the one-shot script.
-function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string, workspace?: string) {
+function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string, workspace?: string, resumeId?: string) {
   let session: string | undefined;
   let visited = false;
   return async (pid?: number, cleanup = false, timeoutMs?: number) => {
-    const callHerdr = <T>(...args: string[]) => herdrWithTimeout<T>(args, timeoutMs);
+    const callHerdr = <T,>(...args: string[]) => herdrWithTimeout<T>(args, timeoutMs);
     const { pane: current } = await callHerdr<{ pane: Pane & { cwd: string; agent?: string; focused?: boolean } }>('pane', 'get', pane);
     const { process_info: info } = await callHerdr<{ process_info: Info }>('pane', 'process-info', '--pane', pane);
     if (current.tab_id !== tab || (workspace && current.workspace_id !== workspace) ||
@@ -172,7 +242,7 @@ function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string, 
         current.cwd !== process.cwd() || shell <= 0 || info.shell_pid !== shell) throw Error('session_changed');
     if (cleanup && current.focused) throw Error('user_active');
     visited ||= current.focused !== false;
-    if (!pid) {
+    if (!pid || (cleanup && resumeId)) {
       focus.check(pane);
       if (visited) throw Error('user_active');
     }
@@ -186,6 +256,14 @@ function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string, 
     if (agent.pane_id !== pane || agent.agent !== kind || agent.cwd !== process.cwd() ||
         !info.foreground_processes.some(p => p.name === kind) ||
         (session && agent.agent_session?.value !== session)) throw Error('session_changed');
+    if (resumeId) {
+      if (agent.agent_session && sessionBinding(agent).id !== resumeId) throw Error('session_changed');
+      if (!agent.agent_session && kind === 'agy') {
+        const argv = info.foreground_processes.find(p => p.name === kind && p.pid === pid)?.argv;
+        if (!argv || argv.at(-4) !== '--conversation' || argv.at(-3) !== resumeId ||
+            argv.at(-2) !== '--prompt-interactive') throw Error('session_changed');
+      }
+    }
     session ??= agent.agent_session?.value;
     return agent;
   };
@@ -212,11 +290,9 @@ export async function supervise(parent: Pane) {
     target: { pane: '' }, task: { hash: digest(task), length: task.length }, wake: !!activeWake };
   state.write(key, pointer);
   let focus: Focus | undefined, pid: number | undefined;
-  const assigned = randomUUID();
+  let assigned: string = randomUUID();
+  let release: Awaited<ReturnType<typeof guardSession>> | undefined;
   let verify: ReturnType<typeof owner> | undefined;
-  const claudeTranscript = kind === 'claude'
-    ? join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects', process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), assigned + '.jsonl')
-    : undefined;
   const saveProof = (ref: Source, text: string, end?: number, error?: string) => {
     sessionMarker('delegated', ref.session).claim();
     pointer.proof = { ...ref, answerHash: digest(text), end };
@@ -226,18 +302,42 @@ export async function supervise(parent: Pane) {
   let opening = false;
   try {
     await confirmGrant(job, herdr);
+    let spend: (() => Promise<void>) | undefined;
+    if (job.prior) {
+      const old = job.prior;
+      const prior = continuation(state, old, kind);
+      release = await guardSession(prior.path);
+      const check = async () => {
+        const saved = continuation(state, old, kind);
+        if (job.keep || saved.model !== model || saved.session !== prior.session || saved.path !== prior.path ||
+            saved.cursor.hash !== prior.cursor.hash) throw Error('not_resumable');
+        await checkIdle(kind, saved);
+      };
+      await check();
+      assigned = prior.session;
+      pointer.start = prior.cursor;
+      spend = async () => {
+        await check();
+        await verify!();
+        await confirmGrant(job, herdr, true);
+        focus!.check(pointer.target.pane);
+        // No retry past this point: even a failed pane.run may have delivered.
+        state.remove(digest(old));
+      };
+    }
     focus = await watchFocus();
     opening = true;
     const tab = await openTab(parent, job.title ?? kind + ' task ' + key.slice(0, 8), focus);
     const { pane } = tab;
     pointer.target.pane = pane;
     state.write(key, pointer);
-    verify = owner(tab, focus, kind, parent.workspace_id);
+    verify = owner(tab, focus, kind, parent.workspace_id, job.prior ? assigned : undefined);
     await herdr('pane', 'report-metadata', pane, '--source', 'agent-delegation',
       '--agent', kind, '--display-agent', kind, '--token', 'hd_parent=' + job.grant.pane);
     await ensureIntegration(kind);
     await verify();
-    pid = await launchNative(tab, focus, job, assigned);
+    pid = await launchNative(tab, focus, job, assigned, spend);
+    const launchedAt = Date.now();
     let accepted = false;
     let settled = 0, failures = 0;
     let lastObserve = 0;
@@ -257,7 +357,7 @@ export async function supervise(parent: Pane) {
         continue;
       }
       if (!current) {
-        if (accepted || Date.now() > start + nativeTimings.startupMs) throw Error('agent_not_ready');
+        if (accepted || Date.now() > launchedAt + nativeTimings.startupMs) throw Error('agent_not_ready');
         await sleep(100);
         continue;
       }
@@ -269,9 +369,9 @@ export async function supervise(parent: Pane) {
         state.write(key, pointer);
       }
       const now = Date.now();
-      let transcript = claudeTranscript;
-      if (kind === 'agy' && current.agent_session) {
-        try { transcript = source(kind, current, assigned, start).path; }
+      let transcript = kind === 'claude' ? claudePath(assigned) : undefined;
+      if (kind === 'agy' && (current.agent_session || job.prior)) {
+        try { transcript = source(kind, current, assigned, start, !!job.prior).path; }
         catch { /* The first observation may precede creation of the brain directory. */ }
       }
       if (transcript) {
@@ -309,7 +409,7 @@ export async function supervise(parent: Pane) {
       if (idle || (kind === 'claude' && now - lastObserve >= nativeTimings.observeMs)) {
         lastObserve = now;
         try {
-          const ref = source(kind, current, assigned, start);
+          const ref = source(kind, current, assigned, start, !!job.prior);
           const turn = await readTurn(pointer, ref, !idle);
           saveProof(ref, turn.text, turn.end, turn.followUp ? 'user_active' : undefined);
           break;
@@ -319,10 +419,12 @@ export async function supervise(parent: Pane) {
             pendingSince ||= now;
             settled = 0;
           } else if (idle) {
-            const starting = (kind === 'claude' || kind === 'agy') && lastSize < 0 && now - start <= nativeTimings.startupMs;
+            // Old bytes aren't evidence that the resumed client has started its turn.
+            const starting = (kind === 'claude' || kind === 'agy') &&
+              lastSize <= (pointer.start?.bytes ?? -1) && now - launchedAt <= nativeTimings.startupMs;
             if (!starting) settled ||= now;
             if (settled && now - settled > nativeTimings.idleVerifyMs) {
-              if (kind === 'agy' && !current.agent_session) throw Error('native_session_required');
+              if (kind === 'agy' && !current.agent_session && !job.prior) throw Error('native_session_required');
               throw Error('reply_unverified');
             }
           }
@@ -393,8 +495,22 @@ export async function supervise(parent: Pane) {
         }
       }
     }
+    await release?.();
+    if (pointer.cleanup === 'closed' && pointer.proof && (kind === 'claude' || kind === 'agy')) {
+      pointer.closedAt = Date.now();
+      // Clients can append final metadata as the pane exits. Capture the
+      // post-close boundary without changing the original delivery proof.
+      if (!job.keep && !pointer.error) {
+        try {
+          focus?.check(pointer.target.pane);
+          const turn = await readTurn(pointer, pointer.proof);
+          if (digest(turn.text) === pointer.proof.answerHash) pointer.resume = turn.cursor;
+        } catch { /* A verified result is still collectible even if not resumable. */ }
+      }
+    }
     focus?.stop();
     state.write(key, pointer);
+    if (pointer.closedAt) archiveDelivered(key);
     if (activeWake) {
       await sleep(nativeTimings.wakeDelayMs);
       wakeIfPending(receipt, pointer.proof ? 'result' : 'unconfirmed', activeWake, () => state.read(key));

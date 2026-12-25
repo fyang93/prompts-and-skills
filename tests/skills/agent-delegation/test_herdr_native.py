@@ -1,5 +1,6 @@
 """Real Claude TUI with an isolated directory and a loopback response fixture."""
 from contextlib import contextmanager
+from hashlib import sha256
 import http.server
 import json
 import os
@@ -23,6 +24,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = json.dumps(body.get("messages"))
         reply = "second-ok" if "Next-" in messages else "interactive-ok"
+        if "FollowUp-" in messages:
+            reply = f"review-{messages.count('FollowUp-')}" if "OriginalReview-" in messages else "missing context"
         background = "KeptBash-" in messages
         if background:
             reply = "resumed-ok" if "<task-notification>" in messages else "waiting"
@@ -327,6 +330,78 @@ class NativeTests(unittest.TestCase):
         finally:
             herdr("pane", "close", pane)
             self.closed(pane)
+
+    def test_claude_receipts_select_the_original_session_and_advance_once(self):
+        original = "OriginalReview-" + uuid4().hex
+        follow = "FollowUp-" + uuid4().hex
+        first = self.call("run", "--kind", "claude", "--task", original)
+        other = self.call("run", "--kind", "claude", "--task", "Independent review")
+        self.assertNotEqual(first["session"], other["session"])
+        self.closed(first["pane"], other["pane"])
+        cmd = ("ask", first["receipt"], "--task", follow)
+        original_options = self.options
+        try:
+            self.options = dict(original_options, cwd=self.root)
+            self.assertEqual(self.call(*cmd, code=1)["reason"], "receipt_unavailable")
+            self.options = dict(original_options, env=request_fixture(self.root, "claude"))
+            self.assertEqual(self.call(*cmd, code=1)["reason"], "receipt_unavailable")
+        finally:
+            self.options = original_options
+        second = self.call(*cmd, "--async")
+        self.assertEqual(second["status"], "submitted")
+        self.assertEqual(self.call("ask", second["receipt"], "--task", follow, code=1)["reason"], "reply_uncollected")
+        second = self.call("collect", second["receipt"])
+        self.assertEqual(second["result"], "review-1")
+        self.closed(second["pane"])
+        self.assertEqual(self.call("ask", first["receipt"], "--task", follow, code=1)["reason"], "receipt_unavailable")
+        cmd = [self.hd, "ask", second["receipt"], "--task", follow]
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **self.options) as one:
+            two = subprocess.run(cmd, capture_output=True, text=True, timeout=50, **self.options)
+            answers = [json.loads(one.communicate(timeout=50)[0]), json.loads(two.stdout)]
+        [third] = [a for a in answers if a["status"] == "result_candidate"]
+        [blocked] = [a for a in answers if a["status"] == "unconfirmed"]
+        self.assertIn(blocked["reason"], ("pane_busy", "receipt_unavailable"))
+        self.assertEqual(third["result"], "review-2")
+        self.closed(third["pane"])
+        chain = [first, second, third]
+        self.assertEqual(len({job["receipt"] for job in chain}), 3)
+        self.assertEqual({job["session"] for job in chain}, {first["session"]})
+        [path] = (self.root / "projects").glob("*/" + first["session"] + ".jsonl")
+        rows = list(map(json.loads, path.read_text().splitlines()))
+        self.assertEqual([r["message"]["content"] for r in rows if r["type"] == "user"], [original, follow, follow])
+        self.assertEqual(len({r["message"]["model"] for r in rows if r["type"] == "assistant"}), 1)
+        with path.open("a") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": "takeover"}}) + "\n")
+        self.assertEqual(self.call("ask", third["receipt"], "--task", follow, code=1)["reason"], "session_changed")
+        # Age only the isolated receipt, not the actual machine clock.
+        key = sha256(third["receipt"].encode()).hexdigest()
+        [pointer] = (self.root / ".agent-delegation").glob(f"*/{key}.resume")
+        saved = json.loads(pointer.read_text())
+        saved["closedAt"] -= 24 * 60 * 60 * 1000
+        pointer.write_text(json.dumps(saved))
+        self.assertEqual(self.call("ask", third["receipt"], "--task", follow, code=1)["reason"], "receipt_expired")
+        self.call("revoke", "--kind", "claude")
+        self.assertEqual(self.call("ask", other["receipt"], "--task", follow, code=1)["reason"], "user_request_required")
+
+    def test_agy_resumes_the_same_conversation_without_keep(self):
+        self.options["cwd"] = self.agy_cwd
+        marker = uuid4().hex[:10]
+        task = f"Remember marker {marker}. No tools. Reply only READY."
+        follow = "What marker did I ask you to remember? Reply with only the marker. No tools."
+        first = self.call("run", "--kind", "agy", "--task", task)
+        jobs = [first]
+        for _ in range(2):
+            self.closed(jobs[-1]["pane"])
+            result = self.call("ask", jobs[-1]["receipt"], "--task", follow)
+            self.assertEqual(result["session"], first["session"])
+            self.assertEqual(result["cleanup"], "closed")
+            self.assertIn(marker, result["result"])
+            jobs.append(result)
+        self.closed(jobs[-1]["pane"])
+        self.assertEqual(len({job["receipt"] for job in jobs}), 3)
+        self.verify_agy(first, task, follow, follow)
+        rows = list(map(json.loads, self.agy_transcript(first["session"]).read_text().splitlines()))
+        self.assertEqual(len({r["model"] for r in rows if r["type"] == "PLANNER_RESPONSE"}), 1)
 
     def test_interactive_followup_and_explicit_keep(self):
         job = self.call("run", "--kind", "claude", "--keep", "--task", "First prompt")

@@ -278,7 +278,7 @@ if (cmd === 'pane current') {
   process.exit(0);
 } else if (cmd === 'pane run') {
   const script = fs.readFileSync(args[3].replace('/bin/sh ', ''), 'utf8');
-  const sid = script.match(/--session-id' '([^']+)'/)?.[1] || '';
+  const sid = script.match(/--(?:session-id|resume)' '([^']+)'/)?.[1] || '';
   const task = script.match(/--' '([^']+)'/)?.[1] || '';
   state.agentStarted = true;
   state.fgPid = 22222;
@@ -290,12 +290,17 @@ if (cmd === 'pane current') {
   fs.mkdirSync(projDir, { recursive: true });
   const tpath = projDir + '/' + sid + '.jsonl';
   const mode = ${JSON.stringify(options.transcriptMode ?? 'turn_duration')};
-  if (mode === 'unparseable') {
+  if (script.includes("--resume'")) {
+    state.append = tpath;
+    state.delay = 3;
+    state.task = task;
+    fs.writeFileSync(statePath, JSON.stringify(state));
+  } else if (mode === 'unparseable') {
     fs.writeFileSync(tpath, 'not-json\\n');
   } else {
     const rows = [
       { sessionId: sid, cwd, type: 'user', uuid: 'u1', parentUuid: null, message: { content: task } },
-      { sessionId: sid, cwd, type: 'assistant', uuid: 'a1', parentUuid: 'u1', message: { id: 'm1', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'claude-done' }] } },
+      { sessionId: sid, cwd, type: 'assistant', uuid: 'a1', parentUuid: 'u1', message: { id: 'm1', role: 'assistant', model: 'test', stop_reason: 'end_turn', content: [{ type: 'text', text: 'claude-done' }] } },
     ];
     if (mode === 'resuming') {
       rows.splice(1, 1,
@@ -315,7 +320,21 @@ if (cmd === 'pane current') {
     fs.writeFileSync(tpath, rows.map(r => JSON.stringify(r) + '\\n').join(''));
   }
   process.exit(0);
+} else if (cmd === 'agent list') {
+  ok({ agents: [] });
 } else if (cmd === 'agent get') {
+  if (state.append) {
+    if (--state.delay === 0) {
+      const sessionId = state.sessionId;
+      const rows = [
+        { sessionId, cwd, type: 'user', uuid: 'u2', parentUuid: 'a1', message: { content: state.task } },
+        { sessionId, cwd, type: 'assistant', uuid: 'a2', parentUuid: 'u2', message: { model: 'test',
+          role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'new answer' }] } },
+      ];
+      fs.appendFileSync(state.append, rows.map(r => JSON.stringify(r) + '\\n').join(''));
+    }
+    fs.writeFileSync(statePath, JSON.stringify(state));
+  }
   if (state.log) {
     const n = state.poll++;
     const steps = [
@@ -335,6 +354,8 @@ if (cmd === 'pane current') {
   ok({ agent: { pane_id: state.childPane, agent: 'claude', agent_status: state.agentStatus, cwd, agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: state.sessionId } } });
 } else if (cmd === 'pane close') {
   state.closed = true;
+  state.agentStarted = false;
+  state.fgPid = state.shellPid;
   fs.writeFileSync(statePath, JSON.stringify(state));
   fs.appendFileSync(closedLog, args[2] + '\\n');
   process.exit(0);
@@ -428,14 +449,26 @@ test('reply_unverified keeps tab open instead of calling pane close', async t =>
   assert.equal(existsSync(sim.closedLog), false);
 });
 
-function shortBackgroundBudget(sim: Awaited<ReturnType<typeof createFakeEnv>>) {
+function shortBackgroundBudget(sim: Awaited<ReturnType<typeof createFakeEnv>>, idleMs = 5000) {
   const copy = join(sim.dir, 'scripts');
   cpSync(join(delegateBin, '..'), copy, { recursive: true });
   const path = join(copy, 'native.mts');
   writeFileSync(path, readFileSync(path, 'utf8').replace('backgroundPendingMs: 15 * 60_000', 'backgroundPendingMs: 300')
+    .replace('idleVerifyMs: 5_000', 'idleVerifyMs: ' + idleMs)
     .replace('wakeDelayMs: 5_000', 'wakeDelayMs: 50'));
   return (...args: string[]) => exec(join(copy, 'delegate'), args, { cwd: sim.cwd, env: sim.env, timeout: 15000 });
 }
+
+test('slow resume: an idle client with only the old transcript still gets the startup grace period', async t => {
+  const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'idle_ok' });
+  const cli = shortBackgroundBudget(sim, 200);
+  const first = JSON.parse((await cli('run', '--user-requested', '--kind', 'claude', '--task', 'review')).stdout);
+  const next = JSON.parse((await cli('ask', first.receipt, '--task', 'review')).stdout);
+  assert.equal(next.session, first.session);
+  assert.equal(next.result, 'new answer');
+  assert.equal(next.cleanup, 'closed');
+  assert.notEqual(next.receipt, first.receipt);
+});
 
 test('a completed background job cannot time out the ongoing work that follows it', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'resuming' });
