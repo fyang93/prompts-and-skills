@@ -7,5 +7,5 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["../../packages/pi-footer/extensions/*.ts", "../../packages/pi-goal/extensions/*.ts", "../../packages/pi-wake/extensions/*.ts"]
+  "include": ["../../packages/pi-footer/extensions/*.ts", "../../packages/pi-goal/extensions/*.ts", "../../packages/pi-peer/extensions/*.ts", "../../packages/pi-wake/extensions/*.ts"]
 }

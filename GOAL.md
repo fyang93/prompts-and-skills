@@ -25,6 +25,7 @@
 - `packages/pi-footer/`：.goals/packages/pi-footer.md
 - `packages/pi-goal/`：.goals/packages/pi-goal.md
 - `packages/pi-lark/`：.goals/packages/pi-lark.md
+- `packages/pi-peer/`：.goals/packages/pi-peer.md
 - `packages/pi-search/`：.goals/packages/pi-search.md
 - `packages/pi-wake/`：.goals/packages/pi-wake.md
 

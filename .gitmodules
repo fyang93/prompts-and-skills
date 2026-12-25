@@ -28,6 +28,11 @@
 	url = https://github.com/norepfy/pi-lark.git
 	description = Feishu / Lark bot for trusted projects only
 	branch = main
+[submodule "packages/pi-peer"]
+	path = packages/pi-peer
+	url = https://github.com/norepfy/pi-peer.git
+	description = Message named local Pi sessions in the same account profile
+	branch = main
 [submodule "packages/pi-wake"]
 	path = packages/pi-wake
 	url = https://github.com/norepfy/pi-wake.git

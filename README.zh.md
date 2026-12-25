@@ -60,6 +60,7 @@ npx pibuff@latest update
 | [pi-footer](https://github.com/norepfy/pi-footer) | 自适应终端宽度的底栏 |
 | [pi-goal](https://github.com/norepfy/pi-goal) | 用 `/goal` 自主推进目标，Esc 停止 |
 | [pi-lark](https://github.com/norepfy/pi-lark) | 飞书 / Lark 机器人（仅信任的项目） |
+| [pi-peer](https://github.com/norepfy/pi-peer) | 在同一账号配置下按名称收发本机 Pi 会话消息 |
 | [pi-search](https://github.com/norepfy/pi-search) | 搜索网页，读取页面及 PDF，用 `/setup-search` 配置来源 |
 | [pi-wake](https://github.com/norepfy/pi-wake) | 定时提醒和后台事件（Python 3.8+） |
 

@@ -60,6 +60,7 @@ npx pibuff@latest update
 | [pi-footer](https://github.com/norepfy/pi-footer) | Responsive terminal footer |
 | [pi-goal](https://github.com/norepfy/pi-goal) | Run a goal with `/goal`, Esc to stop |
 | [pi-lark](https://github.com/norepfy/pi-lark) | Feishu / Lark bot (trusted projects only) |
+| [pi-peer](https://github.com/norepfy/pi-peer) | Message named local Pi sessions in the same account profile |
 | [pi-search](https://github.com/norepfy/pi-search) | Search the web and read pages and PDFs. Configure sources with `/setup-search` |
 | [pi-wake](https://github.com/norepfy/pi-wake) | Timers and background events (Python 3.8+) |
 
