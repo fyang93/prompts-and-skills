@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createFauxCore, fauxAssistantMessage as reply } from "@earendil-works/pi-ai";
+import { createFauxCore, fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import compact from "../../../packages/pi-compact/extensions/index.ts";
 import goal from "../../../packages/pi-goal/extensions/index.ts";
@@ -233,6 +233,37 @@ test("a mid-run cut can keep a complete long correction without prompting or ano
 });
 
 for (const extensions of [[goal, compact], [compact, goal]]) {
+  test("an ordinary follow-up retains goal constraints, never continuation rights (" + extensions[0].name + " first)", async t => {
+    const { manager, send, session, user, start } = await setup(t, extensions);
+    const task = "review " + "a".repeat(950) + " 禁止发布或推送到远端。" + "b".repeat(950);
+    await send("/goal " + task);
+    const id = start();
+    for (let i = 0; i < 80; i++) {
+      const call = fauxToolCall("read", { path: "file" + i }, { id: "c" + i });
+      manager.appendMessage(reply([{ type: "text", text: "reading " + i }, call], { stopReason: "toolUse" }));
+      manager.appendMessage({ role: "toolResult", toolCallId: call.id, toolName: "read", isError: false,
+        content: [{ type: "text", text: "report ".repeat(200) }], timestamp: Date.now() });
+    }
+    user("inspect the header");
+    manager.appendMessage(reply("details ".repeat(500)));
+    session.refreshContext();
+    session.settingsManager.getCompactionSettings = () => ({ enabled: true, reserveTokens: 16384, keepRecentTokens: 100 });
+    await session.compact();
+    assert.ok(!manager.buildContextEntries().some(e => e.id === id));
+    const next = await setup(t, extensions, [manager.getHeader(), ...manager.getEntries()]);
+    const plain = await next.send("what restrictions applied?");
+    assert.ok(plain.includes("[" + id + " historical_goal_no_grant] " + task));
+    assert.doesNotMatch(plain, /Goal met:/);
+    next.manager.appendContextEdit(id, { content: "local checks only" });
+    const edited = await next.send("status?");
+    assert.match(edited, /local checks only/);
+    assert.doesNotMatch(edited, /禁止发布|Goal met:/);
+    await next.send("/goal clear");
+    const cleared = await next.send("status?");
+    assert.doesNotMatch(cleared, /local checks only|禁止发布|Goal met:/);
+    assert.equal(next.requests.length, 3);
+  });
+
   test("long instructions survive compaction and reload with " + extensions[0].name + " first", async t => {
     const { manager, session, send, user } = await setup(t, extensions);
     await send("/goal review the launch");
