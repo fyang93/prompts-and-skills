@@ -91,3 +91,24 @@ next ordinary message ran once without the contract.
 Second pass on 9a02669: agy PASS and Claude PASS. Both checked the 11 SDK
 tests and raw Sol results. Non-blocking limits: quoted report markers can
 stop a run early, and recalling long user messages can refill context.
+
+## Long-history recovery: 0.1.1 vs 0.2.0
+
+Compares `b8f5210` (0.1.1) with candidate 0.2.0 on the same 56 synthetic snapshots per Pi SDK (1.10.0, 1.11.0): 7 filler sizes × 4 fillers (English prose, code, log, Chinese) × 2 `pi-compact` loading orders with real compaction, edits/hides, reload, a 128k window, and an offline fake provider. Repeated strings are not representative traffic. Both SDKs matched identically; 0.1.1 never offers drafts.
+
+| Added filler length (cases) | 0.1.1 (`b8f5210`) | 0.2.0 (candidate) |
+| --- | --- | --- |
+| 0 & 8,400 (16) | 16 direct | 16 direct (byte-identical replay) |
+| 12k & 24k (16) | 0 direct | 12 direct, 4 Chinese drafts |
+| 60k & 120k (16) | 0 direct | 0 direct, 16 drafts |
+| 130k (8) | 8 stopped, no draft | 8 stopped, no draft |
+
+All 20 new drafts matched the complete edited local text with zero sends before manual confirmation, passing after scripted shortening, explicit submission, a second cut, and resume. No stale input or unintended starts occurred. Offline `o200k_base` medians for newly admitted 12k and 24k ASCII replays were 3,414 and 6,800 tokens/request (not bills). Shared-path dispatch plus fake-response timing (Pi 1.10, 7 repeat matrices, n=112/arm, no rendering) was 0.876→0.938 ms median and 1.858→2.472 ms p95. A real terminal probe (0.2.0, Pi 1.10/1.11) confirmed Esc, second review, and external edit of a 120,036-character draft staged without sending. No live task-success claim.
+
+Reproduce from root (needs submodule history; emits JSONL with replay strings):
+
+```bash
+tmp=$(mktemp -d)
+git -C packages/pi-goal show b8f5210:extensions/index.ts > "$tmp/before.mts"
+node tests/packages/pi-goal/recovery-bench.mjs "$tmp/before.mts" --text
+```

@@ -198,11 +198,239 @@ test("a cut during a run stops before dispatching a partial or unbounded replay"
     user("x".repeat(120000));
     return { entries: [{ type: "compaction", firstKeptEntryId: null, summary: "brief" }], continue: true };
   });
-  const { requests, user, send } = await setup(t, [goal, cut]);
+  const { requests, user, send, session } = await setup(t, [goal, cut]);
+  const ui = await reviewUI(session);
   await send("/goal inspect the theme");
+  assert.equal(ui.drafts.length, 0);
+  assert.equal(ui.input, "");
   assert.equal(injected, true);
   assert.equal(requests.filter(r => !r.aborted).length, 1);
   assert.ok(requests.every(r => r.body.length < 20000));
   const ordinary = await send("status?");
   assert.doesNotMatch(ordinary, /Goal met:/);
+});
+
+test("a mid-run cut can keep a complete long correction without prompting or another start", async t => {
+  const update = "x".repeat(12000) + " preview only";
+  let injected = false;
+  const cut = pi => pi.on("agent_before_settle", () => {
+    if (injected) return;
+    injected = true;
+    user(update);
+    return { entries: [{ type: "compaction", firstKeptEntryId: null, summary: "brief" }], continue: true };
+  });
+  const { session, requests, user, send } = await setup(t, [goal, cut]);
+  const ui = await reviewUI(session);
+  const result = await send("/goal inspect");
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every(r => !r.aborted));
+  assert.ok(result.includes(update));
+  assert.equal(ui.drafts.length, 0);
+  await session.setModel({ ...session.model, contextWindow: 32000 });
+  await send("/goal resume");
+  assert.equal(ui.drafts.length, 1);
+  assert.equal(requests.length, 2);
+});
+
+for (const extensions of [[goal, compact], [compact, goal]]) {
+  test("long instructions survive compaction and reload with " + extensions[0].name + " first", async t => {
+    const { manager, session, send, user } = await setup(t, extensions);
+    await send("/goal review the launch");
+    const id = user("obsolete update");
+    manager.appendMessage(reply("worklog ".repeat(12000)));
+    user("inspect the latest build");
+    manager.appendMessage(reply("notes ".repeat(1200)));
+    user("check the title");
+    manager.appendMessage(reply("output ".repeat(500)));
+    session.refreshContext();
+    session.settingsManager.getCompactionSettings = () => ({ enabled: true, reserveTokens: 16384, keepRecentTokens: 100 });
+    await session.compact();
+    assert.equal(manager.getBranch().findLast(e => e.type === "compaction").details.piCompact, 1);
+    assert.ok(!manager.buildContextEntries().some(e => e.id === id));
+    const next = await setup(t, extensions, [manager.getHeader(), ...manager.getEntries()]);
+    const update = "review only " + "x".repeat(6000) + " no upload " + "y".repeat(6000) + " stay local";
+    next.manager.appendContextEdit(id, { content: update });
+    const body = await next.send("/goal resume");
+    assert.ok(body?.includes(update));
+    assert.ok(!body.includes("obsolete update"));
+    assert.equal(next.requests.length, 1);
+    assert.equal(next.requests[0].aborted, false);
+  });
+}
+
+test("serialized replay fits exactly at the model budget, never clipping the final byte", async t => {
+  const { manager, session, send, user } = await setup(t);
+  await send("/goal budget");
+  const id = user("x");
+  manager.appendCompaction("brief", null, 40000);
+  const overhead = Buffer.byteLength("Earlier goal and later user history: " + JSON.stringify({ objective: "budget", later: [""] }));
+  for (const [contextWindow, bytes] of [[32000, 6400], [128000, 25600], [1000000, 48000]]) {
+    await session.setModel({ ...session.model, contextWindow });
+    const end = bytes > 11000 ? "停" : "!";
+    const value = "x".repeat(bytes - overhead - Buffer.byteLength(end)) + end;
+    manager.appendContextEdit(id, { content: value });
+    const request = await send("/goal resume");
+    assert.ok(request?.includes(value), String(contextWindow));
+    manager.appendContextEdit(id, { content: value + "!" });
+    assert.ok((await send("/goal resume")) === undefined, String(contextWindow));
+  }
+  await session.setModel({ ...session.model, contextWindow: 128000 });
+  const cjk = "改".repeat(11000 - overhead);
+  manager.appendContextEdit(id, { content: cjk });
+  assert.ok((await send("/goal resume"))?.includes(cjk), "keep previously supported multibyte histories");
+  manager.appendContextEdit(id, { content: cjk + "改" });
+  assert.equal(await send("/goal resume"), undefined);
+});
+
+async function reviewUI(session, mode = "tui") {
+  const ui = { input: "", drafts: [], staged: [], notices: [], edit: () => undefined };
+  await session.bindExtensions({ mode, uiContext: {
+    setStatus() {},
+    notify: (message, level) => ui.notices.push({ message, level }),
+    getEditorText: () => ui.input,
+    setEditorText(text) { ui.input = text; ui.staged.push(text); },
+    async editor(title, draft) { ui.drafts.push(draft); return ui.edit(draft, title); },
+  } });
+  return ui;
+}
+
+test("oversized recovery stages a reviewed goal with all edits, never starts it", async t => {
+  const { session, manager, requests, send, user, start } = await setup(t);
+  const ui = await reviewUI(session);
+  await send("/goal old task");
+  const objective = start();
+  const long = "local only " + "x".repeat(120000) + " no uploads";
+  const id = user("old update");
+  const gone = user("removed");
+  const keep = user("obsolete tail");
+  manager.appendCompaction("lossy", keep, 50000);
+  manager.appendContextEdit(objective, { content: "review site" });
+  manager.appendContextEdit(id, { content: long });
+  manager.appendContextEdit(gone, null);
+  manager.appendContextEdit(keep, { content: "keep the title" });
+  user("no commits");
+  const leaf = manager.getLeafId();
+  await send("/goal");
+  assert.equal(ui.drafts.length, 0);
+  await send("/goal resume"); // cancel
+  assert.deepEqual(ui.drafts, [["review site", long, "keep the title", "no commits"].join("\n\n")]);
+  assert.equal(ui.input, "");
+  ui.edit = () => "review site locally, keep the title; no uploads or commits";
+  await send("/goal resume");
+  assert.deepEqual(ui.staged, ["/goal " + ui.edit()]);
+  assert.equal(requests.length, 1);
+  assert.equal(manager.getLeafId(), leaf);
+  const staged = ui.input;
+  ui.input = "";
+  assert.ok((await send(staged)).includes(ui.edit()));
+  manager.appendCompaction("brief", null, 50000);
+  const resumed = await send("/goal resume");
+  assert.ok(resumed?.includes(ui.edit()));
+  assert.ok(!resumed.includes("old task") && !resumed.includes(long));
+  assert.equal(requests.length, 3);
+});
+
+test("do not stage reserved, unchanged, unsafe, oversized or stale editor results", async t => {
+  const { session, manager, send, user, requests } = await setup(t);
+  const ui = await reviewUI(session);
+  await send("/goal check");
+  user("z".repeat(30000));
+  manager.appendCompaction("brief", null, 40000);
+  const leaf = manager.getLeafId();
+  for (const result of ["  ", "resume", " clear ", "x".repeat(128001), "local\u001b[0m"]) {
+    ui.edit = () => result;
+    await send("/goal resume");
+  }
+  ui.edit = draft => draft;
+  await send("/goal resume");
+  assert.equal(manager.getLeafId(), leaf);
+  ui.edit = () => { ui.input = "typing"; return "publish"; };
+  await send("/goal resume");
+  assert.equal(ui.input, "typing");
+  ui.input = "";
+  ui.edit = () => { user("do not publish"); return "publish"; };
+  await send("/goal resume");
+  assert.equal(ui.drafts.length, 8);
+  assert.deepEqual(ui.staged, []);
+  assert.equal(requests.length, 1);
+});
+
+test("keep oversized edits for another pass; an extra Enter cannot start a goal", async t => {
+  const { session, manager, send, user, requests } = await setup(t);
+  const ui = await reviewUI(session);
+  await send("/goal draft");
+  user("x".repeat(120000));
+  manager.appendCompaction("brief", null, 50000);
+  const leaf = manager.getLeafId();
+  const over = "x".repeat(25601);
+  const multibyte = "改".repeat(11001);
+  const revised = "改".repeat(10000);
+  const steps = [over, over, multibyte, revised];
+  const titles = [];
+  ui.edit = (_, title) => { titles.push(title); return steps.shift(); };
+  await send("/goal resume");
+  assert.equal(ui.drafts.length, 4);
+  assert.ok(ui.drafts[1] === over && ui.drafts[2] === over && ui.drafts[3] === multibyte);
+  assert.ok(titles.slice(1).every(s => s.includes("11000") && s.includes("25600")));
+  assert.ok(ui.input === "/goal " + revised);
+  assert.equal(requests.length, 1);
+  assert.equal(manager.getLeafId(), leaf);
+});
+
+test("rechecking a draft respects cancel, repeated echoes, and changes during retry", async t => {
+  const { session, manager, send, user, requests } = await setup(t);
+  await send("/goal draft");
+  user("x".repeat(60000));
+  manager.appendCompaction("brief", null, 50000);
+  const over = "z".repeat(25599); // Fits as raw text, but not as a serialized replay.
+  for (const action of ["cancel", "echo", "stale"]) {
+    const ui = await reviewUI(session);
+    ui.edit = value => {
+      if (ui.drafts.length === 1) return over;
+      if (action === "cancel") return;
+      if (action === "echo") return ui.drafts.length > 5 ? "unexpected" : value;
+      user("stop");
+      return "start";
+    };
+    await send("/goal resume");
+    assert.ok(ui.drafts[1] === over);
+    assert.equal(ui.drafts.length, action === "echo" ? 4 : 2);
+    assert.deepEqual(ui.staged, []);
+    assert.equal(requests.length, 1);
+  }
+});
+
+test("never offer partial drafts, control sequences or recovery outside a free terminal", async t => {
+  const { session, manager, send, user, requests, start } = await setup(t);
+  await send("/goal check");
+  const objective = start();
+  const id = user("x".repeat(30000));
+  const keep = user("tail");
+  manager.appendCompaction("brief", keep, 40000);
+  const rpc = await reviewUI(session, "rpc");
+  await send("/goal resume");
+  assert.equal(rpc.drafts.length, 0);
+  const ui = await reviewUI(session);
+  ui.input = "existing prompt";
+  await send("/goal resume");
+  assert.equal(ui.input, "existing prompt");
+  ui.input = "";
+  const chat = manager.appendCustomMessageEntry("lark", "pause", true);
+  await send("/goal resume");
+  manager.appendContextEdit(chat, null);
+  const image = user([{ type: "image", mimeType: "image/png", data: "AA==" }]);
+  await send("/goal resume");
+  manager.appendContextEdit(image, null);
+  for (const unsafe of ["\u001b[2J", "\tindent", "\u202eoverride", "y".repeat(128000)]) {
+    manager.appendContextEdit(keep, { content: unsafe });
+    await send("/goal resume");
+  }
+  manager.appendContextEdit(keep, null);
+  manager.appendContextEdit(objective, null);
+  await send("/goal resume");
+  assert.equal(ui.drafts.length, 0);
+  assert.equal(requests.length, 1);
+  manager.appendContextEdit(objective, { content: "safe" });
+  manager.appendContextEdit(id, { content: "safe too" });
+  assert.ok((await send("/goal resume")).includes("safe too"));
 });
