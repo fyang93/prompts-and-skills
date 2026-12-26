@@ -328,7 +328,13 @@ const replies = {
 };
 require('readline').createInterface({input:process.stdin}).on('line',line=>{
   const {id,method}=JSON.parse(line);
-  if (id && mode!=='timeout') console.log(JSON.stringify({id,result:replies[method]}));
+  if (mode==='timeout') {
+    // The wrapper dies but the process group (and its stdout pipe) lives on.
+    const child = require('child_process').spawn('sleep',['20'],{stdio:['ignore','inherit','ignore']});
+    fs.writeFileSync('descendant',String(child.pid));
+    process.exit(0);
+  }
+  if (id) console.log(JSON.stringify({id,result:replies[method]}));
 });
 `, { mode: 0o700 });
   for (const mode of ['denied', 'credits', 'allowed', 'api', 'custom', 'pools', 'timeout']) {
@@ -342,4 +348,6 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
       assert.doesNotMatch(readFileSync(join(cwd, 'calls'), 'utf8'), /tab create/);
     } else assert.equal(result.reason, 'submission_unconfirmed', mode);
   }
+  const pid = Number(readFileSync(join(cwd, 'descendant'), 'utf8'));
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 });

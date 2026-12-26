@@ -1,14 +1,43 @@
 // A live breaker, not a second source of account state. A reset, a top-up
 // or a changed login takes effect at the next dispatch, even in another parent.
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
-import { promisify } from 'node:util';
+import { createInterface, type Interface } from 'node:readline';
+import type { Writable } from 'node:stream';
 import { future, type Failure } from './failures.mts';
 
-const timeout = 7000;
+// Bound the process group and the whole exchange, not each notification.
+// Wrappers can exit first, leaving a child holding stdout open.
+async function probe<T>(name: string, args: string[],
+  read: (lines: Interface, stdin: Writable, closed: Promise<number | null>) => Promise<T>) {
+  const child = spawn(name, args, { detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const lines = createInterface({ input: child.stdout });
+  let stopped = false, bytes = 0;
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    lines.close();
+    child.stdin.destroy();
+    child.stdout.destroy();
+    if (child.pid) {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* group already gone */ }
+    }
+  }
+  const timer = setTimeout(stop, 7000);
+  child.on('error', stop);
+  child.stdin.on('error', stop);
+  child.stdout.on('data', chunk => { if ((bytes += chunk.length) > 1024 * 1024) stop(); });
+  try {
+    const closed = new Promise<number | null>(resolve => child.once('close', resolve));
+    const result = await read(lines, child.stdin, closed);
+    if (!stopped) return result;
+  } finally {
+    clearTimeout(timer);
+    stop();
+  }
+}
 
 async function agy(model?: string): Promise<Failure | undefined> {
   if (!model) model = JSON.parse(readFileSync(join(homedir(), '.gemini/antigravity-cli/settings.json'), 'utf8')).model;
@@ -16,7 +45,13 @@ async function agy(model?: string): Promise<Failure | undefined> {
   const pool = /^(gemini[ -]|orchestrator \()/i.test(model) ? 'gemini'
     : /^(claude[ -]|gpt[ -])/i.test(model) ? '3p' : undefined;
   if (!pool) return;
-  const { stdout } = await promisify(execFile)('agy', ['usage', '--json'], { timeout, killSignal: 'SIGKILL' });
+  const stdout = await probe('agy', ['usage', '--json'], async (lines, stdin, closed) => {
+    stdin.end();
+    const output = [];
+    for await (const line of lines) output.push(line);
+    if (await closed === 0) return output.join('\n');
+  });
+  if (!stdout) return;
   const { command, status } = JSON.parse(stdout);
   if (status !== 'SUCCESS' || command.name !== 'usage') return;
   const buckets = command.data.groups.flatMap((group: { buckets: unknown[] }) => group.buckets);
@@ -34,40 +69,24 @@ async function agy(model?: string): Promise<Failure | undefined> {
   return denied;
 }
 
-// Read-only app-server stdio. No thread, prompt or daemon. Bound the whole
-// exchange (including a CLI wrapper), not each notification or response.
+// Read-only app-server stdio. No thread, prompt or daemon.
 async function codex(model?: string): Promise<Failure | undefined> {
-  const child = spawn('codex', ['app-server', '--stdio'], { detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
-  const lines = createInterface({ input: child.stdout });
-  const replies = lines[Symbol.asyncIterator]();
-  function stop() {
-    lines.close();
-    child.stdin.destroy();
-    child.stdout.destroy();
-    if (child.pid && child.exitCode === null && child.signalCode === null) {
-      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already exited */ }
+  return probe<Failure | undefined>('codex', ['app-server', '--stdio'], async (lines, stdin) => {
+    const replies = lines[Symbol.asyncIterator]();
+    async function request(id: number, method: string, params = {}) {
+      stdin.write(JSON.stringify({ id, method, params }) + '\n');
+      for (;;) {
+        const { done, value } = await replies.next();
+        if (done) throw Error('no_reply');
+        const row = JSON.parse(value);
+        if (row.id !== id) continue;
+        if (!row.result || row.error) throw Error('no_result');
+        return row.result;
+      }
     }
-  }
-  const timer = setTimeout(stop, timeout);
-  child.on('error', stop);
-  child.stdin.on('error', stop);
-  let bytes = 0;
-  child.stdout.on('data', chunk => { if ((bytes += chunk.length) > 1024 * 1024) stop(); });
-  async function request(id: number, method: string, params = {}) {
-    child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
-    for (;;) {
-      const { done, value } = await replies.next();
-      if (done) throw Error('no_reply');
-      const row = JSON.parse(value);
-      if (row.id !== id) continue;
-      if (!row.result || row.error) throw Error('no_result');
-      return row.result;
-    }
-  }
-  try {
     const init = await request(1, 'initialize', { clientInfo: { name: 'agent-delegation', version: '1' } });
     if (init.codexHome !== join(homedir(), '.codex')) return;
-    child.stdin.write('{"method":"initialized"}\n');
+    stdin.write('{"method":"initialized"}\n');
     const { config } = await request(2, 'config/read', { cwd: process.cwd() });
     if (!config || config.profile || (config.model_provider ?? 'openai') !== 'openai' ||
         (model && model !== config.model)) return;
@@ -81,10 +100,7 @@ async function codex(model?: string): Promise<Failure | undefined> {
     const reason = limit.rateLimitReachedType?.endsWith('_credits_depleted') ? 'insufficient_balance' : 'quota_exhausted';
     const resets = [limit.primary, limit.secondary].filter(w => w?.usedPercent >= 100).map(w => w.resetsAt * 1000);
     return { reason, quota: 'codex', resetAt: future(Math.max(...resets)) };
-  } finally {
-    clearTimeout(timer);
-    stop();
-  }
+  });
 }
 
 export async function preflight(kind: string, model?: string): Promise<Failure | undefined> {

@@ -91,10 +91,19 @@ responses. Normal agy success tests need actual available quota.
 - A separate lifecycle run with a different helper HOME (no precheck) hit
   real quota exhaustion during the success-only handoff case. It returned
   `quota_exhausted` instead of a reply. The lifecycle suite failed that
-  assertion; the residue check passed (518 observed PIDs exited).
+  assertion; the residue check passed (518 observed PIDs exited). After
+  live usage became positive again, rerunning the unchanged handoff case
+  passed, including nested delegation, with all 21 tracked PIDs gone.
 - Offline replay: 9/9 local executor diagnostics with individual quota
   exhaustion identified; computed reset within one second of the usage
   snapshot. No logs copied into the repository.
+
+A review probe used a wrapper that exited after spawning a child holding
+stdout open. Before the follow-up fix the Codex probe returned in 7.1 s but
+left the child running. With a per-probe process group and unconditional
+group cleanup, the Codex and agy variants returned in 7.1 s with both children
+gone, verified via a Linux child subreaper. The timeout fixture retains this
+case for offline regression.
 
 Repeat with `node --test tests/skills/agent-delegation/*.test.mts` for the
 account, model, timeout, receipt, takeover and wake controls. Open question:
