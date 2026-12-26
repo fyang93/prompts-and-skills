@@ -39,7 +39,7 @@ type Proof = Source & { answerHash: string; end?: number };
 type Pointer = {
   receipt: string; kind: string; model?: string; task: { hash: string; length: number };
   target: { pane: string }; deadline: number; cleanup: 'pending' | 'closed' | 'kept' | 'unconfirmed';
-  accepted?: boolean; wake?: boolean; delivered?: boolean;
+  accepted?: boolean; ownerPid?: number; wake?: boolean; delivered?: boolean;
   proof?: Proof; error?: string;
   start?: Cursor; resume?: Cursor; closedAt?: number;
 };
@@ -232,7 +232,6 @@ async function launchNative(tab: Tab, focus: Focus, job: Job, assigned: string, 
 // Pin the shell, then the exact process group started by the one-shot script.
 function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string, workspace?: string, resumeId?: string) {
   let session: string | undefined;
-  let visited = false;
   return async (pid?: number, cleanup = false, timeoutMs?: number) => {
     const callHerdr = <T,>(...args: string[]) => herdrWithTimeout<T>(args, timeoutMs);
     const { pane: current } = await callHerdr<{ pane: Pane & { cwd: string; agent?: string; focused?: boolean } }>('pane', 'get', pane);
@@ -240,12 +239,14 @@ function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string, 
     if (current.tab_id !== tab || (workspace && current.workspace_id !== workspace) ||
         !terminal || current.terminal_id !== terminal ||
         current.cwd !== process.cwd() || shell <= 0 || info.shell_pid !== shell) throw Error('session_changed');
-    if (cleanup && current.focused) throw Error('user_active');
-    visited ||= current.focused !== false;
-    if (!pid || (cleanup && resumeId)) {
+    // Before dispatch a visit may leave shell input. Once Claude or agy owns
+    // the pane, its transcript distinguishes a submitted prompt from browsing.
+    if (!pid) {
       focus.check(pane);
-      if (visited) throw Error('user_active');
+      if (current.focused !== false) throw Error('user_active');
     }
+    if (cleanup && current.focused && (!current.agent || (kind !== 'claude' && kind !== 'agy')))
+      throw Error('user_active');
     if (!current.agent && info.foreground_process_group_id === shell) {
       if (!pid || cleanup) return;
       throw Error('session_changed');
@@ -286,7 +287,7 @@ export async function supervise(parent: Pane) {
   const start = Date.now(), deadline = start + nativeTimings.unacceptedMs;
   const activeWake = request.wake && wakeSession(process.env, parent.agent_session?.agent === 'pi') === request.wake
     ? request.wake : undefined;
-  const pointer: Pointer = { receipt, kind, model, deadline, cleanup: 'pending',
+  const pointer: Pointer = { receipt, kind, model, deadline, ownerPid: process.pid, cleanup: 'pending',
     target: { pane: '' }, task: { hash: digest(task), length: task.length }, wake: !!activeWake };
   state.write(key, pointer);
   let focus: Focus | undefined, pid: number | undefined;
@@ -337,6 +338,7 @@ export async function supervise(parent: Pane) {
     await ensureIntegration(kind);
     await verify();
     pid = await launchNative(tab, focus, job, assigned, spend);
+    focus.stop();
     const launchedAt = Date.now();
     let marked = false;
     let accepted = false;
@@ -507,7 +509,6 @@ export async function supervise(parent: Pane) {
       // post-close boundary without changing the original delivery proof.
       if (!job.keep && !pointer.error) {
         try {
-          focus?.check(pointer.target.pane);
           const turn = await readTurn(pointer, pointer.proof);
           if (digest(turn.text) === pointer.proof.answerHash) pointer.resume = turn.cursor;
         } catch { /* A verified result is still collectible even if not resumable. */ }
@@ -532,7 +533,7 @@ function announceReceipt(receipt: string, pane: string) {
 export async function nativeResult(receipt: string, parentSession?: string, submit?: Job, background = false, parentIsPi = true) {
   const state = parentState(process.env.HERDR_PANE_ID, parentSession);
   const key = digest(receipt);
-  const wake = submit ? wakeSession(process.env, parentIsPi) : undefined;
+  const wake = wakeSession(process.env, parentIsPi);
   let exited = false;
   let announced = false;
   let proofSeenAt = 0;
@@ -558,7 +559,7 @@ export async function nativeResult(receipt: string, parentSession?: string, subm
         announced = true;
         announceReceipt(receipt, common.pane);
       }
-      if (background && saved.accepted && !saved.error) {
+      if (submit && background && saved.accepted && !saved.error) {
         return { ...common, status: 'submitted' as const, wake: !!saved.wake };
       }
       if (saved.cleanup !== 'pending') {
@@ -576,7 +577,7 @@ export async function nativeResult(receipt: string, parentSession?: string, subm
       // A persisted proof must always be recoverable even after deadline/exit.
       if (saved.proof) {
         proofSeenAt ||= Date.now();
-        if (exited || Date.now() - proofSeenAt >= nativeTimings.proofWaitMs) {
+        if (background || exited || Date.now() - proofSeenAt >= nativeTimings.proofWaitMs) {
           const result = await readProof(saved, saved.proof);
           return { ...common, status: 'result_candidate' as const, session: saved.proof.session,
             reason: saved.error, cleanup: 'pending' as const, result };
@@ -585,8 +586,8 @@ export async function nativeResult(receipt: string, parentSession?: string, subm
         continue;
       }
       if (exited || Date.now() > saved.deadline + 15000) throw Error('native_timeout');
-      if (saved.accepted && Date.now() - start >= foregroundMs(!!saved.wake)) {
-        return { ...common, status: 'submitted' as const, wake: !!saved.wake };
+      if (saved.accepted && Date.now() - start >= foregroundMs(!!saved.wake && !!wake)) {
+        return { ...common, status: 'submitted' as const, wake: !!saved.wake && !!wake };
       }
     }
     await sleep(100);

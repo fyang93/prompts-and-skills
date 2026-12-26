@@ -21,13 +21,27 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
     else process.env.HOME = original;
     rmSync(home, { recursive: true, force: true });
   });
-  const { bindParent, pointer, recovered, replay, acknowledge, remember } = await import('../../../skills/agent-delegation/scripts/pi-recovery.mts');
+  const { bindParent, pointer, recovered, replay, acknowledge, remember, observeReceipt } = await import('../../../skills/agent-delegation/scripts/pi-recovery.mts');
   const { guardSession, parentState, digest } = await import('../../../skills/agent-delegation/scripts/state.mts');
   await t.test('session exclusion follows the native file, not a particular pane', async () => {
     const path = join(home, 'session.jsonl');
     const release = await guardSession(path);
     try { await assert.rejects(guardSession(path), /pane_busy/); } finally { await release(); }
     await (await guardSession(path))();
+  });
+
+  await t.test('wait detects a dead Pi owner, preserves proof and never acknowledges a receipt', async () => {
+    bindParent('orphan', 'parent');
+    const state = parentState('parent', 'orphan');
+    const receipt = 'abandoned', key = digest(receipt);
+    const pending = { receipt, cleanup: 'pending', target: { pane: 'child' }, pi: { pid: process.pid },
+      ownerPid: 2147483647 };
+    state.write(key, pending);
+    await assert.rejects(observeReceipt(receipt, true), /owner_unavailable/);
+    await assert.rejects(replay(receipt), /owner_unavailable/);
+    state.write(key, { ...pending, answerHash: 'verified' });
+    assert.deepEqual(await observeReceipt(receipt, true), { receipt, status: 'ready' });
+    assert.ok(!state.read(key).delivered);
   });
 
   const { submit, collect } = await import('../../../skills/agent-delegation/scripts/pi-task.mts');

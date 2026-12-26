@@ -257,6 +257,21 @@ class NativeTests(unittest.TestCase):
     def closed(self, *panes):
         self.wait(lambda: set(panes).isdisjoint(p["pane_id"] for p in herdr("pane", "list")["panes"]))
 
+    def collect_after_visit(self, job, *, stay=False):
+        self.assertEqual(job["status"], "submitted")
+        parent = os.environ["HERDR_TAB_ID"]
+        tab = herdr("pane", "get", job["pane"])["pane"]["tab_id"]
+        try:
+            herdr("tab", "focus", tab)
+            if not stay:
+                herdr("tab", "focus", parent)
+            self.assertEqual(self.call("wait", job["receipt"])["status"], "ready")
+            result = self.call("collect", "--async", job["receipt"])
+            self.assertEqual(result["cleanup"], "closed")
+            return result
+        finally:
+            herdr("tab", "focus", parent)
+
     def test_claude_primary_to_pi(self):
         require_goal_session()
         cwd = self.options["cwd"]
@@ -334,7 +349,7 @@ class NativeTests(unittest.TestCase):
     def test_claude_receipts_select_the_original_session_and_advance_once(self):
         original = "OriginalReview-" + uuid4().hex
         follow = "FollowUp-" + uuid4().hex
-        first = self.call("run", "--kind", "claude", "--task", original)
+        first = self.collect_after_visit(self.call("run", "--async", "--kind", "claude", "--task", original))
         other = self.call("run", "--kind", "claude", "--task", "Independent review")
         self.assertNotEqual(first["session"], other["session"])
         self.closed(first["pane"], other["pane"])
@@ -350,7 +365,7 @@ class NativeTests(unittest.TestCase):
         second = self.call(*cmd, "--async")
         self.assertEqual(second["status"], "submitted")
         self.assertEqual(self.call("ask", second["receipt"], "--task", follow, code=1)["reason"], "reply_uncollected")
-        second = self.call("collect", second["receipt"])
+        second = self.collect_after_visit(second, stay=True)
         self.assertEqual(second["result"], "review-1")
         self.closed(second["pane"])
         self.assertEqual(self.call("ask", first["receipt"], "--task", follow, code=1)["reason"], "receipt_unavailable")
@@ -388,11 +403,12 @@ class NativeTests(unittest.TestCase):
         marker = uuid4().hex[:10]
         task = f"Remember marker {marker}. No tools. Reply only READY."
         follow = "What marker did I ask you to remember? Reply with only the marker. No tools."
-        first = self.call("run", "--kind", "agy", "--task", task)
+        first = self.collect_after_visit(self.call("run", "--async", "--kind", "agy", "--task", task))
         jobs = [first]
         for _ in range(2):
             self.closed(jobs[-1]["pane"])
-            result = self.call("ask", jobs[-1]["receipt"], "--task", follow)
+            job = self.call("ask", jobs[-1]["receipt"], "--async", "--task", follow)
+            result = self.collect_after_visit(job, stay=True)
             self.assertEqual(result["session"], first["session"])
             self.assertEqual(result["cleanup"], "closed")
             self.assertIn(marker, result["result"])
@@ -482,8 +498,11 @@ class NativeTests(unittest.TestCase):
         self.hd = scripts / "delegate"
         job = self.call("run", "--kind", "claude", "--task", "Long job")
         self.assertEqual(job["status"], "submitted")
+        receipt = job["receipt"]
+        self.assertEqual(self.call("collect", "--async", receipt)["status"], "submitted")
+        self.assertEqual(self.call("wait", receipt), {"status": "ready", "receipt": receipt})
         self.closed(job["pane"])
-        self.assertEqual(self.call("collect", job["receipt"])["result"], "interactive-ok")
+        self.assertEqual(self.call("collect", "--async", receipt)["result"], "interactive-ok")
 
     def test_tab_rolls_back_before_watcher_registration(self):
         wrapper = self.root / "herdr"
@@ -567,6 +586,7 @@ class NativeTests(unittest.TestCase):
             agent = herdr("agent", "get", pane)["agent"]
             self.assertIn(agent["agent_status"], ("idle", "done"))
             self.assertEqual(agent["agent"], "agy")
+            self.assertEqual(self.call("ask", job["receipt"], "--task", first, code=1)["reason"], "receipt_unavailable")
             self.assertTrue(session_id(agent["agent_session"]) == job["session"], "wrong kept session")
             procs = herdr("pane", "process-info", "--pane", pane)["process_info"]["foreground_processes"]
             cli = next(p for p in procs if p["name"] == "agy")

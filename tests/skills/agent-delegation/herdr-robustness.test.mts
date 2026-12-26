@@ -203,7 +203,7 @@ test('bounded reads files larger than 8 MiB and respects maxBytes cutoff', t => 
 
 async function createFakeEnv(t: test.TestContext, options: {
   initialStatus?: string;
-  transcriptMode?: 'turn_duration' | 'end_turn_only' | 'unparseable' | 'idle_ok' | 'background' | 'resuming';
+  transcriptMode?: 'turn_duration' | 'end_turn_only' | 'unparseable' | 'idle_ok' | 'takeover' | 'background' | 'resuming';
   keepWake?: boolean;
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'hd-native-sim-'));
@@ -302,6 +302,8 @@ if (cmd === 'pane current') {
       { sessionId: sid, cwd, type: 'user', uuid: 'u1', parentUuid: null, message: { content: task } },
       { sessionId: sid, cwd, type: 'assistant', uuid: 'a1', parentUuid: 'u1', message: { id: 'm1', role: 'assistant', model: 'test', stop_reason: 'end_turn', content: [{ type: 'text', text: 'claude-done' }] } },
     ];
+    if (mode === 'takeover') rows.push({ sessionId: sid, cwd, type: 'user', uuid: 'u2',
+      parentUuid: 'a1', message: { content: 'my own follow-up' } });
     if (mode === 'resuming') {
       rows.splice(1, 1,
         { sessionId: sid, cwd, type: 'assistant', uuid: 'b1', parentUuid: 'u1', message: { role: 'assistant',
@@ -437,6 +439,18 @@ test('async run without pi-wake reports wake: false and writes no inbox file', a
   assert.equal(JSON.parse(collected).result, 'claude-done');
 });
 
+test('a submitted follow-up keeps the pane and prevents ask even after focus returns to the parent', async t => {
+  const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'takeover' });
+  const cli = (...args: string[]) => exec(delegateBin, args, { cwd: sim.cwd, env: sim.env, timeout: 10000 });
+  const result = JSON.parse((await cli('run', '--user-requested', '--kind', 'claude', '--task', 'review')).stdout);
+  assert.equal(result.result, 'claude-done');
+  assert.equal(result.reason, 'user_active');
+  assert.equal(result.cleanup, 'kept');
+  assert.ok(!existsSync(sim.closedLog));
+  await assert.rejects(cli('ask', result.receipt, '--task', 'again'), (err: any) =>
+    JSON.parse(err.stdout).reason === 'receipt_unavailable');
+});
+
 test('reply_unverified keeps tab open instead of calling pane close', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'unparseable', keepWake: true });
   const res = await exec(delegateBin, ['run', '--user-requested', '--kind', 'claude', '--task', 'bad'], {
@@ -458,6 +472,32 @@ function shortBackgroundBudget(sim: Awaited<ReturnType<typeof createFakeEnv>>, i
     .replace('wakeDelayMs: 5_000', 'wakeDelayMs: 50'));
   return (...args: string[]) => exec(join(copy, 'delegate'), args, { cwd: sim.cwd, env: sim.env, timeout: 15000 });
 }
+
+test('background wait outlives the foreground budget; snapshots do not lose a result or require a notification', async t => {
+  const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'resuming', keepWake: true });
+  const cli = shortBackgroundBudget(sim);
+  const config = join(sim.dir, 'scripts/config.mts');
+  writeFileSync(config, readFileSync(config, 'utf8').replace('wake ? 120_000 : 360_000', '100'));
+  // An unwritable inbox simulates a lost wake even though the listener was advertised.
+  writeFileSync(join(sim.cache, 'pi-wake'), 'not a directory');
+  const { receipt } = JSON.parse((await cli('run', '--async', '--user-requested', '--kind', 'claude', '--task', 'slow')).stdout);
+  const waiting = cli('wait', receipt);
+  const pending = JSON.parse((await cli('collect', '--async', receipt)).stdout);
+  assert.equal(pending.status, 'submitted');
+  assert.equal(pending.wake, true);
+  delete sim.env.PI_WAKE_ACTIVE_SESSION; // restarted without the original listener
+  const offline = JSON.parse((await cli('collect', '--async', receipt)).stdout);
+  assert.equal(offline.status, 'submitted');
+  assert.equal(offline.wake, false);
+  assert.equal(JSON.parse((await cli('collect', receipt)).stdout).status, 'submitted');
+  assert.deepEqual(JSON.parse((await waiting).stdout), { status: 'ready', receipt });
+  assert.equal(JSON.parse((await cli('pending')).stdout)[0].receipt, receipt);
+  const result = JSON.parse((await cli('collect', '--async', receipt)).stdout);
+  assert.equal(result.result, 'resumed');
+  assert.equal(result.cleanup, 'closed');
+  assert.deepEqual(JSON.parse((await cli('pending')).stdout), []);
+  await assert.rejects(cli('wait', receipt));
+});
 
 test('slow resume: an idle client with only the old transcript still gets the startup grace period', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'idle_ok' });

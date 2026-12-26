@@ -8,7 +8,7 @@
   <a href="README.zh.md">简体中文</a> · <a href="https://github.com/norepfy/pi-buff">pi-buff</a>
 </p>
 
-Delegate tasks to interactive coding agents in [Herdr](references/herdr.md) or [Tern](references/tern.md), reading replies from each agent's session file. Pairs with [`pi-wake`](https://github.com/norepfy/pi-wake) for background notifications.
+Delegate tasks to interactive coding agents in [Herdr](references/herdr.md) or [Tern](references/tern.md), reading replies from each agent's session file. Optionally pairs with [`pi-wake`](https://github.com/norepfy/pi-wake) so Pi can resume automatically when a background task finishes.
 
 ## Permissions and safety
 
@@ -27,13 +27,25 @@ Install: `npx pibuff --skill agent-delegation` (`.agents/skills/` or `~/.agents/
 ```sh
 DELEGATE=".agents/skills/agent-delegation/scripts/delegate" # or "$HOME/.agents/skills/agent-delegation/scripts/delegate"
 "$DELEGATE" config
-"$DELEGATE" run --label "audit" --task "Review src/auth.ts for edge cases."
+"$DELEGATE" run --async --label "audit" --task "Review src/auth.ts for edge cases."
 ```
 
 | Backend | Callers and targets |
 | --- | --- |
 | Herdr | Pi, Claude Code, Codex, OpenCode, agy |
 | Tern | Pi → Pi (Linux, Tern 0.9.36, Pi 1.11.0) |
+
+## Non-blocking workflow and `pi-wake`
+
+The non-blocking yield workflow applies to the **user's main session**, and results stay recoverable if the caller exits or a notification is lost (via `pending` / `collect --async`, without re-dispatching). One-shot delegated workers should not yield while dependencies remain—ending their turn can close the tab even if `wake: true`; use bounded sync or `collect` first, and explicitly report incomplete work if results are not ready.
+
+- **`pi-wake` is optional** ([install](https://github.com/norepfy/pi-wake)). Without it, Pi still supports async dispatch, auto-cleanup, collection, and `ask`—only proactive turn resumption without user input is missing.
+- **How to wait** (avoid `sleep` or polling):
+  - **Pi with `pi-wake`:** wait for the wake event; do not use `delegate wait`.
+  - **Hosts with native background auto-resumption:** run `wait RECEIPT...` as a **host background task** (never foreground), then verify with `collect --async`. A background PID alone does not guarantee auto-resumption; if the host interrupts `wait` while receipts are still `submitted`, re-run `wait` in the background rather than re-dispatching.
+  - **Hosts without auto-resumption:** explain this at dispatch time and how to collect later.
+- Receiving `submitted`, a notification, or a `wait` exit never proves completion—verify replies with `collect --async` before dependent steps.
+- **Observed direct Herdr runs:** `Pi + pi-wake`, Claude Code, `agy`, and Codex CLI `0.178.0` (GPT-6.3 Astra) continued automatically without new input; Codex answered an interjected question in ~2s during a 365s run, then completed the fix and same-session re-review. Codex used Code Mode interruptible wait within an active turn—a standalone `exec_command` test (local model) did not wake an ended turn on exit. Do not generalize to other versions, models, or tools; delegated sessions may differ.
 
 <details>
 <summary>How it works</summary>
@@ -58,11 +70,12 @@ Use the same parent pane and working directory for receipt commands:
 
 - `"$DELEGATE" --help` — list options and active policy summary.
 - `"$DELEGATE" config` — show active policy.
-- `"$DELEGATE" run [--label TITLE] --task TEXT` — delegate a single task (`--async`, `--keep`, `--thinking`).
-- `"$DELEGATE" batch [--label TITLE] TASK ...` — dispatch parallel tasks.
+- `"$DELEGATE" run [--label TITLE] --task TEXT` — delegate a task (bounded sync by default; `--async` returns once submitted; also `--keep`, `--thinking`).
+- `"$DELEGATE" batch [--label TITLE] TASK ...` — dispatch parallel tasks (`--async`).
 - `"$DELEGATE" pending` — check uncertain or uncollected deliveries.
-- `"$DELEGATE" collect RECEIPT... [--keep]` — fetch replies from async or timed-out runs.
-- `"$DELEGATE" ask RECEIPT --task TEXT` — follow up on auto-closed Pi, Claude or agy sessions (within 24h), or a kept Pi session.
+- `"$DELEGATE" collect [--async] RECEIPT... [--keep]` — fetch replies; `--async` returns finished items immediately and leaves unfinished ones as `submitted` without consuming them. Pass `--keep` when collecting a kept Pi session.
+- `"$DELEGATE" wait RECEIPT...` — *(host background task only)* wait until all receipts settle without consuming them or applying the foreground budget. Always follow with `collect --async`.
+- `"$DELEGATE" ask [--async] RECEIPT --task TEXT` — follow up on auto-closed Pi, Claude or agy sessions (within 24h), or a kept Pi session.
 - `"$DELEGATE" close RECEIPT` — close a kept Pi session.
 - `"$DELEGATE" grant --kind NAME` — register the user's authorization without starting a model (Herdr root only).
 - `"$DELEGATE" revoke --kind NAME` — block future use of that grant, including configured access, for the session tree (Herdr root only). Already submitted work continues.
@@ -92,5 +105,6 @@ Use the same parent pane and working directory for receipt commands:
 
 - `python3 tests/skills/agent-delegation/check_tern_delegation.py` (local model fixture)
 - `python3 tests/skills/agent-delegation/check_herdr_goal.py` (requires configured Herdr clients)
+- `python3 tests/skills/agent-delegation/natural_review.py --help` (live acceptance fixture; inspect native transcripts and cleanup separately)
 
 </details>

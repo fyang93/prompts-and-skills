@@ -21,6 +21,7 @@ class Model(BaseHTTPRequestHandler):
     running = threading.Event()
     release = threading.Event()
     leaf_release = threading.Event()
+    snapshot_release = threading.Event()
     leaves = {}
     writers = threading.Barrier(2)
 
@@ -35,6 +36,8 @@ class Model(BaseHTTPRequestHandler):
         if task == "interrupted-child":
             self.running.set()
             self.release.wait(20)
+        if task == "collect-blocked":
+            self.snapshot_release.wait(20)
         if task == "slow":
             time.sleep(2)
         if task == "cancel":
@@ -260,6 +263,19 @@ def exercise(root, url):
             assert tabs() == before
             check_recursive(call, tabs, before)
             check_worktrees(root, call, tabs, before)
+            # A slow receipt must not hold a ready sibling or be consumed by a snapshot.
+            slow, fast = call("batch", "--async", "collect-blocked", "collect-ready")
+            try:
+                assert call("wait", fast["receipt"])["status"] == "ready"
+                pending, done = call("collect", "--async", slow["receipt"], fast["receipt"])
+                assert pending["status"] == "submitted" and not pending["wake"]
+                assert done["result"] == "answer: collect-ready!"
+                assert [job["receipt"] for job in call("pending")] == [slow["receipt"]]
+            finally:
+                Model.snapshot_release.set()
+            assert call("wait", slow["receipt"])["status"] == "ready"
+            assert call("collect", "--async", slow["receipt"])["result"] == "answer: collect-blocked!"
+            assert not call("pending") and tabs() == before
             # A provider switch must change both discovery and the actual child, not the policy file.
             policy = root / ".agents/agent-delegation.json"
             policy.parent.mkdir()
@@ -274,7 +290,9 @@ def exercise(root, url):
             wait(lambda: tabs() == before)
             assert {r["receipt"] for r in call("pending")} == {a["receipt"], b["receipt"]}
             assert call("ask", a["receipt"], "--task", "skip", code=1)["reason"] == "reply_uncollected"
-            answers = call("collect", b["receipt"], a["receipt"])
+            ready = call("wait", b["receipt"], a["receipt"])
+            assert ready == [dict(status="ready", receipt=j["receipt"]) for j in [b, a]]
+            answers = call("collect", "--async", b["receipt"], a["receipt"])
             assert [r["result"] for r in answers] == ["answer: second!", "answer: first!"]
             children = set(sessions.glob("*/*.jsonl")) - prior
             assert len(children) == 2
@@ -290,7 +308,8 @@ def exercise(root, url):
             inbox = root / "cache/pi-wake/inbox" / sid
             wait(lambda: list(inbox.glob("*.json")))
             assert call("close", submitted["receipt"], code=1)["reason"] == "reply_uncollected"
-            kept = call("collect", submitted["receipt"], "--keep")
+            assert call("wait", submitted["receipt"])["status"] == "ready"
+            kept = call("collect", "--async", submitted["receipt"], "--keep")
             assert not list(inbox.glob("*.json"))
             del caller["PI_WAKE_ACTIVE_SESSION"], caller["XDG_CACHE_HOME"]
             pane = kept["pane"]

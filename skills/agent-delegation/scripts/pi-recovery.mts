@@ -14,7 +14,7 @@ export type PiTab = {
 };
 type Continuation = { options: string[]; model: string; thinking: string; stamp?: string };
 export type Pointer = Binding & {
-  pi: PiTab; resume?: Continuation; closedAt?: number; pendingChildren?: number;
+  pi: PiTab; ownerPid?: number; wake?: boolean; resume?: Continuation; closedAt?: number; pendingChildren?: number;
   answerHash?: string; reason?: string; delivered?: boolean;
 } & ({ cleanup: 'pending'; end?: number } | { cleanup: 'closed' | 'unconfirmed' | 'kept'; end: number });
 let state: ReturnType<typeof parentState>;
@@ -28,6 +28,7 @@ export function bindParent(session?: string, pane = process.env.HERDR_PANE_ID, p
 }
 
 function alive(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try { return process.kill(pid, 0); } catch { return false; }
 }
 
@@ -50,6 +51,31 @@ function read(key: string, archived = false): Pointer {
   // Tern receipts from before the two Pi delivery paths were unified.
   if (!data.pi && data.tern) data.pi = { ...data.tern, pane: data.target.pane, name: data.target.name };
   return data;
+}
+
+// A host's background command may exit or lose its output. Only collect
+// consumes the result; waiting is a read-only observation of the same receipt.
+export async function observeReceipt(receipt: string, wait: boolean) {
+  const key = digest(receipt);
+  let stale = false;
+  for (;;) {
+    const saved = state.read(key);
+    if (!saved || saved.receipt !== receipt) throw Error('receipt_unavailable');
+    if (saved.cleanup !== 'pending') return { status: 'ready', receipt };
+    const pid = saved.ownerPid ?? saved.pi?.pid;
+    const expired = saved.deadline && Date.now() > saved.deadline + 15000;
+    const lost = pid ? !alive(pid) : !saved.deadline;
+    if (lost || expired) {
+      if (saved.answerHash || saved.proof) return { status: 'ready', receipt };
+      // A worker can publish its final state and exit between read and kill(0).
+      // Re-read before reporting failure; give live owners a tick after suspend.
+      if (stale) throw Error('owner_unavailable');
+      stale = true;
+      if (lost || !wait) continue;
+    } else stale = false;
+    if (!wait) return { status: 'submitted', receipt, pane: saved.target.pane, wake: wake && !!saved.wake };
+    await sleep(500);
+  }
 }
 
 export function recovered(onDamaged: () => void) {
@@ -78,12 +104,17 @@ export async function replay(receipt: string, direct = false) {
   while (saved.cleanup === 'pending') {
     if (saved.answerHash && saved.end !== undefined) {
       proofSeenAt ||= Date.now();
-      if (Date.now() - proofSeenAt >= 15000) break;
+      if ((saved.ownerPid && !alive(saved.ownerPid)) || Date.now() - proofSeenAt >= 15000) break;
+    }
+    if (!saved.answerHash && saved.ownerPid && !alive(saved.ownerPid)) {
+      saved = read(digest(receipt));
+      if (saved.cleanup === 'pending' && !saved.answerHash) throw Error('owner_unavailable');
+      break;
     }
     if (Date.now() >= deadline) {
       // An expired wait is not a failed turn while Pi is still running.
       if (!saved.pi || !alive(saved.pi.pid)) throw Error('timeout');
-      return { status: 'submitted', pane: saved.target.pane, receipt, wake, cleanup: 'pending' };
+      return { status: 'submitted', pane: saved.target.pane, receipt, wake: wake && !!saved.wake, cleanup: 'pending' };
     }
     await sleep(100);
     saved = read(digest(receipt));

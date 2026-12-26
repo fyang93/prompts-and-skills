@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { parentState } from './state.mts';
 import { nativeTargets, parentKind } from './parent.mts';
 import { activeConfiguration, authorize, configuration, confirmGrant, piNeedsTrustFallback, resourceHelp, sameGrant, setSessionGrant, type Grant } from './config.mts';
-import { acknowledge, bindParent, pointer, recovered } from './pi-recovery.mts';
+import { acknowledge, bindParent, observeReceipt, pointer, recovered } from './pi-recovery.mts';
 import { collect, dispatch, submit } from './pi-task.mts';
 import { herdr, herdrParent, herdrTerminal, type Pane } from './herdr.mts';
 import { ternParent, ternTerminal } from './tern.mts';
@@ -18,9 +18,13 @@ batch [--label TITLE] TASK ...  (parallel; label all or none)
 Pi run/batch: choose --thinking ${thinkingLevels.join('|')} for the task, or omit for Pi's default.
 ask RECEIPT --task TEXT  (latest collected receipt; auto-closed Pi or Herdr Claude/agy within 24h; kept Pi)
 close RECEIPT  (kept Pi only)
-pending | collect RECEIPT... [--keep]  (same parent + directory)
---async, or a sync wait that runs out, returns submitted (with wake: true|false). If wake is true, wait for event then run pending/collect; otherwise collect later.
-Do not set a short timeout on synchronous run (stderr prints receipt= once the pane opens).
+pending | collect --async RECEIPT... [--keep]  (same parent + directory; unfinished items stay submitted)
+In a user conversation: run/batch/ask --async. submitted is NOT completion. Never poll or sleep.
+For wake:true yield for pi-wake. Otherwise, if your host resumes on background completion, run
+  wait RECEIPT...  (background only; waits for settlement without consuming replies)
+Without either, tell the user how to resume. On return check pending and collect --async; verify results.
+Workers/scripts: omit --async for bounded waits. Collect dependencies before your tab exits or report them pending.
+A wait budget can return submitted; stderr prints receipt= once the pane opens.
 --keep: only on explicit request. Public titles; no secrets.
 Verify replies. Never resend uncertain work or approve prompts.`;
 const consumed = new Map<string, boolean>();
@@ -66,7 +70,7 @@ async function main() {
     check(expected && Array.isArray(argv) && argv.every(s => typeof s === 'string'), 'invalid_command');
   }
   if (argv[0] === 'config' && argv.length === 1) return activeConfiguration();
-  if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'close', 'grant', 'revoke'].includes(argv[0]))) {
+  if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'close', 'wait', 'grant', 'revoke'].includes(argv[0]))) {
     const { harnesses } = await activeConfiguration();
     const parent = process.env.HERDR_PANE_ID ? await herdrParent().catch(() => undefined) : undefined;
     const options = argv[1] ? '\nPi run: --name NAME; run/batch: -- PI_ARGS (e.g. --tools read --no-mcp).' : '';
@@ -84,7 +88,7 @@ async function main() {
       'user-requested': { type: 'boolean' }, kind: { type: 'string' }, model: { type: 'string' }, label: { type: 'string', multiple: true },
     },
   });
-  check(supervising || ['batch', 'run', 'collect', 'ask', 'close', 'pending', 'grant', 'revoke'].includes(command), 'invalid_command');
+  check(supervising || ['batch', 'run', 'collect', 'ask', 'close', 'wait', 'pending', 'grant', 'revoke'].includes(command), 'invalid_command');
   check(!worker || ['batch', 'run', 'ask'].includes(command), 'invalid_command');
   const parent: Pane = await (inTern ? ternParent() : herdrParent());
   const session = parent.agent_session?.value;
@@ -141,21 +145,27 @@ async function main() {
         });
     } catch (error) { return failure(error, { receipt }); }
   }
-  if (['collect', 'ask', 'close'].includes(command)) {
-    const keys = command === 'ask' ? ['task', 'async', 'keep', 'user-requested'] : command === 'collect' ? ['keep'] : [];
+  if (['collect', 'ask', 'close', 'wait'].includes(command)) {
+    const keys = command === 'ask' ? ['task', 'async', 'keep', 'user-requested'] : command === 'collect' ? ['keep', 'async'] : [];
     const receipts = [token, ...extra];
-    check(!native.length && (!extra.length || command === 'collect') && Object.keys(values).every(k => keys.includes(k)) &&
+    check(!native.length && (!extra.length || command === 'collect' || command === 'wait') && Object.keys(values).every(k => keys.includes(k)) &&
       (command !== 'ask' || values.task?.trim()) && receipts.every(r => receiptPattern.test(r) ||
         (command !== 'close' && !values.keep && nativeReceipt.test(r))) &&
       new Set(receipts).size === receipts.length, 'invalid_receipt');
     const jobs = receipts.map(async receipt => {
       const [name, type, , , id] = receipt.split('.');
       check(type === 'pi' ? receiptPattern.test(receipt) : nativeTargets.has(type), 'invalid_receipt');
+      if (command === 'wait' || (command === 'collect' && values.async)) {
+        try {
+          const state = await observeReceipt(receipt, command === 'wait');
+          if (command === 'wait' || state.status === 'submitted') return state;
+        } catch (error) { return failure(error, { receipt }); }
+      }
       const model = id ? Buffer.from(id, 'base64url').toString() : undefined;
       if (type !== 'pi') {
         check(!inTern && !worker, 'not_wrapped');
         const isPi = parentKind(parent) === 'pi';
-        if (command === 'collect') return nativeJob(receipt, session, undefined, undefined, isPi);
+        if (command === 'collect') return nativeJob(receipt, session, undefined, values.async, isPi);
         const { continuation } = await import('./native.mts');
         const prior = continuation(parentState(parent.pane_id, session), receipt, type);
         const task = promptFor(values.task!);

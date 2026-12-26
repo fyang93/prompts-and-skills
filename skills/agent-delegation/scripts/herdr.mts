@@ -76,8 +76,8 @@ export async function ensureIntegration(kind: string) {
   } catch { /* Never block launch if integration check/install fails or is unavailable. */ }
 }
 
-// A snapshot misses users who type and switch back between two polls.
-// Subscribe before creating the tab. Losing coverage is not permission to close.
+// Protect the fresh shell until launch, including visits between snapshots.
+// A missed visit could mix a shell draft with the launch command.
 export async function watchFocus() {
   const socket = createConnection(env.HERDR_SOCKET_PATH!);
   socket.setTimeout(5000, () => socket.destroy());

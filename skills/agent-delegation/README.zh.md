@@ -8,7 +8,7 @@
   <a href="README.md">English</a> · <a href="https://github.com/norepfy/pi-buff">pi-buff</a>
 </p>
 
-在 [Herdr](references/herdr.md) 或 [Tern](references/tern.md) 中向交互式编码代理分派任务，从代理会话文件读取回复。配合 [`pi-wake`](https://github.com/norepfy/pi-wake) 可接收后台通知。
+在 [Herdr](references/herdr.md) 或 [Tern](references/tern.md) 中向交互式编码代理分派任务，从代理会话文件读取回复。可选配合 [`pi-wake`](https://github.com/norepfy/pi-wake/blob/main/README.zh.md) 使用，让 Pi 在后台任务结束后自动续跑。
 
 ## 权限与安全
 
@@ -27,13 +27,25 @@
 ```sh
 DELEGATE=".agents/skills/agent-delegation/scripts/delegate" # 或 "$HOME/.agents/skills/agent-delegation/scripts/delegate"
 "$DELEGATE" config
-"$DELEGATE" run --label "audit" --task "Review src/auth.ts for edge cases."
+"$DELEGATE" run --async --label "audit" --task "Review src/auth.ts for edge cases."
 ```
 
 | 后端 | 调用方与目标 |
 | --- | --- |
 | Herdr | Pi、Claude Code、Codex、OpenCode、agy |
 | Tern | Pi → Pi（Linux、Tern 0.9.36、Pi 1.11.0） |
+
+## 非阻塞工作流与 `pi-wake`
+
+非阻塞让出（yield）工作流仅适用于**用户主会话**；派发方退出或通知丢失后，仍可凭回执用 `pending` / `collect --async` 找回结果，无需重派。一次性受委派工作者不要照搬让出：有依赖时结束回合可能直接关闭（即使 `wake: true`），应先用有界同步或 `collect` 收齐，收不齐时明确报告未完成。
+
+- **`pi-wake` 可选**（[安装说明](https://github.com/norepfy/pi-wake/blob/main/README.zh.md)）。Pi 无 `pi-wake` 时仍支持异步派发、自动清理、查收与 `ask`，仅缺无人输入时的主动续跑。
+- **等待方式**（避免 `sleep` 或轮询）：
+  - **已启用 `pi-wake` 的 Pi：** 直接等事件，不使用 `delegate wait`。
+  - **原生支持后台完成自动续跑的宿主：** 将 `wait RECEIPT...` 放在**宿主后台任务**中执行（勿在前台），提示后仍需 `collect --async` 核实。仅凭后台 PID 不代表能自动续跑；若后台 `wait` 被宿主打断且回执仍为 `submitted`，重新后台 `wait` 即可，不要重派。
+  - **无自动续跑能力的宿主：** 派发时说明限制和查收方式。
+- 收到 `submitted`、通知或 `wait` 退出均不代表完成，依赖步骤须等 `collect --async` 核实后再执行。
+- **本次 Herdr 直连实测：** `Pi + pi-wake`、Claude Code、`agy` 和 Codex CLI `0.178.0`（GPT-6.3 Astra）均在无新输入时自动继续；Codex 在 365 秒运行中约 2 秒答出插问，随后无人再输入完成了修复与原会话复审。Codex 用的是活跃回合内的 Code Mode 可中断等待，并非后台进程退出唤醒已结束的回合（单独 `exec_command` 本地模型实测未唤醒）。不推断其他版本、模型或工具；受委派会话可能不同。
 
 <details>
 <summary>工作流程</summary>
@@ -58,11 +70,12 @@ flowchart LR
 
 - `"$DELEGATE" --help` — 查看参数与当前策略摘要。
 - `"$DELEGATE" config` — 查看当前生效策略。
-- `"$DELEGATE" run [--label TITLE] --task TEXT` — 派发单个任务（支持 `--async`、`--keep`、`--thinking`）。
-- `"$DELEGATE" batch [--label TITLE] TASK ...` — 并行派发多个任务。
+- `"$DELEGATE" run [--label TITLE] --task TEXT` — 派发单个任务（默认有界同步；`--async` 确认提交即返回；亦支持 `--keep`、`--thinking`）。
+- `"$DELEGATE" batch [--label TITLE] TASK ...` — 并行派发多个任务（`--async`）。
 - `"$DELEGATE" pending` — 核查状态不明或待查收的任务。
-- `"$DELEGATE" collect RECEIPT... [--keep]` — 查收异步或超时任务的回复。
-- `"$DELEGATE" ask RECEIPT --task TEXT` — 追问自动回收的 Pi、Claude 或 agy 会话（24 小时内），也可追问驻留的 Pi。
+- `"$DELEGATE" collect [--async] RECEIPT... [--keep]` — 查收回复；`--async` 立即查收已完成项，未完成项返回 `submitted` 不消费。查收保留 `--keep` 的 Pi 会话时仍需传 `--keep`。
+- `"$DELEGATE" wait RECEIPT...` — *（仅用于宿主后台任务）* 等待全部回执结算，不消费、不受原前台预算影响；提示后仍需 `collect --async` 核实。
+- `"$DELEGATE" ask [--async] RECEIPT --task TEXT` — 追问自动回收的 Pi、Claude 或 agy 会话（24 小时内），也可追问驻留的 Pi。
 - `"$DELEGATE" close RECEIPT` — 关闭驻留的 Pi 会话。
 - `"$DELEGATE" grant --kind NAME` — 预登记用户授权，不启动模型（仅 Herdr 根会话）。
 - `"$DELEGATE" revoke --kind NAME` — 对整条委派链撤销该授权，包括配置授权，不中断已提交的任务（仅 Herdr 根会话）。
@@ -92,5 +105,6 @@ flowchart LR
 
 - `python3 tests/skills/agent-delegation/check_tern_delegation.py`（本地模型 fixture）
 - `python3 tests/skills/agent-delegation/check_herdr_goal.py`（需要已配置的 Herdr 客户端）
+- `python3 tests/skills/agent-delegation/natural_review.py --help`（自然验收夹具；须另审原生记录与回收）
 
 </details>

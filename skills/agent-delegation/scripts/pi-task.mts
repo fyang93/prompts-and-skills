@@ -206,7 +206,9 @@ export async function submit(host: PiTerminal, job: Submission, session: string,
     const anchor = piAnchor(path, task, size);
     const hash = digest(JSON.stringify([grant, target, path, anchor, model])).slice(0, 24);
     const receipt = [name, 'pi', anchor, hash, model && Buffer.from(model).toString('base64url')].filter(Boolean).join('.');
-    pending = { receipt, path, target: { pane, name, anchor, model }, pi: target, resume, cleanup: 'pending' };
+    const wake = wakeSession(process.env, grant.cross !== true);
+    pending = { receipt, path, target: { pane, name, anchor, model }, pi: target, resume, cleanup: 'pending',
+      ownerPid: process.pid, wake: !!wake };
     sessionMarker('delegated', path).claim(grant.root);
     remember(pending);
     await confirm();
@@ -221,7 +223,6 @@ export async function submit(host: PiTerminal, job: Submission, session: string,
     check(ack === 'started', 'submission_unconfirmed');
     submitted = true;
     client.setTimeout(0);
-    const wake = wakeSession(process.env, grant.cross !== true);
     void finish(host, pending, connection, !!job.keep, wake);
     return { status: 'submitted', receipt, pane, wake: !!wake };
   } catch (error) {
