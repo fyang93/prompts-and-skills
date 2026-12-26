@@ -2,10 +2,11 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
+import { checkContinuity, checkSources, continuity } from "./cohort.mjs";
 
 const acceptance = process.argv.includes("--accept");
 const [dir, ...inputs] = process.argv.slice(2).filter(x => x !== "--accept");
-if (acceptance) assert.ok(new Set(inputs).size >= 3, "Provide three distinct historical sessions");
+if (acceptance) await checkSources(inputs);
 if (!inputs.length) throw Error("Specify the baseline directory and at least one session");
 const runner = fileURLToPath(new URL("./replay.mjs", import.meta.url));
 const names = ["blackhole", "demand", "compact"];
@@ -28,7 +29,7 @@ function median(data) {
 for (const [name, runs] of totals) {
   const rows = runs.flatMap(run => run.rows);
   const sum = key => runs.reduce((n, run) => n + run[key], 0);
-  console.log(JSON.stringify({name, rounds:rows.length, skipped:sum("skipped"), calls:sum("calls"),
+  console.log(JSON.stringify({name, ...continuity(runs), rounds:rows.length, skipped:sum("skipped"), calls:sum("calls"),
     hookMs:median(rows.map(r=>r.ms)), after:median(rows.map(r=>r.after)),
     maxSummary:Math.max(...runs.map(r=>r.maxSummaryTokens)),
     answers:[sum("answersVisible"),sum("answersScored")],
@@ -41,8 +42,7 @@ for (const [name, runs] of totals) {
     assert.equal(sum("found"), sum("cold"));
     if (acceptance) {
       assert.ok(rows.length >= 30, "At least 30 cuts required");
-      assert.ok(sum("cold") > 0 && sum("latestUserScored") > 0, "Missing evidence or user probes");
-      assert.ok(sum("latestUserVerbatim") >= .95 * sum("latestUserScored"), "User continuity under 95%");
+      checkContinuity(runs);
     }
   }
 }

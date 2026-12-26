@@ -1,13 +1,12 @@
 // Compare whole attempts, never discard a failed attempt's usage.
 import { readFileSync } from "node:fs";
+import { compareTasks, pairs, passed as ok } from "./paired.mjs";
 const rows = readFileSync(process.argv[2] ?? new URL("./acceptance.jsonl", import.meta.url), "utf8")
   .trim()
   .split("\n")
   .map(JSON.parse);
-if (new Set(rows.map((r) => r.profile)).size !== 1) throw Error("Summarize one profile at a time");
-const duel = rows.some((r) => r.arm === "previous") && !rows.some((r) => r.arm === "access");
-const ok = (r) => r.review?.pass ?? r.pass;
-const runKey = (r) => r.id + "-" + r.round;
+const { arms, runs } = pairs(rows);
+const duel = arms.includes("previous") && !arms.includes("access");
 const middle = (a) => {
   a.sort((a, b) => a - b);
   return (a[Math.floor((a.length - 1) / 2)] + a[Math.floor(a.length / 2)]) / 2;
@@ -51,15 +50,11 @@ function report(label, group) {
   );
 }
 report("All attempts", rows);
-const complete = [...Map.groupBy(rows, runKey).values()].filter(
-  (g) => new Set(g.map((r) => r.arm)).size === 3 && g.length === 3 && g.every(ok),
-);
-report("Same three successes only", complete.flat());
+const complete = runs.filter(g => g.every(ok));
+report("All arms succeeded", complete.flat());
 report(
   "Exclude every pair where an arm timed out",
-  [...Map.groupBy(rows, runKey).values()]
-    .filter((g) => g.length === 3 && !g.some((r) => r.stop === "timeout"))
-    .flat(),
+  runs.filter(g => !g.some(r => r.stop === "timeout")).flat(),
 );
 const groups = rows[0].readLimits
   ? { text: ["timestamps", "uri"], json: ["vite"], pdf: ["bank"] }
@@ -95,9 +90,11 @@ for (const [key, ids] of Object.entries(groups))
     key,
     rows.filter((r) => ids.includes(r.id)),
   );
-for (const id of ["lite", duel ? "previous" : "access"]) {
+for (const id of arms.filter(arm => arm !== "ours")) {
+  console.log("Paired by task; all attempts, descriptive ranges only (null = undefined)");
+  console.log(JSON.stringify(compareTasks(runs, id), (_, x) => typeof x === "number" ? precision(x) : x));
   let paired = complete.map((g) => [g.find((r) => r.arm === "ours"), g.find((r) => r.arm === id)]);
-  console.log("ours vs " + id + " (wins / ties / losses, three successes only)");
+  console.log("ours vs " + id + " (wins / ties / losses, all arms succeeded)");
   for (const k of ["tokens", "turns", "requests", "ms"]) {
     const diff = paired.map(([a, b]) => metric(a)[k] - metric(b)[k]);
     console.log(k, [-1, 0, 1].map((sign) => diff.filter((x) => Math.sign(x) === sign).length).join("/"));
