@@ -61,18 +61,23 @@ test("starting and resuming both display [goal] without repeating the objective"
   assert.equal(calls[3].match(/Goal checkpoint/g)?.length, 2);
 });
 
-test("blockers, provider errors and no progress terminate without polling", async t => {
+test("blockers and provider errors terminate without polling", async t => {
   const { send, calls } = await fixture(t, [
     ...checked("Cannot proceed. Goal stopped: missing credentials"),
     () => reply("", { stopReason: "error", errorMessage: "offline" }),
-    "Planning", "Still planning",
   ]);
   await send("/goal upload");
   assert.equal(calls.length, 2);
   await send("/goal retry upload");
   assert.equal(calls.length, 3);
-  await send("/goal explore");
-  assert.equal(calls.length, 5);
+});
+
+test("text-only intermediate answers can lead to a deliverable", async t => {
+  const { send, calls } = await fixture(t, [
+    "Parsed the constraints.", "Compared the options.", "Goal met: Option B meets both constraints.",
+  ]);
+  await send("/goal choose the best option in chat");
+  assert.equal(calls.length, 3);
 });
 
 for (const boundary of [false, true]) {
@@ -441,11 +446,13 @@ test("branch, restart, clearing and viewing do not grant execution", async t => 
   assert.equal(second.calls.length, 3);
 });
 
-test("the continuation limit holds even with repeated tool activity", async t => {
+test("repeated failed tools stop at the same budget as text-only work", async t => {
   const step = () => reply(fauxToolCall("read", { path: "missing" }), { stopReason: "toolUse" });
-  const { send, calls } = await fixture(t, Array(9).fill([step, "partial"]).flat());
-  await send("/goal inspect");
-  assert.equal(calls.length, 18);
+  for (const batch of [[step, "partial"], ["partial"]]) {
+    const { send, calls } = await fixture(t, Array(18).fill(batch).flat());
+    await send("/goal inspect");
+    assert.equal(calls.length, 17 * batch.length);
+  }
 });
 
 test("a separate session cannot resume a goal from another session", async t => {

@@ -18,10 +18,11 @@ const other = "00112233445566778899aabbccddeeff";
 const both = shell("echo '[" + receipt + "," + receipt.replace(job, other) + "]'");
 const submit = shell("printf '%s\\n' 'receipt=example' '" + receipt + "'");
 
-async function setup(t, script, { live = false, beforeWake, before = [], after = [] } = {}) {
+async function setup(t, script, { live = false, maxChecks, beforeWake, before = [], after = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pi-goal-await-"));
   const manager = SessionManager.inMemory(dir);
   const env = { XDG_CACHE_HOME: dir, PI_SESSION_ID: manager.getSessionId() };
+  if (maxChecks !== undefined) env.PI_GOAL_MAX_CHECKS = String(maxChecks);
   for (const [name, value] of Object.entries(env)) {
     const old = process.env[name];
     process.env[name] = value;
@@ -299,22 +300,36 @@ test("clear and immediately restart during wake startup, before the trigger ente
   assert.equal(calls.at(-1).active, false);
 });
 
-test("same shell command processing fresh batches is not a stall", async t => {
-  const step = shell("echo x >> backlog; wc -l < backlog");
+test("identical shell acknowledgments allow all 15 batches to be written", async t => {
+  const step = shell("echo x >> backlog; echo ok");
   const { send, dir } = await setup(t, [
-    ...Array.from({length: 12}, () => [step, "More batches"]).flat(),
-    shell("cp backlog done"), "Goal met: saved all batches",
+    ...Array.from({ length: 14 }, () => [step, "More batches"]).flat(),
+    step, "Goal met: saved all batches",
   ]);
-  await send("/goal process 12 batches and save the final file");
-  assert.equal(readFileSync(join(dir, "done"), "utf8"), "x\n".repeat(12));
+  await send("/goal append 15 batches to backlog");
+  assert.equal(readFileSync(join(dir, "backlog"), "utf8"), "x\n".repeat(15));
 });
 
-test("different command comments with the same output are not progress", async t => {
+test("changing idle stdout stops after 16 automatic continuations", async t => {
   const { send, calls, active } = await setup(t,
-    Array.from({length: 18}, (_, n) => [shell("echo nothing # " + n), "Trying again"]).flat());
+    Array.from({ length: 18 }, (_, n) => [shell("echo " + n), "Trying again"]).flat());
   await send("/goal try to get a useful answer");
+  assert.equal(calls.length, (1 + 16) * 2); // Each turn includes a native tool follow-up.
   assert.equal(active(), false);
-  assert.ok(calls.length > 2 && calls.length < 36);
+});
+
+test("a matched wake runs the job handler without replenishing a spent check", async t => {
+  const { send, deliver, calls, active, dir } = await setup(t, [
+    "Preparing review", submit, waiting,
+    shell("echo reviewed > result"), "Checking verdict", "Extra check",
+  ], { maxChecks: 1 });
+  await send("/goal review and save the verdict");
+  assert.equal(calls.length, 3);
+  assert.ok(active());
+  await deliver(job);
+  assert.equal(readFileSync(join(dir, "result"), "utf8"), "reviewed\n");
+  assert.equal(calls.length, 5);
+  assert.equal(active(), false);
 });
 
 function fakeRequests(session) {

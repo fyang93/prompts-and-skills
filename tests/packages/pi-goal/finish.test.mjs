@@ -298,7 +298,7 @@ test("an actual blocker settles after a check and does not fabricate data", asyn
 
 test("repeating the same successful operation does not buy endless retries", async t => {
   const duplicate = [read("result"), "I am still thinking"];
-  const { run, calls } = await trial(t, [write("result", "1"), ...Array(16).fill(duplicate).flat()]);
+  const { run, calls } = await trial(t, [write("result", "1"), ...Array(18).fill(duplicate).flat()]);
   await run("Improve result");
-  assert.ok(calls() > 2 && calls() < 32);
+  assert.equal(calls(), 1 + 17 * 2); // A write, then a read and a reply for each of 17 passes.
 });

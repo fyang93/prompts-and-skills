@@ -48,7 +48,7 @@ test("same objective distinguishes reports, errors and unverified stops without 
   const { send, inspect, session } = await setup(t, [
     "Goal met: PRIVATE", "Goal met: PRIVATE", "Goal stopped: PRIVATE", "Goal stopped: PRIVATE",
     reply("", { stopReason: "error", errorMessage: "PRIVATE" }),
-    "Working", "Still working",
+    ...Array(17).fill("Working"),
     async () => { started.resolve(); await release.promise; return reply("Goal met: PRIVATE"); },
   ]);
   const states = new Set();
@@ -63,6 +63,33 @@ test("same objective distinguishes reports, errors and unverified stops without 
   await Promise.all([running, abort]);
   states.add(await inspect());
   assert.equal(states.size, 5);
+});
+
+test("only an explicit resume buys another check after exhaustion", async t => {
+  const before = process.env.PI_GOAL_MAX_CHECKS;
+  t.after(() => {
+    if (before === undefined) delete process.env.PI_GOAL_MAX_CHECKS;
+    else process.env.PI_GOAL_MAX_CHECKS = before;
+  });
+  const { send, inspect, fake } = await setup(t, [
+    "Preparing", "First part only", "Ordinary reply",
+    "Finished the second part", "Goal met: both parts verified.",
+  ]);
+  for (const bad of ["0", "-1", "2.5", "3x", "9007199254740992"]) {
+    process.env.PI_GOAL_MAX_CHECKS = bad;
+    await send("/goal audit");
+    assert.equal(fake.state.callCount, 0);
+  }
+  process.env.PI_GOAL_MAX_CHECKS = "1";
+  await send("/goal audit");
+  assert.equal(fake.state.callCount, 2);
+  const exhausted = await inspect();
+  await send("hello");
+  assert.equal(fake.state.callCount, 3);
+  assert.equal(await inspect(), exhausted);
+  await send("/goal resume");
+  assert.equal(fake.state.callCount, 5);
+  assert.notEqual(await inspect(), exhausted);
 });
 
 test("historical reports are branch-local and ordinary replies cannot replace or restart them", async t => {
