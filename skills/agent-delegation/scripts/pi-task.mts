@@ -79,6 +79,16 @@ async function channel(host: PiTerminal, target: PiTab, startup = false) {
   }
 }
 
+export async function abortPi(host: PiTerminal, saved: Pointer) {
+  const { client, next, path } = await channel(host, saved.pi);
+  try {
+    check(path === saved.path && saved.pi.pane === saved.target.pane, 'identity_changed');
+    client.write(JSON.stringify({ cancel: saved.receipt }) + '\n');
+    const ack = await next();
+    check(ack === 'cancelling', ['draft_present', 'user_active', 'not_running'].includes(ack) ? ack : 'cancel_unconfirmed');
+  } finally { client.destroy(); }
+}
+
 function removeSocket(socket: string) {
   check(/^\/tmp\/pi-delegate-[\w-]+\/channel$/.test(socket), 'invalid_channel');
   rmSync(socket, { force: true });
@@ -208,13 +218,13 @@ export async function submit(host: PiTerminal, job: Submission, session: string,
     const receipt = [name, 'pi', anchor, hash, model && Buffer.from(model).toString('base64url')].filter(Boolean).join('.');
     const wake = wakeSession(process.env, grant.cross !== true);
     pending = { receipt, path, target: { pane, name, anchor, model }, pi: target, resume, cleanup: 'pending',
-      ownerPid: process.pid, wake: !!wake };
+      ownerPid: process.pid, workspace: session, wake: !!wake };
     sessionMarker('delegated', path).claim(grant.root);
     remember(pending);
     await confirm();
     check(piSize(path) === size && (!prior || stamp(path) === prior.resume?.stamp), 'session_changed');
     attempted = true;
-    client.write(JSON.stringify({ task, model: model ?? resume.model, thinking: resume.thinking, size }) + '\n');
+    client.write(JSON.stringify({ receipt, task, model: model ?? resume.model, thinking: resume.thinking, size }) + '\n');
     const ack = await next();
     if (ack === 'not_ready') {
       attempted = false;
@@ -248,12 +258,19 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
   const { path, pi: target, target: { anchor, model } } = bound;
   let end = 0, answerHash: string | undefined;
   let reason: string | undefined;
+  let aborted = false;
   let cleanup: 'unconfirmed' | 'kept' | 'closed' = 'unconfirmed';
   try {
     // A retried provider request can emit several low-level agent starts.
     let event;
     do { event = await connection.next(); } while (event === 'started');
-    check(event === 'settled', 'pi_turn_unconfirmed');
+    if (event === 'user_active') {
+      reason = 'user_active';
+      cleanup = 'kept';
+      return;
+    }
+    aborted = event === 'cancelled';
+    check(aborted || event === 'settled', 'pi_turn_unconfirmed');
     try {
       const result = await piReply(path, anchor, async size => { end = size; }, model);
       answerHash = digest(result);
@@ -262,10 +279,11 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
       reason = failure?.message ?? 'reply_unverified';
       if (failure?.failedEnd === undefined) {
         end = await failedTurnEnd(path, anchor);
-        cleanup = 'kept';
-        return;
-      }
-      end = failure.failedEnd;
+        if (!aborted) {
+          cleanup = 'kept';
+          return;
+        }
+      } else end = failure.failedEnd;
     }
     // Persist verified proof before attempting cleanup.
     if (answerHash) {
@@ -273,7 +291,7 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
       bound.pendingChildren = pendingChildren(path);
       remember({ ...bound, end, answerHash, cleanup: 'pending' });
     }
-    if (keep) cleanup = 'kept';
+    if (keep && (!aborted || answerHash)) cleanup = 'kept';
     else {
       await close(host, target, end);
       cleanup = 'closed';
@@ -296,6 +314,11 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
     }
   } finally {
     connection.client.destroy();
+    if (aborted && !answerHash && cleanup === 'unconfirmed') reason = 'close_unconfirmed';
+    if (aborted && !answerHash && cleanup === 'closed') {
+      remember({ ...bound, end, cleanup, cancelled: true });
+      return;
+    }
     remember({ ...bound, end, answerHash, cleanup, reason, ...(cleanup === 'closed' && { closedAt: Date.now() }) });
     if (wake) {
       await sleep(5000);

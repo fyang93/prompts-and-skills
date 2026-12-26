@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
+export const cancelTimeoutMs = 15000;
 const root = join(homedir(), '.agent-delegation');
 
 function available(dir: string, create = false) {
@@ -138,6 +139,32 @@ function storage(directory: string, prefix = '') {
       writeFileSync(tmp, JSON.stringify(data), { flag: 'wx', mode: 0o600 });
       renameSync(tmp, file(directory, key));
     },
+    // Each caller owns one short-lived request. A refusal is a reply to
+    // that request, never a permanent property of the running task.
+    requestCancel(key: string) {
+      const path = file(directory, key) + '.cancel.' + randomUUID();
+      writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
+      return { refusal: () => readFileSync(path, 'utf8'), clear: () => unlink(path) };
+    },
+    cancelRequests(key: string) {
+      const active = (path: string) => {
+        const stat = lstatSync(path, { throwIfNoEntry: false });
+        return stat?.isFile() && !stat.size && Date.now() - stat.mtimeMs < cancelTimeoutMs;
+      };
+      const paths = names().filter(n => n.startsWith(key + '.cancel.'))
+        .map(n => join(directory, prefix + n)).filter(active);
+      if (!paths.length) return;
+      return {
+        active: () => paths.some(active),
+        refuse(reason: string) {
+          for (const path of paths) {
+            // Do not recreate a request whose caller already timed out.
+            try { writeFileSync(path, reason, { flag: 'r+' }); }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+          }
+        },
+      };
+    },
     // ACK and lifecycle have different writers. The ACK is monotonic; a
     // collector must never overwrite a finalizer's newer proof or cleanup.
     acknowledge(key: string) {
@@ -160,7 +187,7 @@ function storage(directory: string, prefix = '') {
     },
     prune(cutoff: number) {
       for (const name of names()) {
-        if (!/^[a-f0-9]{64}\.resume$/.test(name)) continue;
+        if (!/^[a-f0-9]{64}\.(?:resume|cancel\.[a-f0-9-]+)$/.test(name)) continue;
         const path = join(directory, prefix + name);
         try {
           if (lstatSync(path).mtimeMs < cutoff) unlinkSync(path);
@@ -171,6 +198,12 @@ function storage(directory: string, prefix = '') {
       if (!ready()) return;
       const path = file(directory, key);
       const saved = readFile(path);
+      // A waiter or synchronous launcher can still be observing the receipt
+      // after cancellation took it out of pending. Never revive old replies.
+      if (!saved) {
+        const archived = this.archived(key);
+        if (archived?.cancelled) return archived;
+      }
       if (saved && lstatSync(path + '.ack', { throwIfNoEntry: false })) saved.delivered = true;
       if (!saved && prefix && readdirSync(directory).some(n => n.endsWith('.' + key) || n.endsWith('.' + key + '.resume'))) {
         if (!lstatSync(path + '.resume', { throwIfNoEntry: false })) throw Error('wrong_directory');

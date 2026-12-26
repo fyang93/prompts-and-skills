@@ -1,6 +1,6 @@
 // Before submission, register the turn under the original parent. A detached
 // finalizer replaces the pending pointer; store launch options, never the task or reply.
-import { digest, parentState } from './state.mts';
+import { cancelTimeoutMs, digest, parentState } from './state.mts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { piReply } from './pi-reply.mts';
 import { foregroundMs } from './policy.mts';
@@ -14,7 +14,8 @@ export type PiTab = {
 };
 type Continuation = { options: string[]; model: string; thinking: string; stamp?: string };
 export type Pointer = Binding & {
-  pi: PiTab; ownerPid?: number; wake?: boolean; resume?: Continuation; closedAt?: number; pendingChildren?: number;
+  pi: PiTab; ownerPid?: number; workspace?: string; wake?: boolean; cancelled?: boolean;
+  resume?: Continuation; closedAt?: number; pendingChildren?: number;
   answerHash?: string; reason?: string; delivered?: boolean;
 } & ({ cleanup: 'pending'; end?: number } | { cleanup: 'closed' | 'unconfirmed' | 'kept'; end: number });
 let state: ReturnType<typeof parentState>;
@@ -35,7 +36,8 @@ function alive(pid: number) {
 export function remember(pointer: Pointer) {
   const key = digest(pointer.receipt);
   state.write(key, pointer);
-  if (pointer.cleanup === 'closed') archiveDelivered(key);
+  if (pointer.cancelled) state.archive(key);
+  else if (pointer.cleanup === 'closed') archiveDelivered(key);
 }
 
 // Either side can be last. Check the other fact only after publishing our own.
@@ -52,6 +54,44 @@ function read(key: string, archived = false) {
   return data;
 }
 
+export function cancelled(saved: { receipt: string; target: { pane: string } }) {
+  return { status: 'cancelled' as const, receipt: saved.receipt, pane: saved.target.pane, cleanup: 'closed' as const };
+}
+
+// Only the detached owner can confirm cancellation: it serializes cleanup
+// against normal completion. Never discard a racing answer or signal a PID.
+export async function cancelReceipt(receipt: string, workspace: string | undefined, abortPi: (p: Pointer) => Promise<void>) {
+  const key = digest(receipt);
+  const saved = read(key);
+  if (saved.cancelled) return cancelled(saved);
+  if (saved.cleanup !== 'pending' || saved.answerHash || saved.proof) throw Error('not_running');
+  if (!saved.ownerPid || !alive(saved.ownerPid)) throw Error('owner_unavailable');
+  if (!workspace || saved.workspace !== workspace) throw Error('wrong_parent');
+  if (saved.pi) await abortPi(saved);
+  else if (!saved.accepted || saved.kind !== receipt.split('.')[1]) throw Error('not_running');
+  const request = saved.pi ? undefined : state.requestCancel(key);
+  const deadline = Date.now() + cancelTimeoutMs;
+  try {
+    for (;;) {
+      // The owner can publish its terminal state immediately before exiting.
+      const expired = Date.now() >= deadline || !alive(saved.ownerPid);
+      const current = read(key);
+      if (current.cancelled) {
+        if (wake) withdrawWake(receipt);
+        return cancelled(current);
+      }
+      if (current.answerHash || current.proof) throw Error('not_running');
+      const refusal = request?.refusal();
+      if (refusal) throw Error(refusal);
+      if (current.cleanup !== 'pending') throw Error(current.reason || current.error || 'cancel_unconfirmed');
+      if (expired) throw Error('cancel_unconfirmed');
+      await sleep(100);
+    }
+  } finally {
+    request?.clear();
+  }
+}
+
 // A host's background command may exit or lose its output. Only collect
 // consumes the result; waiting is a read-only observation of the same receipt.
 export async function observeReceipt(receipt: string, wait: boolean) {
@@ -59,6 +99,7 @@ export async function observeReceipt(receipt: string, wait: boolean) {
   let stale = false;
   for (;;) {
     const saved = read(key);
+    if (saved.cancelled) return cancelled(saved);
     if (saved.cleanup !== 'pending') return { status: 'ready', receipt };
     const pid = saved.ownerPid ?? saved.pi?.pid;
     const expired = saved.deadline && Date.now() > saved.deadline + 15000;
@@ -90,6 +131,7 @@ export function recovered(onDamaged: () => void) {
 
 export function pointer(receipt: string, resume = false): Pointer {
   const saved = read(digest(receipt), resume);
+  if (resume && saved.cancelled) throw Error('not_resumable');
   if (resume && saved.cleanup === 'closed' && (!saved.closedAt || Date.now() - saved.closedAt >= lifetime))
     throw Error('receipt_expired');
   return saved;
@@ -117,6 +159,7 @@ export async function replay(receipt: string, direct = false) {
     await sleep(100);
     saved = pointer(receipt);
   }
+  if (saved.cancelled) return cancelled(saved);
   return verify(saved, direct);
 }
 

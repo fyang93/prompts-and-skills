@@ -74,6 +74,7 @@ flowchart LR
 - `"$DELEGATE" collect [--async] RECEIPT... [--keep]` — 查收回复；`--async` 立即查收已完成项，未完成项返回 `submitted` 不消费。查收保留 `--keep` 的 Pi 会话时仍需传 `--keep`。
 - `"$DELEGATE" wait RECEIPT...` — *（仅用于宿主后台任务）* 等待全部回执结算，不消费、不受原前台预算影响；提示后仍需 `collect --async` 核实。
 - `"$DELEGATE" ask [--async] RECEIPT --task TEXT` — 追问自动回收的 Pi、Claude 或 agy 会话（24 小时内），也可追问驻留的 Pi。
+- `"$DELEGATE" cancel RECEIPT` — 取消单个运行中的任务并关闭其窗格（包括 `--keep`）。成功返回 `cancelled`，从 `pending` 移除且不再唤醒；不回滚已做的修改，也不递归取消下游委派。任务已完成时请用 `collect` 查收。Pi 有草稿或排队输入时拒绝取消；Herdr 中的非 Pi 客户端无法核实草稿，切到过该窗格就拒绝取消。
 - `"$DELEGATE" close RECEIPT` — 关闭驻留的 Pi 会话。
 - `"$DELEGATE" grant --kind NAME` — 预登记用户授权，不启动模型（仅 Herdr 根会话）。
 - `"$DELEGATE" revoke --kind NAME` — 对整条委派链撤销该授权，不中断已提交的任务（仅 Herdr 根会话）。

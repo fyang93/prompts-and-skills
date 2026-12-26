@@ -3,8 +3,8 @@ import { parseArgs } from 'node:util';
 import { parentState } from './state.mts';
 import { nativeTargets, parentKind } from './parent.mts';
 import { authorize, checkPiModel, confirmGrant, piNeedsTrustFallback, resourceHelp, sameGrant, setSessionGrant, type Grant } from './policy.mts';
-import { acknowledge, bindParent, observeReceipt, pointer, recovered } from './pi-recovery.mts';
-import { collect, dispatch, submit } from './pi-task.mts';
+import { acknowledge, bindParent, cancelReceipt, observeReceipt, pointer, recovered } from './pi-recovery.mts';
+import { abortPi, collect, dispatch, submit } from './pi-task.mts';
 import { herdr, herdrParent, herdrTerminal, type Pane } from './herdr.mts';
 import { ternParent, ternTerminal } from './tern.mts';
 
@@ -14,13 +14,14 @@ const inTern = !process.env.HERDR_ENV && !process.env.HERDR_PANE_ID && !!process
 const terminal = inTern ? ternTerminal : herdrTerminal;
 const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const help = `submitted ≠ done. Verify replies; never resend uncertain work or approve prompts.
-Same parent + directory. --keep only on request; delegate close RECEIPT for kept Pi.
+Same parent + directory. delegate cancel RECEIPT stops one running task.
+--keep only on request; delegate close RECEIPT for kept Pi.
 run/batch: --label TITLE (public; all or none), --model ID (Pi: exact provider/id from pi --no-extensions --list-models).
 Pi run/batch: --thinking ${thinkingLevels.join('|')} or omit for default.`;
 const consumed = new Map<string, boolean>();
 
 function recordDelivery(receipt: string, answer: { status: string; cleanup?: string }, pi: boolean) {
-  if (answer.status === 'submitted') return;
+  if (answer.status === 'submitted' || answer.status === 'cancelled') return;
   const retain = answer.cleanup === 'pending' || answer.cleanup === 'unconfirmed' ||
     (pi && (answer.cleanup === 'kept' || answer.status === 'result_candidate')) ||
     (answer.status === 'result_candidate' && answer.cleanup === 'closed' && /^native\.(claude|agy)\./.test(receipt));
@@ -59,7 +60,7 @@ async function main() {
     ({ argv, grant: expected } = JSON.parse(raw));
     check(expected && Array.isArray(argv) && argv.every(s => typeof s === 'string'), 'invalid_command');
   }
-  if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'close', 'wait', 'grant', 'revoke'].includes(argv[0]))) {
+  if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'close', 'cancel', 'wait', 'grant', 'revoke'].includes(argv[0]))) {
     const parent = process.env.HERDR_PANE_ID ? await herdrParent().catch(() => undefined) : undefined;
     const options = argv[1] === '--help' && (argv[0] === 'run' || argv[0] === 'batch')
       ? '\nPi run: --name NAME; run/batch: -- PI_ARGS (e.g. --tools read --no-mcp).' : '';
@@ -77,7 +78,7 @@ async function main() {
       'user-requested': { type: 'boolean' }, kind: { type: 'string' }, model: { type: 'string' }, label: { type: 'string', multiple: true },
     },
   });
-  check(supervising || ['batch', 'run', 'collect', 'ask', 'close', 'wait', 'pending', 'grant', 'revoke'].includes(command), 'invalid_command');
+  check(supervising || ['batch', 'run', 'collect', 'ask', 'close', 'cancel', 'wait', 'pending', 'grant', 'revoke'].includes(command), 'invalid_command');
   check(!worker || ['batch', 'run', 'ask'].includes(command), 'invalid_command');
   const parent: Pane = await (inTern ? ternParent() : herdrParent());
   const session = parent.agent_session?.value;
@@ -128,7 +129,7 @@ async function main() {
         });
     } catch (error) { return failure(error, { receipt }); }
   }
-  if (['collect', 'ask', 'close', 'wait'].includes(command)) {
+  if (['collect', 'ask', 'close', 'cancel', 'wait'].includes(command)) {
     const keys = command === 'ask' ? ['task', 'async', 'keep', 'user-requested'] : command === 'collect' ? ['keep', 'async'] : [];
     const receipts = [token, ...extra];
     check(!native.length && (!extra.length || command === 'collect' || command === 'wait') && Object.keys(values).every(k => keys.includes(k)) &&
@@ -138,10 +139,16 @@ async function main() {
     const jobs = receipts.map(async receipt => {
       const [name, type, , , id] = receipt.split('.');
       check(type === 'pi' ? receiptPattern.test(receipt) : nativeTargets.has(type), 'invalid_receipt');
+      if (command === 'cancel') {
+        try {
+          check(type === 'pi' || !inTern, 'not_wrapped');
+          return await cancelReceipt(receipt, parent.workspace_id, saved => abortPi(terminal, saved));
+        } catch (error) { return failure(error, { receipt }); }
+      }
       if (command === 'wait' || (command === 'collect' && values.async)) {
         try {
           const state = await observeReceipt(receipt, command === 'wait');
-          if (command === 'wait' || state.status === 'submitted') return state;
+          if (command === 'wait' || state.status !== 'ready') return state;
         } catch (error) { return failure(error, { receipt }); }
       }
       const model = id ? Buffer.from(id, 'base64url').toString() : undefined;

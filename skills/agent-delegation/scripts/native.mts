@@ -11,7 +11,7 @@ import { digest, guardSession, parentState, sessionMarker } from './state.mts';
 import { confirmGrant, foregroundMs, type Dispatch as Delivery } from './policy.mts';
 import { ensureIntegration, herdr, herdrWithTimeout, openTab, watchFocus, type Pane } from './herdr.mts';
 import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
-import { archiveDelivered, lifetime } from './pi-recovery.mts';
+import { archiveDelivered, cancelled, lifetime } from './pi-recovery.mts';
 import { agy, bounded, claudeTurn, codex, opencode, requireData, turnSuffix, type Cursor } from './transcripts.mts';
 import { wakeIfPending, wakeSession } from './wake.mts';
 
@@ -39,6 +39,7 @@ type Proof = Source & { answerHash: string; end?: number };
 type Pointer = {
   receipt: string; kind: string; model?: string; task: { hash: string; length: number };
   target: { pane: string }; deadline: number; cleanup: 'pending' | 'closed' | 'kept' | 'unconfirmed';
+  workspace?: string; cancelled?: boolean;
   accepted?: boolean; ownerPid?: number; wake?: boolean; delivered?: boolean;
   proof?: Proof; error?: string;
   start?: Cursor; resume?: Cursor; closedAt?: number;
@@ -232,7 +233,7 @@ async function launchNative(tab: Tab, focus: Focus, job: Job, assigned: string, 
 // Pin the shell, then the exact process group started by the one-shot script.
 function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string, workspace?: string, resumeId?: string) {
   let session: string | undefined;
-  return async (pid?: number, cleanup = false, timeoutMs?: number) => {
+  return async (pid?: number, mode: 'observe' | 'cleanup' | 'cancel' = 'observe', timeoutMs?: number) => {
     const callHerdr = <T,>(...args: string[]) => herdrWithTimeout<T>(args, timeoutMs);
     const { pane: current } = await callHerdr<{ pane: Pane & { cwd: string; agent?: string; focused?: boolean } }>('pane', 'get', pane);
     const { process_info: info } = await callHerdr<{ process_info: Info }>('pane', 'process-info', '--pane', pane);
@@ -241,10 +242,11 @@ function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string, 
         current.cwd !== process.cwd() || shell <= 0 || info.shell_pid !== shell) throw Error('session_changed');
     // Before dispatch a visit may leave shell input. Once Claude or agy owns
     // the pane, its transcript distinguishes a submitted prompt from browsing.
-    if (!pid) {
+    if (!pid || mode === 'cancel') {
       focus.check(pane);
       if (current.focused !== false) throw Error('user_active');
     }
+    const cleanup = mode === 'cleanup';
     if (cleanup && current.focused && (!current.agent || (kind !== 'claude' && kind !== 'agy')))
       throw Error('user_active');
     if (!current.agent && info.foreground_process_group_id === shell) {
@@ -270,6 +272,28 @@ function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string, 
   };
 }
 
+async function paneGone(pane: string, timeout: number) {
+  const live = await herdrWithTimeout<{ panes: { pane_id: string }[] }>(['pane', 'list'], timeout).catch(() => undefined);
+  return live?.panes && !live.panes.some(p => p.pane_id === pane);
+}
+
+// Lost close acknowledgement: retry only observation, never the close.
+// Keep the observation budget inside the caller's cancellation window.
+async function closeForCancel(pane: string) {
+  try {
+    await herdrWithTimeout(['pane', 'close', pane], nativeTimings.observeMs);
+  } catch {
+    const deadline = Date.now() + nativeTimings.observeMs;
+    for (const delay of [0, 200, 800]) {
+      if (delay) await sleep(delay);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      if (await paneGone(pane, remaining)) return;
+    }
+    throw Error('cancel_unconfirmed');
+  }
+}
+
 export async function supervise(parent: Pane) {
   const parentSession = parent.agent_session?.value;
   let raw = '';
@@ -288,7 +312,7 @@ export async function supervise(parent: Pane) {
   const activeWake = request.wake && wakeSession(process.env, parent.agent_session?.agent === 'pi') === request.wake
     ? request.wake : undefined;
   const pointer: Pointer = { receipt, kind, model, deadline, ownerPid: process.pid, cleanup: 'pending',
-    target: { pane: '' }, task: { hash: digest(task), length: task.length }, wake: !!activeWake };
+    workspace: parent.workspace_id, target: { pane: '' }, task: { hash: digest(task), length: task.length }, wake: !!activeWake };
   state.write(key, pointer);
   let focus: Focus | undefined, pid: number | undefined;
   let assigned: string = randomUUID();
@@ -338,7 +362,8 @@ export async function supervise(parent: Pane) {
     await ensureIntegration(kind);
     await verify();
     pid = await launchNative(tab, focus, job, assigned, spend);
-    focus.stop();
+    // Keep watching: without a draft API we can only cancel a native
+    // pane that has never been visited since dispatch.
     const launchedAt = Date.now();
     let marked = false;
     let accepted = false;
@@ -409,11 +434,26 @@ export async function supervise(parent: Pane) {
         pointer.deadline = now + nativeTimings.leaseMs;
         state.write(key, pointer);
       }
+      // Finish the slow Herdr ownership checks *before* the last transcript
+      // read. A valid Claude turn wins even if Herdr still reports working.
+      let cancelling = state.cancelRequests(key);
+      if (cancelling) {
+        try {
+          const live = await verify(pid, 'cancel', nativeTimings.observeMs);
+          if (!live) throw Error('session_changed');
+          current = live;
+        } catch (error) {
+          const code = error instanceof Error ? error.message : '';
+          cancelling.refuse(['user_active', 'focus_unavailable', 'session_changed'].includes(code)
+            ? code : 'cancel_unconfirmed');
+          cancelling = undefined;
+        }
+      }
       const idle = ['idle', 'done'].includes(current.agent_status);
       if (!idle) settled = 0;
       // Claude can prove completion even with stale Herdr status. Other
       // clients need an idle signal as well as a verified native answer.
-      if (idle || (kind === 'claude' && now - lastObserve >= nativeTimings.observeMs)) {
+      if (idle || (kind === 'claude' && (cancelling || now - lastObserve >= nativeTimings.observeMs))) {
         lastObserve = now;
         try {
           const ref = source(kind, current, assigned, start, !!job.prior);
@@ -440,12 +480,23 @@ export async function supervise(parent: Pane) {
       // Do not reset this window on working/idle flicker, or turn an interim
       // answer into proof when the budget runs out. Leave a live client intact.
       if (pendingSince && now - pendingSince >= nativeTimings.backgroundPendingMs) throw Error('background_pending');
+      if (cancelling && !idle && cancelling.active()) {
+        try {
+          focus.check(pane);
+          await closeForCancel(pane);
+          pointer.cancelled = true;
+          break;
+        } catch (error) {
+          const code = error instanceof Error ? error.message : '';
+          cancelling.refuse(['user_active', 'focus_unavailable'].includes(code) ? code : 'cancel_unconfirmed');
+        }
+      }
       await sleep(400);
     }
   } catch (error) {
     pointer.error = error instanceof Error && safeFailures.has(error.message) ? error.message : 'native_turn_unconfirmed';
   } finally {
-    pointer.cleanup = opening ? 'unconfirmed' : 'closed';
+    pointer.cleanup = opening && !pointer.cancelled ? 'unconfirmed' : 'closed';
     const cleanupDeadline = Date.now() + nativeTimings.cleanupWaitMs;
     const remaining = () => Math.max(0, cleanupDeadline - Date.now());
     // Retry transient Herdr/exit races, rechecking ownership before every
@@ -460,7 +511,7 @@ export async function supervise(parent: Pane) {
         break;
       }
       try {
-        let current = await verify(pid, true, remaining());
+        let current = await verify(pid, 'cleanup', remaining());
         // Never close a live client without a verified proof.
         if (current && (!pointer.proof || pointer.error === 'user_active' || job.keep)) {
           pointer.cleanup = 'kept';
@@ -474,7 +525,7 @@ export async function supervise(parent: Pane) {
             break;
           }
           await sleep(Math.min(400, remaining()));
-          current = await verify(pid, true, remaining());
+          current = await verify(pid, 'cleanup', remaining());
         }
         if (pointer.cleanup === 'kept') break;
         if (!current || (pointer.proof && ['idle', 'done'].includes(current.agent_status))) {
@@ -496,10 +547,17 @@ export async function supervise(parent: Pane) {
           pointer.error ??= error.message;
           break;
         }
-        if (remaining() > 0) {
-          const live = await herdrWithTimeout<{ panes: { pane_id: string }[] }>(['pane', 'list'], remaining()).catch(() => undefined);
-          if (live && !live.panes.some(p => p.pane_id === pointer.target.pane)) pointer.cleanup = 'closed';
-        }
+        if (remaining() > 0 && await paneGone(pointer.target.pane, remaining())) pointer.cleanup = 'closed';
+      }
+    }
+    // Claude can flush its completion record during pane.close itself.
+    // Only a verified final answer (not an intermediate one) beats cancellation.
+    if (pointer.cancelled && kind === 'claude') {
+      const ref = { session: assigned, path: claudePath(assigned) };
+      const turn = await readTurn(pointer, ref, true).catch(() => undefined);
+      if (turn) {
+        delete pointer.cancelled;
+        saveProof(ref, turn.text, turn.end, turn.followUp ? 'user_active' : undefined);
       }
     }
     await release?.();
@@ -516,6 +574,10 @@ export async function supervise(parent: Pane) {
     }
     focus?.stop();
     state.write(key, pointer);
+    if (pointer.cancelled) {
+      state.archive(key);
+      return;
+    }
     if (pointer.closedAt) archiveDelivered(key);
     if (activeWake) {
       await sleep(nativeTimings.wakeDelayMs);
@@ -554,6 +616,7 @@ export async function nativeResult(receipt: string, parentSession?: string, subm
       if (!submit || exited || Date.now() > start + 10000) throw Error('native_receipt_unavailable');
     } else {
       requireData(saved.receipt === receipt && nativeTargets.has(saved.kind));
+      if (saved.cancelled) return cancelled(saved);
       const common = { receipt, pane: saved.target.pane, kind: saved.kind };
       if (submit && common.pane && !announced) {
         announced = true;

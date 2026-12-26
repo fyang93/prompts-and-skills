@@ -21,13 +21,33 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
     else process.env.HOME = original;
     rmSync(home, { recursive: true, force: true });
   });
-  const { bindParent, pointer, recovered, replay, acknowledge, remember, observeReceipt } = await import('../../../skills/agent-delegation/scripts/pi-recovery.mts');
+  const { bindParent, cancelReceipt, pointer, recovered, replay, acknowledge, remember, observeReceipt } = await import('../../../skills/agent-delegation/scripts/pi-recovery.mts');
   const { guardSession, parentState, digest } = await import('../../../skills/agent-delegation/scripts/state.mts');
   await t.test('session exclusion follows the native file, not a particular pane', async () => {
     const path = join(home, 'session.jsonl');
     const release = await guardSession(path);
     try { await assert.rejects(guardSession(path), /pane_busy/); } finally { await release(); }
     await (await guardSession(path))();
+  });
+
+  await t.test('overlapping cancellation requests expire and receive refusals independently', () => {
+    const state = parentState('parent', 'concurrent');
+    const key = digest('one receipt');
+    state.write(key, { cleanup: 'pending' });
+    const first = state.requestCancel(key);
+    const old = state.cancelRequests(key)!;
+    const second = state.requestCancel(key);
+    first.clear();
+    assert.equal(old.active(), false);
+    old.refuse('cancel_unconfirmed');
+    assert.equal(second.refusal(), '');
+    const batch = state.cancelRequests(key)!;
+    assert.ok(batch.active());
+    batch.refuse('user_active');
+    assert.equal(second.refusal(), 'user_active');
+    assert.equal(batch.active(), false);
+    second.clear();
+    assert.deepEqual(state.read(key), { cleanup: 'pending' });
   });
 
   await t.test('Pi receipts require a Pi binding and never reconstruct one from terminal data', async () => {
@@ -55,7 +75,81 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
     assert.ok(!state.read(key).delivered);
   });
 
-  const { submit, collect } = await import('../../../skills/agent-delegation/scripts/pi-task.mts');
+  const { abortPi, submit, collect } = await import('../../../skills/agent-delegation/scripts/pi-task.mts');
+  const { default: bridge } = await import('../../../skills/agent-delegation/scripts/pi-bridge.ts');
+
+  for (const outcome of ['cancelled', 'user_active', 'draft_present', 'close_unconfirmed', 'completed']) {
+    await t.test('Pi abort racing ' + outcome, async t => {
+      bindParent(outcome, 'parent');
+      const path = join(home, outcome + '.jsonl');
+      if (!process.env.HERDR_PANE_ID) {
+        process.env.HERDR_PANE_ID = 'child';
+        t.after(() => { delete process.env.HERDR_PANE_ID; });
+      }
+      const pane = process.env.HERDR_PANE_ID;
+      let idle = true, draft = '', closes = 0;
+      const events: Record<string, (event?: any, ctx?: any) => void> = {};
+      const host: PiTerminal = {
+        async inUse() { return false; },
+        async open(_session, _title, name, id, socket) {
+          bridge({
+            registerFlag() {}, getFlag: () => socket, getThinkingLevel: () => 'off',
+            on(event: string, handler: () => void) { events[event] = handler; },
+            sendUserMessage(task: string) {
+              idle = false;
+              const rows = [message({ role: 'user', content: task })];
+              if (outcome === 'completed') rows.push(message(stop));
+              writeFileSync(path, rows.map((row, i) =>
+                JSON.stringify({ ...row, id: String(i), parentId: String(i - 1) }) + '\n').join(''));
+              events.agent_start();
+            },
+          } as any);
+          for (const stream of [process.stdin, process.stdout]) {
+            if (stream.isTTY) continue;
+            Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
+            t.after(() => { Reflect.deleteProperty(stream, 'isTTY'); });
+          }
+          events.session_start({ reason: 'startup' }, {
+            sessionManager: { getSessionFile: () => path, getSessionId: () => id },
+            hasUI: true, isIdle: () => idle, hasPendingMessages: () => false,
+            ui: { getEditorText: () => draft },
+            abort() {
+              if (outcome === 'user_active') events.input({ source: 'interactive' });
+              if (outcome === 'draft_present') draft = 'unsent';
+              idle = true;
+              events.agent_settled({ aborted: true });
+            },
+          });
+          t.after(() => {
+            events.session_shutdown();
+            rmSync(dirname(socket), { recursive: true, force: true });
+          });
+          return { pane, name, id, socket, pid: process.pid, shell: 1, tab: 'tab' };
+        },
+        async inspect() { return process.pid; },
+        async close() {
+          closes++;
+          if (outcome === 'close_unconfirmed') throw Error('timeout');
+        },
+      };
+      const { receipt } = await submit(host, { name: 'test', task: 'test', keep: true, native: [] },
+        'workspace', { pane: 'parent', owner: 'owner', root: { agent: 'pi', id: 'root' }, cross: true }, async () => {});
+      const abort = (p: ReturnType<typeof pointer>) => abortPi(host, p);
+      await assert.rejects(cancelReceipt(receipt, 'other', abort), /wrong_parent/);
+      await assert.rejects(abort({ ...pointer(receipt), receipt: 'stale' }), /not_running/);
+      const result = cancelReceipt(receipt, 'workspace', abort);
+      if (outcome === 'cancelled') {
+        assert.equal((await result).status, 'cancelled');
+        assert.deepEqual(recovered(assert.fail), []);
+      } else {
+        await assert.rejects(result, new RegExp(outcome === 'completed' ? 'not_running' : outcome));
+        const answer = await collect(host, receipt, true);
+        if (outcome === 'completed') assert.equal(answer.result, stop.content[0].text);
+        else assert.equal(answer.reason, outcome);
+      }
+      assert.equal(closes, ['cancelled', 'close_unconfirmed'].includes(outcome) ? 1 : 0);
+    });
+  }
 
   for (const [name, entries, reason, kept] of [
     ['normal', [message(stop)], undefined, false],

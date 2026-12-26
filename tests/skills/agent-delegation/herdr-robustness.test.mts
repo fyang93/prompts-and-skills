@@ -203,6 +203,7 @@ test('bounded reads files larger than 8 MiB and respects maxBytes cutoff', t => 
 
 async function createFakeEnv(t: test.TestContext, options: {
   initialStatus?: string;
+  closeFault?: 'fail-once' | 'lost-ack' | 'late-reply';
   transcriptMode?: 'turn_duration' | 'end_turn_only' | 'unparseable' | 'idle_ok' | 'takeover' | 'background' | 'resuming';
   keepWake?: boolean;
 }) {
@@ -218,11 +219,13 @@ async function createFakeEnv(t: test.TestContext, options: {
   mkdirSync(claudeDir, { recursive: true });
 
   const sock = join(dir, 'herdr.sock');
+  let visit = () => {};
   const server = createServer(socket => {
     socket.on('data', chunk => {
       for (const line of String(chunk).split('\n').filter(Boolean)) {
         const msg = JSON.parse(line);
         if (msg.method === 'events.subscribe') {
+          visit = () => { socket.write(JSON.stringify({ event: 'pane_focused', data: { pane_id: 'w1:p2' } }) + '\n'); };
           socket.write(JSON.stringify({ id: msg.id, result: { type: 'subscription_started' } }) + '\n');
         }
       }
@@ -289,6 +292,8 @@ if (cmd === 'pane current') {
   const projDir = ${JSON.stringify(join(claudeDir, 'projects'))} + '/' + cwd.replace(/[^a-zA-Z0-9]/g, '-');
   fs.mkdirSync(projDir, { recursive: true });
   const tpath = projDir + '/' + sid + '.jsonl';
+  state.transcript = tpath;
+  fs.writeFileSync(statePath, JSON.stringify(state));
   const mode = ${JSON.stringify(options.transcriptMode ?? 'turn_duration')};
   if (script.includes("--resume'")) {
     state.append = tpath;
@@ -355,12 +360,21 @@ if (cmd === 'pane current') {
   }
   ok({ agent: { pane_id: state.childPane, agent: 'claude', agent_status: state.agentStatus, cwd, agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: state.sessionId } } });
 } else if (cmd === 'pane close') {
+  const fault = ${JSON.stringify(options.closeFault ?? '')};
+  if (fault === 'fail-once' && !state.failed) {
+    fs.writeFileSync(statePath, JSON.stringify({ ...state, failed: true }));
+    process.exit(1);
+  }
+  if (fault === 'late-reply') {
+    fs.appendFileSync(state.transcript, JSON.stringify({ sessionId: state.sessionId, cwd,
+      type: 'system', subtype: 'turn_duration', uuid: 'd1', parentUuid: 'a1' }) + '\\n');
+  }
   state.closed = true;
   state.agentStarted = false;
   state.fgPid = state.shellPid;
   fs.writeFileSync(statePath, JSON.stringify(state));
   fs.appendFileSync(closedLog, args[2] + '\\n');
-  process.exit(0);
+  process.exit(fault === 'lost-ack' ? 1 : 0);
 } else if (cmd === 'pane list') {
   ok({ panes: state.closed ? [{ pane_id: 'w1:p1' }] : [{ pane_id: 'w1:p1' }, { pane_id: state.childPane }] });
 } else {
@@ -380,7 +394,7 @@ if (cmd === 'pane current') {
     HERDR_WORKSPACE_ID: 'w1',
     ...(options.keepWake ? { PI_SESSION_ID: 'pi-sess-1', PI_WAKE_ACTIVE_SESSION: 'pi-sess-1' } : {}),
   };
-  return { dir, cwd, cache, closedLog, statePath, env, parentSession };
+  return { dir, cwd, cache, closedLog, statePath, env, parentSession, visit: () => visit() };
 }
 
 test('async run reports wake status, prints receipt on stderr, and delivers wake event once unconsumed', async t => {
@@ -472,6 +486,60 @@ function shortBackgroundBudget(sim: Awaited<ReturnType<typeof createFakeEnv>>, i
     .replace('wakeDelayMs: 5_000', 'wakeDelayMs: 50'));
   return (...args: string[]) => exec(join(copy, 'delegate'), args, { cwd: sim.cwd, env: sim.env, timeout: 15000 });
 }
+
+test('cancel retires one live native receipt, releases waiters and suppresses wake', async t => {
+  const sim = await createFakeEnv(t, { initialStatus: 'working', transcriptMode: 'end_turn_only', keepWake: true });
+  const cli = shortBackgroundBudget(sim);
+  const { receipt, pane } = JSON.parse((await cli('run', '--async', '--user-requested', '--kind', 'claude', '--task', 'slow')).stdout);
+  const waiting = cli('wait', receipt);
+  const result = JSON.parse((await cli('cancel', receipt)).stdout);
+  assert.deepEqual(result, { status: 'cancelled', pane, receipt, cleanup: 'closed' });
+  assert.deepEqual(JSON.parse((await waiting).stdout), result);
+  assert.deepEqual(JSON.parse((await cli('pending')).stdout), []);
+  for (const args of [['collect', '--async'], ['collect'], ['cancel']]) {
+    assert.deepEqual(JSON.parse((await cli(...args, receipt)).stdout), result);
+  }
+  assert.equal(readFileSync(sim.closedLog, 'utf8'), pane + '\n');
+  assert.equal(existsSync(join(sim.cache, 'pi-wake')), false);
+});
+
+for (const closeFault of ['fail-once', 'lost-ack', 'late-reply'] as const) {
+  test('native cancel: ' + closeFault, async t => {
+    const sim = await createFakeEnv(t, { closeFault, transcriptMode: 'end_turn_only' });
+    const cli = shortBackgroundBudget(sim);
+    const { receipt, pane } = JSON.parse((await cli('run', '--async', '--user-requested', '--kind', 'claude', '--task', 'slow')).stdout);
+    const cancel = () => cli('cancel', receipt).then(r => JSON.parse(r.stdout));
+    if (closeFault === 'fail-once') {
+      await assert.rejects(cancel(), (err: any) => JSON.parse(err.stdout).reason === 'cancel_unconfirmed');
+      assert.equal(JSON.parse((await cli('collect', '--async', receipt)).stdout).status, 'submitted');
+      const [a, b] = await Promise.all([cancel(), cancel()]);
+      assert.equal(a.status, 'cancelled');
+      assert.deepEqual(a, b);
+    } else if (closeFault === 'lost-ack') {
+      assert.equal((await cancel()).status, 'cancelled');
+    } else {
+      await assert.rejects(cancel(), (err: any) => JSON.parse(err.stdout).reason === 'not_running');
+      assert.equal(JSON.parse((await cli('collect', receipt)).stdout).result, 'claude-done');
+    }
+    assert.equal(readFileSync(sim.closedLog, 'utf8'), pane + '\n');
+    assert.deepEqual(JSON.parse((await cli('pending')).stdout), []);
+  });
+}
+
+test('a native pane visited between observations cannot be cancelled; the reply stays collectible', async t => {
+  const sim = await createFakeEnv(t, { initialStatus: 'working', transcriptMode: 'end_turn_only' });
+  const cli = shortBackgroundBudget(sim);
+  const { receipt } = JSON.parse((await cli('run', '--async', '--user-requested', '--kind', 'claude', '--task', 'slow')).stdout);
+  sim.visit();
+  await assert.rejects(cli('cancel', receipt), (err: any) => JSON.parse(err.stdout).reason === 'user_active');
+  assert.equal(existsSync(sim.closedLog), false);
+  assert.equal(JSON.parse((await cli('collect', '--async', receipt)).stdout).status, 'submitted');
+  const state = JSON.parse(readFileSync(sim.statePath, 'utf8'));
+  writeFileSync(sim.statePath, JSON.stringify({ ...state, agentStatus: 'idle' }));
+  await cli('wait', receipt);
+  await assert.rejects(cli('cancel', receipt), (err: any) => JSON.parse(err.stdout).reason === 'not_running');
+  assert.equal(JSON.parse((await cli('collect', receipt)).stdout).result, 'claude-done');
+});
 
 test('background wait outlives the foreground budget; snapshots do not lose a result or require a notification', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'resuming', keepWake: true });

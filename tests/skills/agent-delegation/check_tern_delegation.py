@@ -22,6 +22,7 @@ class Model(BaseHTTPRequestHandler):
     release = threading.Event()
     leaf_release = threading.Event()
     snapshot_release = threading.Event()
+    cancel_release = threading.Event()
     leaves = {}
     writers = threading.Barrier(2)
 
@@ -40,6 +41,10 @@ class Model(BaseHTTPRequestHandler):
             self.snapshot_release.wait(20)
         if task == "slow":
             time.sleep(2)
+        if task == "cancel-by-receipt":
+            self.cancel_release.wait(25)
+            self.close_connection = True
+            return
         if task == "cancel":
             time.sleep(5)
         self.send_response(200)
@@ -217,6 +222,35 @@ def exercise(root, url):
             assert call("run", "--task", "blocked", code=1)["reason"] == "pi_session_required"
             caller["PI_SESSION_ID"] = sid
             assert tabs() == before
+            # Cancel exactly one live turn, not a sibling or a user's draft.
+            stop, sibling = call("batch", "--async", "cancel-by-receipt", "not-cancelled")
+            receipt, pane = stop["receipt"], stop["pane"]
+            try:
+                pid = json.loads(tern("process", pane, "--json"))["foreground"]["pid"]
+                assert call("cancel", receipt, sibling["receipt"], code=1)["reason"] == "invalid_receipt"
+                assert call("cancel", receipt, cwd=agent, code=1)["status"] == "unconfirmed"
+                tern("send", pane, "text", "KEEP_DRAFT")
+                wait(lambda: "KEEP_DRAFT" in tern("capture", pane))
+                assert call("cancel", receipt, code=1)["reason"] == "draft_present"
+                assert "KEEP_DRAFT" in tern("capture", pane)
+                tern("send", pane, "keys", "ctrl+u")
+                wait(lambda: "KEEP_DRAFT" not in tern("capture", pane))
+                with ThreadPoolExecutor(1) as workers:
+                    waiting = workers.submit(call, "wait", receipt)
+                    result = call("cancel", receipt)
+                    assert result["status"] == "cancelled" and result["cleanup"] == "closed", result
+                    assert waiting.result() == result
+                assert pane not in tabs() and call("collect", receipt) == result
+                if Path("/proc/self").exists():
+                    wait(lambda: not Path(f"/proc/{pid}").exists())
+                assert [j["receipt"] for j in call("pending")] == [sibling["receipt"]]
+                assert call("wait", sibling["receipt"])["status"] == "ready"
+                assert call("cancel", sibling["receipt"], code=1)["reason"] == "not_running"
+                assert call("collect", sibling["receipt"])["result"] == "answer: not-cancelled!"
+                assert not call("pending") and tabs() == before
+                print("PASS: cancel one Pi receipt, preserving draft and sibling", flush=True)
+            finally:
+                Model.cancel_release.set()
             single = call("run", "--task", "one\n'$(echo never)'")
             assert single["result"] == "answer: one\n'$(echo never)'!" and single["cleanup"] == "closed"
             assert tabs() == before
@@ -377,7 +411,7 @@ def exercise(root, url):
             # dispatcher must not discard its receipt or kill active work.
             scripts = Path(shutil.copytree(CLI.parent, root / "fault"))
             bridge = scripts / "pi-bridge.ts"
-            bridge.write_text(bridge.read_text().replace(r"turn?.write('started\n')", "turn?.destroy()"))
+            bridge.write_text(bridge.read_text().replace(r"turn?.client.write('started\n')", "turn?.client.destroy()"))
             lost = call("run", "--task", "ack-loss", cli=scripts / "delegate", code=1)
             assert lost["reason"] == "submission_unconfirmed"
             try:

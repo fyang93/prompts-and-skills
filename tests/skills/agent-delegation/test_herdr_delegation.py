@@ -248,6 +248,16 @@ fi
             herdr("tab", "focus", os.environ["HERDR_TAB_ID"])
             self.call("close", outer["receipt"])
 
+    def test_cancel_running_pi_by_receipt(self):
+        job = self.call("run", "--async", "--task", "List the first 500 integers and their squares.", *PI_ARGS)
+        receipt = job["receipt"]
+        result = self.call("cancel", receipt)
+        self.assertEqual(result, dict(status="cancelled", receipt=receipt, pane=job["pane"], cleanup="closed"))
+        self.wait_closed(job["pane"])
+        self.assertNotIn(receipt, [row["receipt"] for row in self.call("pending")])
+        self.assertEqual(self.call("wait", receipt), result)
+        self.assertEqual(self.call("collect", receipt), result)
+
     def test_async_closes_before_collect_even_when_cancelled(self):
         task = "Briefly acknowledge the automatic close probe."
         good, cancelled = self.call(

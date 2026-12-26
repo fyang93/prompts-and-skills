@@ -74,6 +74,7 @@ Use the same parent pane and working directory for receipt commands:
 - `"$DELEGATE" collect [--async] RECEIPT... [--keep]` — fetch replies; `--async` returns finished items immediately and leaves unfinished ones as `submitted` without consuming them. Pass `--keep` when collecting a kept Pi session.
 - `"$DELEGATE" wait RECEIPT...` — *(host background task only)* wait until all receipts settle without consuming them or applying the foreground budget. Always follow with `collect --async`.
 - `"$DELEGATE" ask [--async] RECEIPT --task TEXT` — follow up on auto-closed Pi, Claude or agy sessions (within 24h), or a kept Pi session.
+- `"$DELEGATE" cancel RECEIPT` — stop one running task and close its pane (even with `--keep`). Success returns `cancelled`, removes it from `pending` and suppresses wake. This does not undo changes or recursively cancel downstream delegations. If the task already finished, use `collect`. Pi refuses cancellation with a draft or queued input. Other Herdr clients cannot verify drafts, so visiting their pane prevents cancellation.
 - `"$DELEGATE" close RECEIPT` — close a kept Pi session.
 - `"$DELEGATE" grant --kind NAME` — register the user's authorization without starting a model (Herdr root only).
 - `"$DELEGATE" revoke --kind NAME` — block future use of that grant, for the session tree (Herdr root only). Already submitted work continues.
