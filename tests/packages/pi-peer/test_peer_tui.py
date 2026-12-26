@@ -39,7 +39,9 @@ class Provider(BaseHTTPRequestHandler):
             calls.append(dict(index=len(calls), id="call-" + key, type="function", function=function))
         match = re.search(r"provider-call-(\w+)", str(last)) if message["role"] == "user" else None
         if message["role"] == "tool":
-            if message["tool_call_id"] == "call-status":
+            if message["tool_call_id"].startswith("call-send"):
+                text = "finished-" + message["tool_call_id"]
+            elif message["tool_call_id"] == "call-status":
                 text = "status-from-main: " + ("running-42" if "running-42" in str(last) else "unknown")
             else:
                 text = f"tool-finished-{len(self.server.requests)}"
@@ -108,6 +110,11 @@ class Terminal:
         os.write(self.master, (command + "\r").encode())
         return self.wait(expected)
 
+    def send(self, case, name, text, op="ask"):
+        key = "send" + str(len(case.calls))
+        case.calls[key] = dict(op=op, name=name, text=text)
+        self.submit("provider-call-" + key, "finished-call-" + key)
+
     def start(self, name):
         self.submit("private-" + name, "fixture-response")
         self.submit("/peer name " + name, name + "#")
@@ -173,15 +180,15 @@ class PeerTerminal(unittest.TestCase):
         main = Terminal(self, "service", "--peer-name", "main")
         os.write(main.master, b"hold-busy\r")
         self.assertTrue(self.started.wait(5))
-        a.submit("/peer ask main first-1", "delivered")
-        b.submit("/peer tell main first-2", "delivered")
-        a.submit("/peer ask main first-3", "delivered")
+        a.send(self, "main", "first-1", "ask")
+        b.send(self, "main", "first-2", "tell")
+        a.send(self, "main", "first-3", "ask")
         time.sleep(1.2)
-        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(len(self.requests), 7)
         self.resume.set()
         self.assertTrue(self.batch.wait(6))
-        a.submit("/peer ask main next-4", "delivered")
-        b.submit("/peer ask main next-5", "delivered")
+        a.send(self, "main", "next-4", "ask")
+        b.send(self, "main", "next-5", "ask")
         self.finish_batch.set()
         main.wait("next-5")
         for _ in range(100):
@@ -232,26 +239,30 @@ class PeerTerminal(unittest.TestCase):
                 break
             time.sleep(.02)
         self.assertTrue((self.home / "receiver/delaying").exists())
-        a.submit("/peer ask main deferred", "delivered")
+        a.send(self, "main", "deferred", "ask")
         a.wait("reported-reply-deferred")
-        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(len(self.requests), 5)
         self.assertEqual(self.rows("SELECT state FROM mail"), [("answered",)])
 
     def test_offline_and_draft(self):
         a, b = Terminal(self, "one"), Terminal(self, "two")
         b.start("Bob")
         b.stop()
-        a.submit("/peer ask Bob delayed", "delivered")
+        a.submit("/peer", "No online peers")
+        _, error = self.call(a, "offline", op="ask", name="Bob", text="not sent")
+        self.assertIn("offline", error)
+        self.assertEqual(self.rows("SELECT * FROM mail"), [])
         b = Terminal(self, "two", "--session", b.path)
         os.write(b.master, b"pending-draft")
         b.wait("pending-draft")
+        a.send(self, "Bob", "delayed")
         time.sleep(1.3)
-        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(len(self.requests), 5)
         b.submit("-end", "fixture-response")
         a.wait("reported-reply-delayed")
-        self.assertIn("pending-draft-end", str(self.requests[1]))
-        self.assertNotIn("delayed", str(self.requests[1]["messages"][-1]))
-        self.assertEqual(len(self.requests), 4)
+        self.assertIn("pending-draft-end", str(self.requests[5]))
+        self.assertNotIn("delayed", str(self.requests[5]["messages"][-1]))
+        self.assertEqual(len(self.requests), 8)
 
     def test_peer_name_conflict_reload_and_unsaved_exit(self):
         first = Terminal(self, "one", "--peer-name", "Blue")
@@ -261,13 +272,19 @@ class PeerTerminal(unittest.TestCase):
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("Blue",)])
         first.submit("/peer name Red", "😎 Red")
         first.submit("/reload", "Reloaded keybindings")
-        second.submit("/peer tell Red same-session", "delivered")
+        second.send(self, "Red", "same-session", "tell")
         second.wait("reported-reply-same-session")
         first.stop()
-        second.submit("/peer tell Red offline", "delivered")
-        second.submit("/peer name Red", "already taken")
-        self.assertEqual(self.rows("SELECT name FROM contacts"), [("Red",)])
-        self.assertEqual(len(self.requests), 2)
+        second.submit("/peer name Red", "😎 Red")
+        original = Terminal(self, "one", "--session", first.path)
+        if "continuing unnamed" not in original.ready:
+            original.wait("continuing unnamed")
+        original.submit("/peer leave", "forgotten")
+        original.stop()
+        second.submit("/peer leave", "forgotten")
+        original = Terminal(self, "one", "--session", first.path)
+        original.submit("/peer", "No online peers")
+        self.assertEqual(len(self.requests), 4)
 
     def test_peer_name_on_explicit_resume_and_invalid_alias(self):
         original = Terminal(self, "work")
@@ -304,15 +321,17 @@ class PeerTerminal(unittest.TestCase):
         self.assertTrue((self.home / "one/reloading").exists())
         b.submit("/peer name Blue", "already taken")
         a.wait("Reloaded keybindings")
-        b.submit("/peer tell Blue after-reload", "delivered")
+        b.send(self, "Blue", "after-reload", "tell")
         a.wait("after-reload")
 
-    def test_startup_busy_retries_name_and_offline_messages(self):
+    def test_startup_busy_retries_name_and_accepted_messages(self):
         a = Terminal(self, "one", "--peer-name", "Blue")
         b = Terminal(self, "two")
         b.start("Before")
+        os.write(b.master, b"draft")
+        b.wait("draft")
+        a.send(self, "Before", "offline-locked", "tell")
         b.stop()
-        a.submit("/peer tell Before offline-locked", "delivered")
         db = sqlite3.connect(self.home / ".pi/agent/pi-peer/mail.db")
         db.execute("BEGIN IMMEDIATE")
         try:
@@ -332,16 +351,14 @@ class PeerTerminal(unittest.TestCase):
         recipient.wait("/peer name ")
         self.assertFalse((self.home / ".pi/agent/pi-peer/mail.db").exists())
         recipient.submit("Alice", "😎 Alice")
-        os.write(sender.master, b"/peer ask al")
-        sender.wait("Alice")
-        os.write(sender.master, b"\t")
-        sender.wait("/peer ask Alice ")
+        sender.submit("/peer", "Alice#")
+        sender.submit("/peer ask Alice outdated", "List online peers")
         self.assertEqual(self.rows("SELECT * FROM mail"), [])
-        sender.submit("any news?", "delivered")
+        sender.send(self, "Alice", "any news?")
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("Alice",)])
         self.assertEqual(self.rows("SELECT body FROM mail"), [("any news?",)])
         sender.wait("reported-reply-any news?")
-        self.assertEqual(len(self.requests), 4)
+        self.assertEqual(len(self.requests), 6)
 
     def test_name_tool_on_first_prompt(self):
         a = Terminal(self, "left")
@@ -502,10 +519,10 @@ class PeerTerminal(unittest.TestCase):
         a, b = Terminal(self, "left"), Terminal(self, "right")
         a.start("Alice")
         b.start("Bob")
+        os.write(b.master, b"draft")
+        b.wait("draft")
+        a.send(self, "Bob", "private-mail")
         b.stop()
-        a.submit("/peer ask Bob private-mail", "delivered")
-        result = a.submit("/peer sent", "Alice#")
-        key = re.search(r"([a-f0-9]{16}) · Alice#", result).group(1)
         for mode in ["baseline", "enabled"]:
             subprocess.run(["node", str(Path(__file__).with_name("delegation.mjs")), mode],
                            cwd=self.home, env=self.env, check=True, timeout=40)
@@ -514,5 +531,5 @@ class PeerTerminal(unittest.TestCase):
                 self.assertFalse(any(t["function"]["name"] == "peer" for t in request.get("tools", [])))
             self.assertIn("first-step", str(self.requests[-1]["messages"]))
             self.assertIn("continue-step", str(self.requests[-1]["messages"]))
-        self.assertEqual(len(self.requests), 6)
-        self.assertIn("private-mail", a.submit("/peer read " + key, "private-mail"))
+        self.assertEqual(len(self.requests), 8)
+        self.assertEqual(self.rows("SELECT body,state FROM mail"), [("private-mail", "delivered")])

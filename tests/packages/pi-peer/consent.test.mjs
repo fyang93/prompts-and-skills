@@ -40,6 +40,11 @@ async function setup(t) {
     s.emit = (name, event = {}) => events[name]?.(event, ctx);
     s.command = async args => { await handler(args, ctx); return s.notices.at(-1); };
     s.tool = async (request, key = String(++seq)) => (await tool.execute(key, request)).content[0].text;
+    s.mail = (id) => {
+      const db = new DatabaseSync(join(dir, "pi-peer", "mail.db"), { readOnly: true });
+      try { return db.prepare("SELECT * FROM mail WHERE id=?").get(id); }
+      finally { db.close(); }
+    };
     s.start = message => s.emit("message_start", { message });
     s.finish = (text = "done", stopReason = "stop", extra = []) => {
       const message = { role: "assistant", stopReason, content: [{ type: "text", text }, ...extra] };
@@ -96,14 +101,14 @@ for (const op of ["ask", "tell"]) {
     await tick(); await tick();
     assert.equal(a.turns.length + b.turns.length, 2);
     assert.equal(a.confirms.length + b.confirms.length, 0);
-    assert.doesNotMatch(await b.command("list"), /unnamed|first/);
+    assert.doesNotMatch(await b.command(""), /unnamed|first/);
   });
 }
 
 test("progress and reverse clarification return to the right request without a new conversation", async t => {
   const { a, b, tick, session } = await setup(t);
   const c = await session("other");
-  await a.command("ask main refund units?");
+  await a.tool({ op: "ask", name: "main", text: "refund units?" });
   await tick();
   const [{ thread, replyTo }] = b.rows();
   await assert.rejects(c.tool({ op: "ask", thread, text: "wrong" }), /Unknown/);
@@ -114,7 +119,7 @@ test("progress and reverse clarification return to the right request without a n
   await b.tool({ op: "ask", thread, text: "which version?" });
   b.finish("waiting");
   await tick();
-  assert.match(await a.command("sent"), /waiting/);
+  assert.equal(a.mail(replyTo).state, "waiting");
   assert.equal(a.rows()[0].kind, "clarify");
   await assert.rejects(a.tool({ op: "ask", thread, text: "clarify again" }), /clarify/);
   a.finish("v2");
@@ -134,9 +139,9 @@ test("3 + 2 across senders and drafts: no splits, broadcasts, stale carryover or
   const { a, b, session, tick } = await setup(t);
   const c = await session("Carol");
   b.busy = true;
-  await a.command("ask main first");
-  await c.command("tell main second");
-  await a.command("ask main third");
+  await a.tool({ op: "ask", name: "main", text: "first" });
+  await c.tool({ op: "tell", name: "main", text: "second" });
+  await a.tool({ op: "ask", name: "main", text: "third" });
   await tick();
   b.busy = false;
   b.emit("ui_prompt_start"); await tick(); b.emit("ui_prompt_end");
@@ -146,12 +151,11 @@ test("3 + 2 across senders and drafts: no splits, broadcasts, stale carryover or
   await tick();
   assert.deepEqual(b.rows().map(r => r.text), ["first", "second", "third"]);
   const first = b.rows();
-  await a.command("ask main fourth");
-  await c.command("tell main fifth");
+  await a.tool({ op: "ask", name: "main", text: "fourth" });
+  const newer = (await c.tool({ op: "tell", name: "main", text: "fifth" })).split(" ")[0];
   await tick();
   assert.equal(b.turns.length, 1);
   await assert.rejects(b.tool({ op: "reply", text: "guess" }), /replyTo/);
-  const newer = (await c.command("sent")).split(" ")[0];
   await assert.rejects(b.tool({ op: "reply", id: newer, text: "unseen" }), /replyTo/);
   for (const r of first) await b.tool({ op: "reply", id: r.replyTo, text: "for " + r.text });
   b.finish("private joint summary");
@@ -163,21 +167,21 @@ test("3 + 2 across senders and drafts: no splits, broadcasts, stale carryover or
   b.finish("do not broadcast this");
   await tick(); await tick();
   assert.equal(b.turns.length, 2);
-  assert.match(await a.command("sent"), /interrupted/);
-  assert.doesNotMatch(await c.command("read " + newer), /broadcast|private/);
+  assert.equal(c.mail(newer).state, "interrupted");
+  assert.equal(c.mail(newer).answer, null);
 });
 
 test("a delayed handoff and a slow settlement handler cannot lose a result", async t => {
   const { a, b, tick } = await setup(t);
   b.drop = true;
-  await a.command("ask main slow");
+  await a.tool({ op: "ask", name: "main", text: "slow" });
   await tick(); await tick();
   assert.equal(b.turns.length, 1);
   b.start({ role: "custom", ...b.turns[0] });
   const message = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "FINAL" }] };
   b.start(message);
   b.emit("message_end", { message });
-  await a.command("tell main later");
+  await a.tool({ op: "tell", name: "main", text: "later" });
   await tick(); await tick();
   assert.equal(b.turns.length, 1);
   b.emit("agent_settled");
@@ -189,7 +193,7 @@ test("a delayed handoff and a slow settlement handler cannot lose a result", asy
 test("a slow preceding agent_settled listener blocks the next batch even while the host reports idle", async t => {
   const { a, b, tick } = await setup(t);
   b.emit("agent_start");
-  await a.command("ask main pending");
+  await a.tool({ op: "ask", name: "main", text: "pending" });
   await tick(); await tick();
   assert.equal(b.turns.length, 0);
   b.emit("agent_settled");
@@ -199,7 +203,7 @@ test("a slow preceding agent_settled listener blocks the next batch even while t
 
 test("a clarification can still be answered manually after interruption", async t => {
   const { a, b, tick } = await setup(t);
-  await a.command("ask main which units?");
+  await a.tool({ op: "ask", name: "main", text: "which units?" });
   await tick();
   const [root] = b.rows();
   await b.tool({ op: "ask", thread: root.thread, text: "which version?" });
@@ -208,16 +212,17 @@ test("a clarification can still be answered manually after interruption", async 
   const id = a.rows()[0].id;
   a.finish("partial", "aborted");
   await tick();
-  assert.match(await a.command("sent"), /waiting/);
+  assert.equal(a.mail(root.id).state, "waiting");
   b.finish("no answer yet");
-  assert.match(await a.command("reply " + id + " v2"), /answered/);
+  assert.match(await a.tool({ op: "reply", id, text: "v2" }), /answered/);
   await tick();
   assert.equal(b.rows()[0].replyTo, root.id);
   assert.equal(b.rows()[0].text, "v2");
   b.finish("cents");
   await tick();
   assert.equal(a.rows()[0].text, "cents");
-  assert.match(await a.command("reply " + id + " duplicate"), /Not an open/);
+  a.finish("reported");
+  await assert.rejects(a.tool({ op: "reply", id, text: "duplicate" }), /Not an open/);
 });
 
 test("display is the exact model input, including Markdown and escapes", async t => {
@@ -270,19 +275,19 @@ test("steering or a queued prompt cannot leak its answer to a peer", async t => 
   b.start({ role: "user", content: "private request" });
   b.finish("secret answer");
   await tick();
-  assert.match(await a.command("sent"), /interrupted/);
-  assert.doesNotMatch(await a.command("read " + id), /secret/);
+  assert.equal(a.mail(id).state, "interrupted");
+  assert.equal(a.mail(id).answer, null);
   assert.doesNotMatch(a.turns[0].content, /secret/);
 });
 
 for (const reason of ["aborted", "length", "error", "toolUse"]) {
   test("never forward incomplete output: " + reason, async t => {
     const { a, b, tick } = await setup(t);
-    await a.command("ask main status");
+    await a.tool({ op: "ask", name: "main", text: "status" });
     await tick();
     b.finish("internal details", reason);
     await tick(); await tick();
-    assert.match(await a.command("sent"), /interrupted/);
+    assert.equal(a.rows()[0].kind, "interrupted");
     assert.equal(b.turns.length, 1);
     assert.doesNotMatch(a.turns[0].content, /internal/);
   });
@@ -297,7 +302,7 @@ test("locked reply storage retries only the write; restart never repeats work", 
   finally { db.close(); }
   await tick(); await tick();
   assert.equal(b.turns.length, 1);
-  assert.match(await a.command("read " + id), /completed/);
+  assert.equal(a.mail(id).answer, "completed");
   b.emit("session_shutdown");
   const resumed = await session("main", false);
   await tick();
@@ -305,12 +310,13 @@ test("locked reply storage retries only the write; restart never repeats work", 
   assert.equal(a.turns.length, 1);
 });
 
-test("offline delivery survives alias changes, startup contention and duplicate calls", async t => {
+test("accepted delivery survives alias changes, startup contention and duplicate calls", async t => {
   const { a, b, session, tick, lock } = await setup(t);
-  b.emit("session_shutdown");
   const request = { op: "ask", name: "main", text: "old" };
   const first = await a.tool(request, "same");
   assert.equal(await a.tool(request, "same"), first);
+  b.emit("session_shutdown");
+  await assert.rejects(a.tool(request, "new"), /offline/);
   const db = lock();
   let resumed;
   try { resumed = await session("main", false); }
@@ -338,10 +344,15 @@ test("names are cancellable, completion never offers control commands or modifie
   assert.equal(a.status, "😎 guest");
   assert.equal(b.status, "😎 main");
   assert.deepEqual(b.complete("na").map(r => r.value), ["name "]);
-  assert.deepEqual(b.complete("ask gu").map(r => r.value), ["ask guest "]);
+  assert.equal(b.complete("ask gu"), null);
   assert.equal(b.complete("tell guest draft"), null);
   const options = a.complete("").map(r => r.value.trim());
-  assert.deepEqual(options, ["list", "name", "leave", "tell", "ask", "inbox", "sent", "read", "reply", "decline", "help"]);
-  for (const op of ["allow", "permit", "revoke", "auto", "handle", "wait"])
+  assert.deepEqual(options, ["name", "leave"]);
+  const help = await a.command("?");
+  assert.deepEqual(help.match(/\/peer[^—]+/g).map(s => s.trim()), ["/peer", "/peer name <alias>", "/peer leave"]);
+  for (const op of ["list", "tell main hello", "ask main hello", "inbox", "sent", "read", "reply", "decline", "help", "clean"])
+    assert.equal(await a.command(op), help);
+  assert.match(await a.command(""), /main#/);
+  for (const op of ["inbox", "sent", "read", "decline", "allow", "permit", "revoke", "auto", "handle", "wait"])
     await assert.rejects(a.tool({ op }), /Unknown peer operation/);
 });

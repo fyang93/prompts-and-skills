@@ -2,6 +2,12 @@
 
 Development result log for parent `tests/packages/pi-peer`.
 
+## Online names and minimal commands
+
+- Keep a saved name as a preference, not a permanent address. Only a live session accepts new traffic. Accepted requests, answers and clarification links stay bound to session identities. The extension still owns batching and route selection; Pi owns the actual agent run and approvals.
+- Retain built-in SQLite for cross-process uniqueness, deduplication and atomic queue consumption. Merge the clarification link into the message. Remove transient file inspection, mailbox commands, paging and unread management. A shared lock on the session lock file bridges reload; recording a timed reservation in the busy message database failed under contention and survived a crash.
+- Regression checks: 28 Node tests, 13 real Pi terminal tests with scripted loopback completions, strict TypeScript. Separate upgrade probe from the 0.5.0 implementation: a pending clarification resumed the correct parent and the final reply arrived once; SQLite integrity check passed. Independent agy review reproduced the busy reload race and verified the replacement across processes, including SIGKILL during handoff. No live model or real Feishu account was used for the terminal tests.
+
 ## Direct exchange (0.4)
 
 - The first no-preview implementation failed with a paraphrased question, a negative instruction, a quoted command, extension context, an old note in the inbox and local takeover of an entrance. Regression coverage includes separate user text and quoted context, a single open question alongside progress, changed recipients during inference, denial, extra context, local rendering and single-use remote delivery. Real Pi PTYs use scripted loopback completions; Lark tests use simulated transport, not a live account.
