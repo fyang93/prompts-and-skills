@@ -2,6 +2,7 @@
 // The input file is only read. Each run has its own temporary Pi session and HOME.
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { text } from "node:stream/consumers";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { performance } from "node:perf_hooks";
@@ -23,7 +24,8 @@ try {
   const { SessionManager, estimateTokens, DEFAULT_COMPACTION_SETTINGS } = await import("@earendil-works/pi-coding-agent");
   const { prepareCompaction } = await import(new URL("./core/compaction/compaction.js",
     import.meta.resolve("@earendil-works/pi-coding-agent")));
-  const source = SessionManager.inMemory(root, undefined, readFileSync(file, "utf8").trimEnd().split("\n").map(line => JSON.parse(line)));
+  const raw = input === "-" ? await text(process.stdin) : readFileSync(file, "utf8");
+  const source = SessionManager.inMemory(root, undefined, raw.trimEnd().split("\n").map(line => JSON.parse(line)));
   const branch = source.getBranch();
   const sm = SessionManager.create(root, root);
   const handlers = new Map(), tools = new Map();
