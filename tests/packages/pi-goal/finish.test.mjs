@@ -273,6 +273,20 @@ test("successful steps keep a long goal moving past eight intermediate reports",
   for (const [i, name] of names.entries()) assert.equal(readFileSync(file(name), "utf8"), String(i));
 });
 
+test("a tool attempt after a correction can still get the whole-goal check", { timeout: 5000 }, async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const { s, run, file } = await trial(t, [
+    async () => { entered.resolve(); await release.promise; return reply("Preparing the draft."); },
+    write("draft", "71"), "Goal stopped: the draft is unavailable.",
+    read("draft"), write("copy", "71"), "Goal met: both files saved.",
+  ]);
+  const job = run("Save 71 in draft.");
+  await entered.promise;
+  try { await s.steer("Also save a copy in copy."); }
+  finally { release.resolve(); await job; }
+  assert.equal(readFileSync(file("copy"), "utf8"), "71");
+});
+
 test("respect a user's stop during execution without a paid check", async t => {
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   const { s, run, calls, file } = await trial(t, [

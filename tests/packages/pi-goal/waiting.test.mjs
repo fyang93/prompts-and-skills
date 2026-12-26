@@ -191,6 +191,26 @@ test("a delivered result survives two mistaken blockers without another launch",
   assert.equal(calls.length, 7);
 });
 
+for (const channel of ["steer", "followUp"]) {
+  test(channel + " after a launch receipt prevents a stale write", { timeout: 5000 }, async t => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const { send, session, dir, active } = await setup(t, [
+      "Ready to start", submit,
+      async () => { entered.resolve(); await release.promise; return reply(
+        call("write", { path: "release", content: "stale" }), { stopReason: "toolUse" });
+      },
+      "Goal stopped: user withdrew permission.", "Goal stopped: user withdrew permission.",
+    ]);
+    const work = send("/goal launch a review and prepare the release");
+    await Promise.race([entered.promise, work]);
+    try { await session[channel]("Stop now. Do not write anything."); }
+    finally { release.resolve(); await work; }
+    assert.equal(existsSync(join(dir, "release")), false);
+    assert.equal(active(), false);
+    assert.ok(session.messages.some(m => m.role === "user" && JSON.stringify(m.content).includes("Stop now")));
+  });
+}
+
 test("a dependency discovered after a checkpoint gets its own wait decision", async t => {
   const { send, deliver, calls, dir, active } = await setup(t, [
     "Local work ready", submit, "Goal met: sent for review.", waiting,
@@ -315,6 +335,22 @@ test("changing idle stdout stops after 16 automatic continuations", async t => {
     Array.from({ length: 18 }, (_, n) => [shell("echo " + n), "Trying again"]).flat());
   await send("/goal try to get a useful answer");
   assert.equal(calls.length, (1 + 16) * 2); // Each turn includes a native tool follow-up.
+  assert.equal(active(), false);
+});
+
+test("an invalid budget cannot replace or discard a parked goal", async t => {
+  const { send, deliver, active, calls } = await setup(t, [
+    submit, waiting, "Verdict received.", "Goal met: reviewed.",
+  ], { maxChecks: 1 });
+  await send("/goal review");
+  process.env.PI_GOAL_MAX_CHECKS = "0";
+  await send("/goal resume");
+  await send("/goal replacement");
+  assert.equal(calls.length, 2);
+  assert.ok(active());
+  await deliver(job);
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every(c => c.active));
   assert.equal(active(), false);
 });
 

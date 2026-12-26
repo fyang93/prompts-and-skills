@@ -75,7 +75,7 @@ test("only an explicit resume buys another check after exhaustion", async t => {
     "Preparing", "First part only", "Ordinary reply",
     "Finished the second part", "Goal met: both parts verified.",
   ]);
-  for (const bad of ["0", "-1", "2.5", "3x", "9007199254740992"]) {
+  for (const bad of ["", "0", "-1", "2.5", "3x", " 2 ", "02", "9007199254740992"]) {
     process.env.PI_GOAL_MAX_CHECKS = bad;
     await send("/goal audit");
     assert.equal(fake.state.callCount, 0);
