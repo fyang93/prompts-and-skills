@@ -14,11 +14,12 @@ async function setup(t, responses, manager) {
   const fake = createFauxCore({});
   fake.setResponses(responses.map(r => typeof r === "function" ? r : () => typeof r === "string" ? reply(r) : r));
   const session = await open(cwd, [], [goal], { fake, manager, tools: ["bash"] });
-  let notice, input;
+  let notice, input, status;
   await session.bindExtensions({
     mode: "tui", commandContextActions: { waitForIdle: () => session.waitForIdle() },
     uiContext: {
-      getEditorText: () => "", setStatus() {}, notify(text) { notice = text; },
+      getEditorText: () => "", notify(text) { notice = text; },
+      setStatus(key, text) { if (key === "goal") status = text; },
       onTerminalInput(fn) { input = fn; return () => { input = undefined; }; },
     },
   });
@@ -33,14 +34,14 @@ async function setup(t, responses, manager) {
   async function inspect() {
     const leaf = manager.getLeafId(), calls = fake.state.callCount;
     notice = undefined;
-    await send("/goal");
+    await session.prompt("/goal");
     assert.equal(manager.getLeafId(), leaf);
     assert.equal(fake.state.callCount, calls);
     assert.ok(notice?.includes("audit"));
     assert.ok(!notice.includes("PRIVATE"));
     return notice;
   }
-  return { send, inspect, manager, session, esc: () => input?.("\x1b"), fake };
+  return { send, inspect, manager, session, esc: () => input?.("\x1b"), fake, status: () => status };
 }
 
 test("same objective distinguishes reports, errors and unverified stops without echoing private details", async t => {
@@ -71,8 +72,13 @@ test("only an explicit resume buys another check after exhaustion", async t => {
     if (before === undefined) delete process.env.PI_GOAL_MAX_CHECKS;
     else process.env.PI_GOAL_MAX_CHECKS = before;
   });
-  const { send, inspect, fake } = await setup(t, [
-    "Preparing", "First part only", "Ordinary reply",
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const { send, inspect, fake, status } = await setup(t, [
+    "Preparing", async () => {
+      started.resolve();
+      await release.promise;
+      return reply("First part only");
+    }, "Ordinary reply",
     "Finished the second part", "Goal met: both parts verified.",
   ]);
   for (const bad of ["", "0", "-1", "2.5", "3x", " 2 ", "02", "9007199254740992"]) {
@@ -81,7 +87,12 @@ test("only an explicit resume buys another check after exhaustion", async t => {
     assert.equal(fake.state.callCount, 0);
   }
   process.env.PI_GOAL_MAX_CHECKS = "1";
-  await send("/goal audit");
+  const running = send("/goal audit");
+  await Promise.race([started.promise, running]);
+  try {
+    assert.match(status(), /\b0\b/);
+    assert.match(await inspect(), /\b0\b/);
+  } finally { release.resolve(); await running; }
   assert.equal(fake.state.callCount, 2);
   const exhausted = await inspect();
   await send("hello");

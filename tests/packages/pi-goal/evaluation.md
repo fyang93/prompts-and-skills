@@ -466,3 +466,79 @@ The previous version delivered neither. The guarded version saved the
 correct sum but still rejected the bare verdict after another fetch.
 The model may still take extra actions; the extension doesn't execute
 the operation on its behalf.
+
+## 0.4.0: a budget for automatic continuations
+
+Replaces the eight-check novelty rule, not the whole-goal check. Identical
+results can hide real progress, and changing logs can hide an idle loop.
+Only an extra continuation requested by pi-goal consumes a check. Sixteen
+per explicit start or resume is a default, not an experimentally optimal
+value or a total cost limit. Set `PI_GOAL_MAX_CHECKS` before starting Pi.
+Waiting, notifications, input and tool results cannot refill this budget.
+A run can now spend all 16 checks on text-only replies with no terminal
+report. Conversely a productive run can run out: inspect it and resume.
+
+### Paired stop controls
+
+Pi 1.12.0 SDK, scripted intermediate assistant replies and real shell
+commands. Append one line per batch or produce no file. Within each pair,
+only the presence of a batch number in stdout changes. Check actual lines
+and ordering. Counts include the initial pass; a native response after a
+tool is not another check. The idle trial stopped at 24 by construction.
+
+| Work | stdout | 0.3.0 | 0.4.0 default |
+| --- | --- | ---: | ---: |
+| 15 lines | fixed | 9/15 | 15/15 |
+| 15 lines | varying | 15/15 | 15/15 |
+| Idle | fixed | 9 passes | 17 passes |
+| Idle | varying | reached 24 | 17 passes |
+
+With 32 checks, both 29-line jobs finished. Both idle jobs stopped at 33
+passes (40 offered). Removing the old guard without a budget let *both*
+idle jobs reach 24. The default deliberately trades earlier stops on
+repetition for a predictable bound. See [waiting.test.mjs](waiting.test.mjs),
+[goal.test.mjs](goal.test.mjs) and [status.test.mjs](status.test.mjs). Run
+`node --test tests/packages/pi-goal/*.test.mjs` with the variable unset.
+
+Deleting the guarded extra blocker check lost two files in the previous
+150-test suite: a total and a verdict. Five other tests couldn't reach
+the old interruption boundary. Requiring a fresh tool call in the check
+recovered the total but not the verdict. Keep the existing one-shot
+opportunity within the shared budget; do not add a model-specific retry.
+
+### Real-model controls
+
+Pi 1.12.0, gpt-6.3-astra low, one run per condition, no nudges. Six normal
+tasks: a status file, ledger reconciliation, migration, scheduling and
+two explicit no-write blockers (missing file and pending approval).
+Two verbatim copy tasks simulated an external formatter adding a newline
+after the first write. Grade bytes, not rendered output. Two simulated
+background jobs used [waiting-eval.mjs](waiting-eval.mjs), seed 421,
+`review` and `count` with `twice`: two scripted false blockers after
+the result, then live decisions. Grade the saved payload, one launch
+and one save, no polling. Requests exclude injected replies.
+
+| Runtime | Normal | Formatter | Wake | Requests | Estimated USD |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.3.0 | 6/6 | 2/2 | 2/2 | 60 | .401116 |
+| Initial budget change | 6/6 | 2/2 | 2/2 | 54 | .355127 |
+| Final input guard | 6/6 | 1/2 | 2/2 | 56 | .381661 |
+
+The final model read the extra newline in the verdict copy but incorrectly
+reported an exact match. Replaying each of the six formatter traces on
+both released runtimes reproduced the same model-visible message roles
+and content, tool calls and final bytes for each trace, **including the
+miss**. This checks that both policies allowed the repair; it does not
+establish equal live success rates or cost savings.
+
+### User control and review
+
+A ticket arriving during a check used to let stale writes beat queued
+steering or follow-ups. Both tests wrote the forbidden file before the
+input guard was extended across the whole active run. Separately, agy
+flagged a new early stop after a correction. Reproduced: the draft was
+saved, but its requested copy was missing. Preserve the ordinary check
+after tool work on corrected instructions, without rechecking a direct
+stop. All three regressions passed after repair. agy re-review passed.
+The 157 goal tests passed on Pi 1.10.0 and 1.12.0, including invalid
+limits while waiting, budget display, exhaustion and explicit resume.
