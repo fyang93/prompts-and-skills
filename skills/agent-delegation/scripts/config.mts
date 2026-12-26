@@ -210,10 +210,11 @@ export function resourceHelp(resources: Resources, parent?: RequestPane, tern = 
     ? 'Tern shortcut: Pi → Pi. Other workflows: references/tern.md or tern COMMAND --help.'
     : 'Herdr: defaults to caller’s harness. Only beyond this shortcut: herdr --skill.'];
   if (!tern) lines.push('One-shot Claude: no background Bash or subagents; shell commands stop at timeout. --keep leaves Claude settings unchanged.');
-  if (!tern && (!parent?.agent_session || !authority(parent).delegated)) lines.push(
-    'Configured harnesses are pre-authorized. For a harness explicitly requested by the user, register once for this session and its descendants:',
+  const context = !tern && parent?.agent_session ? authority(parent) : undefined;
+  if (!tern && !context?.delegated) lines.push(
+    'Configured harnesses are pre-authorized. For a different harness explicitly requested by the user, register once for this session and its descendants:',
     '  grant --kind NAME  (before delegating; starts no model), or on first direct use:',
-    '  run --user-requested --kind <pi|' + [...nativeTargets].join('|') + '> --task TEXT',
+    '  run --user-requested --kind <' + ['pi', ...nativeTargets].filter(kind => kind !== context?.caller).join('|') + '> --task TEXT',
     'Reuse without --user-requested. Revoke for the whole session: revoke --kind NAME.');
   else if (!tern) lines.push('Use existing root grants without extra flags. Report missing grants to the parent, not the user.');
   const configured = Object.entries(resources).filter(([kind, { models }]) => models && (!tern || kind === 'pi'));

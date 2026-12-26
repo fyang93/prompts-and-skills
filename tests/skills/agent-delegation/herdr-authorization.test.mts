@@ -55,6 +55,24 @@ after(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+test('help offers --user-requested only for targets that accept it', async () => {
+  const { nativeTargets } = await import('../../../skills/agent-delegation/scripts/parent.mts');
+  const all = ['pi', ...nativeTargets];
+  const options = (caller?: typeof parent) =>
+    resourceHelp({}, caller).match(/run --user-requested --kind <([^>]+)>/)?.[1].split('|');
+  assert.deepEqual(options(), all);
+  for (const agent of all) {
+    const caller = agent === 'pi' ? parent : { pane_id: 'p2', agent, agent_session: {
+      agent, kind: 'id', source: 'herdr:' + (agent === 'agy' ? 'antigravity_cli' : agent),
+      value: agent === 'opencode' ? 'ses_test' : '12345678-1234-4234-8234-123456789abc',
+    } };
+    const targets = options(caller);
+    assert.deepEqual(targets, all.filter(kind => kind !== agent));
+    for (const target of targets) assert.equal(once(target, undefined, caller).grant.cross, true);
+    assert.throws(() => once(agent, undefined, caller), /invalid_user_request/);
+  }
+});
+
 test('same-harness defaults freely; cross-harness needs --user-requested once and persists until revoked', async () => {
   const read = <T>() => Promise.resolve({ pane: parent } as T);
   assert.equal(authorize('pi', 'provider/fast', parent).model, 'provider/fast');
