@@ -10,21 +10,21 @@ export type Target = { name: string; anchor: string; pane: string; model?: strin
 export type Binding = { target: Target; receipt: string; path: string };
 export type PiTab = {
   tab: string | number; id: string; socket: string; pid: number; pane: string; name: string;
-  shell?: number; terminal?: string;
+  shell?: number; terminal?: string; unnamed?: boolean;
 };
 type Continuation = { options: string[]; model: string; thinking: string; stamp?: string };
 export type Pointer = Binding & {
   pi: PiTab; ownerPid?: number; workspace?: string; wake?: boolean; cancelled?: boolean;
   resume?: Continuation; closedAt?: number; pendingChildren?: number;
-  answerHash?: string; reason?: string; delivered?: boolean;
+  steers?: string[]; answerHash?: string; reason?: string; delivered?: boolean;
 } & ({ cleanup: 'pending'; end?: number } | { cleanup: 'closed' | 'unconfirmed' | 'kept'; end: number });
 let state: ReturnType<typeof parentState>;
 let wake = false;
 export const lifetime = 24 * 60 * 60 * 1000;
 
-export function bindParent(session?: string, pane = process.env.HERDR_PANE_ID, parentIsPi = false) {
+export function bindParent(session?: string, pane = process.env.HERDR_PANE_ID, parentIsPi = false, prune = true) {
   state = parentState(pane, session);
-  state.prune(Date.now() - lifetime);
+  if (prune) state.prune(Date.now() - lifetime);
   wake = !!wakeSession(process.env, parentIsPi);
 }
 
@@ -43,7 +43,8 @@ export function remember(pointer: Pointer) {
 // Either side can be last. Check the other fact only after publishing our own.
 export function archiveDelivered(key: string) {
   const saved = state.read(key);
-  if (saved?.cleanup === 'closed' && saved.delivered && (saved.pi || saved.closedAt)) state.archive(key);
+  if (saved?.delivered && ((saved.cleanup === 'closed' && (saved.pi || saved.closedAt)) ||
+    (!saved.pi && saved.cleanup === 'kept'))) state.archive(key);
 }
 
 function read(key: string, archived = false) {
@@ -58,15 +59,21 @@ export function cancelled(saved: { receipt: string; target: { pane: string } }) 
   return { status: 'cancelled' as const, receipt: saved.receipt, pane: saved.target.pane, cleanup: 'closed' as const };
 }
 
+export function running(receipt: string, workspace: string | undefined) {
+  const saved = read(digest(receipt));
+  if (saved.cancelled) return saved;
+  if (saved.cleanup !== 'pending' || saved.answerHash || saved.proof) throw Error('not_running');
+  if (!saved.ownerPid || !alive(saved.ownerPid)) throw Error('owner_unavailable');
+  if (!workspace || saved.workspace !== workspace) throw Error('wrong_parent');
+  return saved;
+}
+
 // Only the detached owner can confirm cancellation: it serializes cleanup
 // against normal completion. Never discard a racing answer or signal a PID.
 export async function cancelReceipt(receipt: string, workspace: string | undefined, abortPi: (p: Pointer) => Promise<void>) {
   const key = digest(receipt);
-  const saved = read(key);
+  const saved = running(receipt, workspace);
   if (saved.cancelled) return cancelled(saved);
-  if (saved.cleanup !== 'pending' || saved.answerHash || saved.proof) throw Error('not_running');
-  if (!saved.ownerPid || !alive(saved.ownerPid)) throw Error('owner_unavailable');
-  if (!workspace || saved.workspace !== workspace) throw Error('wrong_parent');
   if (saved.pi) await abortPi(saved);
   else if (!saved.accepted || saved.kind !== receipt.split('.')[1]) throw Error('not_running');
   const request = saved.pi ? undefined : state.requestCancel(key);
@@ -117,11 +124,21 @@ export async function observeReceipt(receipt: string, wait: boolean) {
   }
 }
 
-export function recovered(onDamaged: () => void) {
-  return state.receipts().flatMap(name => {
+export function recovered(onDamaged: () => void, view?: { workspace: string; resources: Map<string, { terminal?: string; state: string }> }) {
+  return state.receipts(!!view).flatMap(name => {
     try {
-      const { target, receipt, cleanup, pi } = read(name);
-      return [{ receipt, pane: target.pane, recovered: cleanup !== 'pending' && !(pi && cleanup === 'kept') }];
+      const saved = read(name, !!view);
+      const { target, receipt, cleanup, pi } = saved;
+      const row = { receipt, pane: target.pane, recovered: cleanup !== 'pending' && !(pi && cleanup === 'kept') };
+      if (!view) return [row];
+      if (saved.workspace !== view.workspace || (cleanup === 'closed' && saved.delivered)) return [];
+      const live = view.resources.get(target.pane);
+      const terminal = pi?.terminal ?? target.terminal;
+      const lost = cleanup === 'pending' && !alive(saved.ownerPid);
+      const status = saved.answerHash || saved.proof ? 'done' : cleanup === 'pending' && !lost ? 'running' : 'unconfirmed';
+      const resource = !live ? 'gone' : terminal && live.terminal !== terminal ? 'changed' : live.state;
+      return [{ ...row, kind: saved.kind ?? 'pi', status, cleanup, resource,
+        reason: saved.reason ?? saved.error ?? (lost ? 'owner_unavailable' : undefined) }];
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') onDamaged();
       return [];
@@ -173,7 +190,7 @@ export async function verify(saved: Pointer, direct = false) {
   const model = id ? Buffer.from(id, 'base64url').toString() : undefined;
   const result = await piReply(saved.path, anchor, async end => {
     if (end !== expectedEnd) throw Error('session_changed');
-  }, model);
+  }, model, false, saved.steers);
   if (digest(result) !== answerHash) throw Error('session_changed');
   if (cleanup === 'unconfirmed') return { status: 'unconfirmed', reason: 'close_unconfirmed',
     pane: saved.target.pane, receipt, cleanup, result };

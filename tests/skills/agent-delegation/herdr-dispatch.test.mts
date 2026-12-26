@@ -38,7 +38,7 @@ case "$1 $2" in
     exit 0 ;;
   "pane close") rm -f running; exit 0 ;;
   "pane run")
-    /bin/sh "\${4#/bin/sh }"
+    /bin/sh "\${4#*bin/sh }"
     exit 0 ;;
   "agent get")
     result='{"agent":{"pane_id":"child","agent":"'"$(cat kind)"'",
@@ -112,7 +112,7 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
     assert.equal((await run(kind)).reason, 'agent_blocked');
   }
   assert.equal((await run('agy', '--user-requested')).reason, 'agent_blocked');
-  assert.equal((await run('codex', '--user-requested')).reason, 'native_turn_unconfirmed');
+  assert.equal((await run('codex', '--user-requested')).reason, 'submission_unconfirmed');
   assert.equal((await run('agy', '--user-requested', '--model', 'other')).reason, 'agent_blocked');
   assert.equal(JSON.parse(await call(1, 'batch', '--user-requested', '--kind', 'agy', 'review')).reason, 'invalid_user_request');
 
@@ -175,7 +175,7 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   assert.equal(JSON.parse(await call(1, 'grant', '--kind', 'claude', '--task', 'x')).reason, 'invalid_grant');
   assert.equal(JSON.parse(await call(1, 'grant', '--kind', 'claude', '--model', 'sonnet')).reason, 'invalid_grant');
   assert.equal(calls(), started);
-  assert.equal((await run('codex')).reason, 'native_turn_unconfirmed');
+  assert.equal((await run('codex')).reason, 'submission_unconfirmed');
   assert.equal(calls(), started! + 1);
   const child = JSON.parse(readFileSync(join(cwd, 'parent'), 'utf8'));
   child.pane.tokens = { hd_parent: 'outer' };

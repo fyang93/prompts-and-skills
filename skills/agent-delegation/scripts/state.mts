@@ -130,8 +130,9 @@ function storage(directory: string, prefix = '') {
     try { unlinkSync(path); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
   };
   return {
-    receipts() {
-      return names().filter(k => /^[a-f0-9]{64}$/.test(k));
+    receipts(archives = false) {
+      const keys = names().map(k => archives ? k.replace(/\.resume$/, '') : k);
+      return [...new Set(keys.filter(k => /^[a-f0-9]{64}$/.test(k)))];
     },
     write(key: string, data: unknown) {
       ready(true);

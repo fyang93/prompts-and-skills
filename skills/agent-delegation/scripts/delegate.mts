@@ -3,10 +3,10 @@ import { parseArgs } from 'node:util';
 import { parentState } from './state.mts';
 import { nativeTargets, parentKind } from './parent.mts';
 import { authorize, checkPiModel, confirmGrant, piNeedsTrustFallback, resourceHelp, sameGrant, setSessionGrant, type Grant } from './policy.mts';
-import { acknowledge, bindParent, cancelReceipt, observeReceipt, pointer, recovered } from './pi-recovery.mts';
-import { abortPi, collect, dispatch, submit } from './pi-task.mts';
-import { herdr, herdrParent, herdrTerminal, type Pane } from './herdr.mts';
-import { ternParent, ternTerminal } from './tern.mts';
+import { acknowledge, bindParent, cancelReceipt, observeReceipt, pointer, recovered, running } from './pi-recovery.mts';
+import { controlPi, collect, dispatch, submit } from './pi-task.mts';
+import { herdr, herdrParent, herdrTerminal, resources as herdrResources, type Pane } from './herdr.mts';
+import { ternParent, ternTerminal, resources as ternResources } from './tern.mts';
 
 const nativeReceipt = /^native\.[a-z]+\.[0-9a-f]{32}$/;
 const receiptPattern = /^[a-z][a-z0-9_-]{0,31}\.pi\.p\d{1,16}-[a-f0-9]{24}\.[a-f0-9]{24}(?:\.[\w-]{1,342})?$/;
@@ -14,7 +14,8 @@ const inTern = !process.env.HERDR_ENV && !process.env.HERDR_PANE_ID && !!process
 const terminal = inTern ? ternTerminal : herdrTerminal;
 const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const help = `submitted ≠ done. Verify replies; never resend uncertain work or approve prompts.
-Same parent + directory. delegate cancel RECEIPT stops one running task.
+Same parent + directory. delegate status | delegate cancel RECEIPT.
+Running Pi: delegate steer RECEIPT --task "Correction" (same receipt; queued ≠ done). Don't type into its tab.
 --keep only on request; delegate close RECEIPT for kept Pi.
 run/batch: --label TITLE (public; all or none), --model ID (Pi: exact provider/id from pi --no-extensions --list-models).
 Pi run/batch: --thinking ${thinkingLevels.join('|')} or omit for default.`;
@@ -23,9 +24,9 @@ const consumed = new Map<string, boolean>();
 function recordDelivery(receipt: string, answer: { status: string; cleanup?: string }, pi: boolean) {
   if (answer.status === 'submitted' || answer.status === 'cancelled') return;
   const retain = answer.cleanup === 'pending' || answer.cleanup === 'unconfirmed' ||
-    (pi && (answer.cleanup === 'kept' || answer.status === 'result_candidate')) ||
+    (answer.cleanup === 'kept' || (pi && answer.status === 'result_candidate')) ||
     (answer.status === 'result_candidate' && answer.cleanup === 'closed' && /^native\.(claude|agy)\./.test(receipt));
-  if (!retain || 'result' in answer || 'candidate' in answer) consumed.set(receipt, retain);
+  if (!retain || (!pi && answer.cleanup === 'kept') || 'result' in answer || 'candidate' in answer) consumed.set(receipt, retain);
 }
 
 function check(condition: unknown, message: string): asserts condition {
@@ -60,7 +61,7 @@ async function main() {
     ({ argv, grant: expected } = JSON.parse(raw));
     check(expected && Array.isArray(argv) && argv.every(s => typeof s === 'string'), 'invalid_command');
   }
-  if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'close', 'cancel', 'wait', 'grant', 'revoke'].includes(argv[0]))) {
+  if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'steer', 'status', 'close', 'cancel', 'wait', 'grant', 'revoke'].includes(argv[0]))) {
     const parent = process.env.HERDR_PANE_ID ? await herdrParent().catch(() => undefined) : undefined;
     const options = argv[1] === '--help' && (argv[0] === 'run' || argv[0] === 'batch')
       ? '\nPi run: --name NAME; run/batch: -- PI_ARGS (e.g. --tools read --no-mcp).' : '';
@@ -78,11 +79,11 @@ async function main() {
       'user-requested': { type: 'boolean' }, kind: { type: 'string' }, model: { type: 'string' }, label: { type: 'string', multiple: true },
     },
   });
-  check(supervising || ['batch', 'run', 'collect', 'ask', 'close', 'cancel', 'wait', 'pending', 'grant', 'revoke'].includes(command), 'invalid_command');
+  check(supervising || ['batch', 'run', 'collect', 'ask', 'steer', 'status', 'close', 'cancel', 'wait', 'pending', 'grant', 'revoke'].includes(command), 'invalid_command');
   check(!worker || ['batch', 'run', 'ask'].includes(command), 'invalid_command');
   const parent: Pane = await (inTern ? ternParent() : herdrParent());
   const session = parent.agent_session?.value;
-  bindParent(session, parent.pane_id, parent.agent_session?.agent === 'pi');
+  bindParent(session, parent.pane_id, parent.agent_session?.agent === 'pi', command !== 'status');
   if (supervising) {
     check(!inTern, 'not_wrapped');
     const { supervise } = await import('./native.mts');
@@ -92,6 +93,11 @@ async function main() {
     check(!inTern, 'not_wrapped');
     check(token === undefined && !native.length && Object.keys(values).length === 1 && typeof values.kind === 'string', 'invalid_' + command);
     return setSessionGrant(values.kind, parent, command === 'grant');
+  }
+  if (command === 'status') {
+    check(token === undefined && !native.length && !Object.keys(values).length, 'invalid_status');
+    const resources = await (inTern ? ternResources : herdrResources)(parent.workspace_id!);
+    return recovered(() => { throw Error('receipt_damaged'); }, { workspace: parent.workspace_id!, resources });
   }
   if (command === 'pending') {
     check(token === undefined && !native.length && !Object.keys(values).length, 'invalid_pending');
@@ -113,6 +119,11 @@ async function main() {
     };
     return Array.isArray(sent) ? Promise.all(sent.map(result)) : result(sent);
   }
+  async function confirm(task: string, grant: Grant, model?: string) {
+    if (!inTern) return confirmGrant({ task, model, kind: 'pi', grant }, herdr, true);
+    const next = authorize('pi', model, await ternParent());
+    check(!grant.cross && sameGrant(next.grant, grant), 'authorization_changed');
+  }
   async function send(task: string, name: string, grant: Grant, model?: string, receipt?: string,
     title?: string, options: string[] = []) {
     try {
@@ -121,13 +132,17 @@ async function main() {
       if (piNeedsTrustFallback()) args.unshift('--no-approve');
       if (model) args.unshift('--model', model);
       return await submit(terminal, { task, name, model, receipt, title, native: args, options, keep: values.keep },
-        parent.workspace_id!, grant, async () => {
-          if (!inTern) return confirmGrant({ task, model, kind: 'pi', grant }, herdr, true);
-          const current = await ternParent();
-          const next = authorize('pi', model, current);
-          check(!grant.cross && sameGrant(next.grant, grant), 'authorization_changed');
-        });
+        parent.workspace_id!, grant, () => confirm(task, grant, model));
     } catch (error) { return failure(error, { receipt }); }
+  }
+  if (command === 'steer') {
+    check(receiptPattern.test(token) && values.task?.trim() && Object.keys(values).length === 1 &&
+      !extra.length && !native.length, 'invalid_receipt');
+    const saved = running(token, parent.workspace_id);
+    const task = promptFor(values.task);
+    const { grant } = authorize('pi', saved.target.model, parent);
+    await controlPi(terminal, saved, { task, confirm: () => confirm(task, grant, saved.target.model) });
+    return { status: 'queued', receipt: token, pane: saved.target.pane };
   }
   if (['collect', 'ask', 'close', 'cancel', 'wait'].includes(command)) {
     const keys = command === 'ask' ? ['task', 'async', 'keep', 'user-requested'] : command === 'collect' ? ['keep', 'async'] : [];
@@ -142,7 +157,7 @@ async function main() {
       if (command === 'cancel') {
         try {
           check(type === 'pi' || !inTern, 'not_wrapped');
-          return await cancelReceipt(receipt, parent.workspace_id, saved => abortPi(terminal, saved));
+          return await cancelReceipt(receipt, parent.workspace_id, saved => controlPi(terminal, saved));
         } catch (error) { return failure(error, { receipt }); }
       }
       if (command === 'wait' || (command === 'collect' && values.async)) {

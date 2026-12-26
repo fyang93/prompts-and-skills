@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import shutil
 import subprocess
 import threading
@@ -108,7 +109,7 @@ trust_level = "trusted"
 
 def exercise_pi():
     """Use the same controlled Pi turns as Tern, under real Herdr identity hooks."""
-    from check_tern_delegation import CLI, Model, check_recursive, configure_pi, wait
+    from check_tern_delegation import CLI, Model, check_recursive, check_steer, configure_pi, wait
 
     root = Path.home()
     cwd = root / "empty"
@@ -126,6 +127,29 @@ def exercise_pi():
         agent = configure_pi(root, f"http://127.0.0.1:{server.server_port}/v1")
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
+            # One native turn larger than 8 MiB, without sending padding to a model.
+            large = agent / "extensions" / "large.ts"
+            large.write_text("""export default function(pi) {
+              pi.on('before_agent_start', ({ prompt }) => {
+                if (prompt === 'steer-start') for (let i = 0; i < 10; i++)
+                  pi.appendEntry('padding', { data: 'x'.repeat(1024 * 1024) });
+              });
+            }""")
+            check_steer(call, panes, panes())
+            large.unlink()
+            assert any(file.stat().st_size > 8 * 1024 * 1024 for file in agent.glob("sessions/*/*.jsonl"))
+            before = panes()
+            kept = call("run", "--keep", "--task", "exit-after-collection")
+            pane = kept["pane"]
+            info = herdr("pane", "process-info", "--pane", pane)["process_info"]
+            pid = next(p["pid"] for p in info["foreground_processes"]
+                       if p["name"] == "pi" and p["pid"] == info["foreground_process_group_id"])
+            os.kill(pid, signal.SIGTERM)
+            wait(lambda: panes() == before and not Path(f"/proc/{pid}").exists())
+            state, = (row for row in call("status") if row["receipt"] == kept["receipt"])
+            assert state["resource"] == "gone", state
+            call("close", kept["receipt"])
+            print("PASS: Herdr tab gone after retained Pi exits", flush=True)
             check_recursive(call, panes, panes())
             # A real child Pi invokes the native CLI; the root never launches Codex.
             before = panes()

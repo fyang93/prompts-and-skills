@@ -1,13 +1,13 @@
 // A receipt identifies one appended Pi turn. Never open history to hunt for a matching answer.
 import { createHash } from 'node:crypto';
-import { closeSync, constants, createReadStream, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
-import { createInterface } from 'node:readline';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 
-const maxTurn = 8 * 1024 * 1024;
+const maxRecord = 16 * 1024 * 1024;
+const maxReply = 8 * 1024 * 1024;
 const metadata = new Set(['usage', 'model_change', 'thinking_level_change', 'custom', 'session_info', 'label', 'compaction']);
 // Interactive Pi trims the submitted input. Never normalize internal whitespace or the answer.
-const promptHash = (text: string) => createHash('sha256').update(text.trim()).digest('hex').slice(0, 24);
+export const promptHash = (text: string) => createHash('sha256').update(text.trim()).digest('hex').slice(0, 24);
 
 // Only a terminal failure validated against the entire turn permits cleanup without proof.
 export class PiReplyError extends Error {
@@ -48,44 +48,84 @@ function matches(content: unknown, expected: string) {
   return typeof text === 'string' && promptHash(text) === expected;
 }
 
-// Pin a boundary for explicit close only. Matching the prompt does not prove failure.
-export async function failedTurnEnd(path: string, anchor: string, requirePrompt = false) {
-  const [start, expected] = anchor.slice(1).split('-');
-  const before = lstatSync(path, { throwIfNoEntry: false });
-  if (!before && start === '0' && !requirePrompt) return 0;
-  requireTurn(before && before.isFile() && before.size >= Number(start));
-  let seen = false;
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  const input = createReadStream(path, { fd, start: Number(start) });
-  try {
-    for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-      // A malformed record cannot produce a reply. Continue looking for
-      // evidence of takeover even after a damaged or incomplete line.
-      let record;
-      try { record = JSON.parse(line); } catch { continue; }
-      const message = record?.message;
-      if (message?.role !== 'user') continue;
-      requireTurn(!seen && matches(message.content, expected));
-      seen = true;
+// Pin the end before reading. Bound each JSON record, not the sum of all
+// images and tool results. Never read through into the next request.
+function* records(fd: number, start: number, end: number) {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let parts: Buffer[] = [], bytes = 0;
+  while (start < end) {
+    const chunk = Buffer.allocUnsafe(Math.min(65536, end - start));
+    const count = readSync(fd, chunk, 0, chunk.length, start);
+    requireTurn(count > 0);
+    start += count;
+    for (let pos = 0; pos < count;) {
+      const nl = chunk.subarray(0, count).indexOf(10, pos);
+      const part = chunk.subarray(pos, nl < 0 ? count : nl);
+      bytes += part.length;
+      if (bytes > maxRecord) throw new PiReplyError('pi_record_too_large');
+      if (nl < 0) {
+        parts.push(part);
+        break;
+      }
+      const line = parts.length ? Buffer.concat([...parts, part], bytes) : part;
+      parts = [];
+      bytes = 0;
+      yield JSON.parse(decoder.decode(line));
+      pos = nl + 1;
     }
-  } finally {
-    input.destroy();
   }
-  requireTurn(!requirePrompt || seen);
-  const after = lstatSync(path);
-  requireTurn(before.ino === after.ino && before.size === after.size && before.ctimeMs === after.ctimeMs);
-  return after.size;
+  requireTurn(bytes === 0);
 }
 
-function answer(data: Buffer, expected: string, model?: string, followUp = false) {
-  requireTurn(data.at(-1) === 10);
-  const records = new TextDecoder('utf-8', { fatal: true }).decode(data).slice(0, -1).split('\n');
+function snapshot(path: string, anchor: string) {
+  const [start, expected] = anchor.slice(1).split('-');
+  const offset = Number(start);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const before = fstatSync(fd);
+    requireTurn(before.isFile() && Number.isSafeInteger(offset) && offset >= 0 && before.size >= offset);
+    if (offset > 0) {
+      const boundary = Buffer.alloc(1);
+      requireTurn(readSync(fd, boundary, 0, 1, offset - 1) === 1 && boundary[0] === 10);
+    }
+    return {
+      fd, expected, end: before.size, rows: records(fd, offset, before.size),
+      verify() {
+        const after = lstatSync(path);
+        requireTurn(after.dev === before.dev && after.ino === before.ino && after.size === before.size &&
+          after.mtimeMs === before.mtimeMs && after.ctimeMs === before.ctimeMs);
+      },
+    };
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
+// Pin a boundary for explicit close only. Matching the prompt does not prove failure.
+export async function failedTurnEnd(path: string, anchor: string, requirePrompt = false, steers: string[] = []) {
+  if (!requirePrompt && !steers.length && anchor.startsWith('p0-') && !lstatSync(path, { throwIfNoEntry: false })) return 0;
+  const turn = snapshot(path, anchor);
+  try {
+    const prompts = [turn.expected, ...steers];
+    let index = 0;
+    for (const { message } of turn.rows) {
+      if (message?.role === 'user') requireTurn(matches(message.content, prompts[index++]));
+    }
+    requireTurn(index === prompts.length || (!requirePrompt && !steers.length && !index));
+    turn.verify();
+    return turn.end;
+  } finally { closeSync(turn.fd); }
+}
+
+function answer(rows: Iterable<any>, expected: string, steers: string[], model?: string, followUp = false) {
+  let directed = 0;
   let started = false, previous: string | undefined;
   let result: string | { failure: string } | undefined;
   let retry: string | undefined;
   let currentModel: string | undefined;
-  for (const line of records) {
-    const { type, id, parentId, message, targetId, replacement, provider, modelId } = JSON.parse(line);
+  for (const row of rows) {
+    const { type, id, parentId, message, targetId, replacement, provider, modelId } = row;
     if (type === 'model_change') currentModel = provider + '/' + modelId;
     if (!started && type === 'session') continue;
     requireTurn(typeof id === 'string' && id && (!started || (parentId === previous && id !== previous)));
@@ -99,8 +139,16 @@ function answer(data: Buffer, expected: string, model?: string, followUp = false
     }
     if (metadata.has(type)) continue;
     if (type === 'custom_message') throw new PiReplyError('pi_custom_message');
-    requireTurn(type === 'message' && result === undefined);
+    requireTurn(type === 'message');
     const { role, content, stopReason } = message;
+    // A steer can arrive after a provisional stop. Only a subsequently
+    // verified answer can satisfy the updated request.
+    if (started && role === 'user') {
+      requireTurn(typeof result !== 'object' && matches(content, steers[directed++]));
+      result = undefined;
+      continue;
+    }
+    requireTurn(result === undefined);
     if (!started && role === 'system') continue;
     if (!started) {
       requireTurn(role === 'user');
@@ -126,7 +174,9 @@ function answer(data: Buffer, expected: string, model?: string, followUp = false
     requireTurn(stopReason === 'stop' && Array.isArray(content));
     requireTurn(content.every(p => p.type === 'thinking' || (p.type === 'text' && typeof p.text === 'string')));
     result = content.filter(p => p.type === 'text').map(p => p.text).join('');
+    if (Buffer.byteLength(result) > maxReply) throw new PiReplyError('pi_reply_too_large');
   }
+  requireTurn(directed === steers.length);
   if (retry) return { failure: 'pi_turn_error' };
   if (typeof result === 'object') return result;
   requireTurn(result && result.trim());
@@ -134,30 +184,14 @@ function answer(data: Buffer, expected: string, model?: string, followUp = false
   return result;
 }
 
-export async function piReply(path: string, anchor: string, recheck: (end: number) => Promise<unknown>, model?: string, followUp = false): Promise<string> {
-  // Offset and request hash are covered by the already verified receipt.
-  const [start, expected] = anchor.slice(1).split('-');
-  const offset = Number(start);
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+export async function piReply(path: string, anchor: string, recheck: (end: number) => Promise<unknown>,
+  model?: string, followUp = false, steers: string[] = []): Promise<string> {
+  const turn = snapshot(path, anchor);
   try {
-    const before = fstatSync(fd);
-    const length = before.size - offset;
-    requireTurn(before.isFile() && Number.isSafeInteger(offset) && offset >= 0 && length > 0);
-    if (length > maxTurn) throw new PiReplyError('pi_turn_too_large');
-    if (offset > 0) {
-      const boundary = Buffer.alloc(1);
-      requireTurn(readSync(fd, boundary, 0, 1, offset - 1) === 1 && boundary[0] === 10);
-    }
-    const bytes = Buffer.allocUnsafe(length);
-    requireTurn(readSync(fd, bytes, 0, length, offset) === length);
-    const result = answer(bytes, expected, model, followUp);
-    await recheck(before.size);
-    const after = lstatSync(path);
-    requireTurn(after.dev === before.dev && after.ino === before.ino && after.size === before.size &&
-      after.mtimeMs === before.mtimeMs && after.ctimeMs === before.ctimeMs);
-    if (typeof result !== 'string') throw new PiReplyError(result.failure, before.size);
+    const result = answer(turn.rows, turn.expected, steers, model, followUp);
+    await recheck(turn.end);
+    turn.verify();
+    if (typeof result !== 'string') throw new PiReplyError(result.failure, turn.end);
     return result;
-  } finally {
-    closeSync(fd);
-  }
+  } finally { closeSync(turn.fd); }
 }

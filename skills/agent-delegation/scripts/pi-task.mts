@@ -15,7 +15,6 @@ import { wakeIfPending, wakeSession } from './wake.mts';
 export type PiTerminal = {
   inUse(path: string, id: string): Promise<boolean>;
   open(session: string, title: string, name: string, id: string, socket: string, args: string[]): Promise<PiTab>;
-  start?(target: PiTab, args: string[]): Promise<void>;
   label?(target: PiTab, title: string): Promise<void>;
   inspect(target: PiTab, path?: string): Promise<number | 'exited' | 'gone'>;
   close(pane: string): Promise<void>;
@@ -79,10 +78,19 @@ async function channel(host: PiTerminal, target: PiTab, startup = false) {
   }
 }
 
-export async function abortPi(host: PiTerminal, saved: Pointer) {
-  const { client, next, path } = await channel(host, saved.pi);
+export async function controlPi(host: PiTerminal, saved: Pointer, steer?: { task: string; confirm: () => Promise<void> }) {
+  check(!saved.cancelled && saved.pi, 'not_running');
+  const { client, next, path, model, thinking } = await channel(host, saved.pi);
   try {
     check(path === saved.path && saved.pi.pane === saved.target.pane, 'identity_changed');
+    if (steer) {
+      check(saved.resume?.model === model && saved.resume?.thinking === thinking, 'settings_changed');
+      await steer.confirm();
+      client.write(JSON.stringify({ steer: saved.receipt, task: steer.task }) + '\n');
+      const reply = await next();
+      check(reply === 'queued', ['draft_present', 'user_active', 'not_running', 'steer_limit'].includes(reply) ? reply : 'steer_unconfirmed');
+      return;
+    }
     client.write(JSON.stringify({ cancel: saved.receipt }) + '\n');
     const ack = await next();
     check(ack === 'cancelling', ['draft_present', 'user_active', 'not_running'].includes(ack) ? ack : 'cancel_unconfirmed');
@@ -97,9 +105,6 @@ function removeSocket(socket: string) {
 
 async function close(host: PiTerminal, target: PiTab, size?: number) {
   let status = await host.inspect(target);
-  // A kept Pi may have exited long ago. Its former shell can now belong
-  // to the user. Only reclaim shells during launch rollback or a live exit.
-  if (status === 'exited' && target.shell && target.pid && size !== undefined) throw Error('session_changed');
   if (typeof status === 'number') {
     check(size !== undefined, 'close_unconfirmed');
     const { client, next } = await channel(host, target);
@@ -108,7 +113,7 @@ async function close(host: PiTerminal, target: PiTab, size?: number) {
       const result = await next();
       check(result === 'closing', result === 'draft_present' ? result : 'close_unconfirmed');
     } finally { client.destroy(); }
-    // Tern can keep an exited block. Herdr closes the dedicated shell and Pi together.
+    // Tern can keep an exited block. Herdr closes the dedicated pane directly.
     if (!target.shell) {
       for (let i = 0; i < 40 && typeof status === 'number'; i++) {
         await sleep(100);
@@ -132,24 +137,19 @@ function stamp(path: string) {
   return [stat.dev, stat.ino, stat.size, stat.ctimeNs].join(':');
 }
 
+const taskTitle = (job: Submission) => job.title ?? 'Pi task ' + job.name.slice(-8);
+
 async function launch(host: PiTerminal, job: Submission, session: string, prior?: Pointer) {
   const id = prior?.pi.id ?? randomUUID();
   const socket = join(mkdtempSync('/tmp/pi-delegate-'), 'channel');
-  const title = job.title ?? 'Pi task ' + job.name.slice(-8);
+  const title = taskTitle(job);
   const location = prior ? ['--session', prior.path] : ['--session-id', id];
   const args = [...location, '-e', join(import.meta.dirname, 'pi-bridge.ts'),
     '--delegation-socket', socket, ...job.native];
-  let target: PiTab | undefined;
   try {
-    target = await host.open(session, title, job.name, id, socket, args);
-    await host.start?.(target, args);
-    await host.label?.(target, title);
-    return target;
+    return await host.open(session, title, job.name, id, socket, args);
   } catch (error) {
-    if (target) {
-      await close(host, target, prior?.end ?? 0);
-      if (error instanceof Error) Object.assign(error, { pane: target.pane });
-    } else removeSocket(socket);
+    removeSocket(socket);
     throw error;
   }
 }
@@ -209,6 +209,7 @@ export async function submit(host: PiTerminal, job: Submission, session: string,
     const { pane } = target;
     connection = await channel(host, target, !prior || restore);
     const { client, next, path } = connection;
+    if (!prior || restore) await host.label?.(target, taskTitle(job));
     check(!prior || (prior.path === path && stamp(path) === prior.resume?.stamp), 'session_changed');
     const options = job.options ?? [];
     const resume = { options, model: connection.model, thinking: connection.thinking };
@@ -236,7 +237,10 @@ export async function submit(host: PiTerminal, job: Submission, session: string,
     void finish(host, pending, connection, !!job.keep, wake);
     return { status: 'submitted', receipt, pane, wake: !!wake };
   } catch (error) {
-    if (!attempted || !pending) throw error;
+    if (!attempted || !pending) {
+      if (target && error instanceof Error) Object.assign(error, { pane: target.pane });
+      throw error;
+    }
     // Pi may already be running. Do not retry, delete the only receipt or
     // close the tab on a lost acknowledgement.
     remember({ ...pending, cleanup: 'unconfirmed', end: 0, reason: 'submission_unconfirmed' });
@@ -249,7 +253,9 @@ export async function submit(host: PiTerminal, job: Submission, session: string,
     if (!submitted) connection?.client.destroy();
     if (!attempted) {
       if (pending) forget(pending.receipt);
-      if (target && (!prior || restore)) await close(host, target, size);
+      if (target && (!prior || restore)) {
+        await close(host, target, size);
+      }
     }
   }
 }
@@ -263,7 +269,12 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
   try {
     // A retried provider request can emit several low-level agent starts.
     let event;
-    do { event = await connection.next(); } while (event === 'started');
+    for (;;) {
+      event = await connection.next();
+      if (event === 'started') continue;
+      if (!/^steer:[a-f0-9]{24}$/.test(event)) break;
+      (bound.steers ??= []).push(event.slice(6));
+    }
     if (event === 'user_active') {
       reason = 'user_active';
       cleanup = 'kept';
@@ -272,13 +283,13 @@ async function finish(host: PiTerminal, bound: Pointer, connection: Awaited<Retu
     aborted = event === 'cancelled';
     check(aborted || event === 'settled', 'pi_turn_unconfirmed');
     try {
-      const result = await piReply(path, anchor, async size => { end = size; }, model);
+      const result = await piReply(path, anchor, async size => { end = size; }, model, false, bound.steers);
       answerHash = digest(result);
     } catch (error) {
       const failure = error instanceof PiReplyError ? error : undefined;
       reason = failure?.message ?? 'reply_unverified';
       if (failure?.failedEnd === undefined) {
-        end = await failedTurnEnd(path, anchor);
+        end = await failedTurnEnd(path, anchor, false, bound.steers);
         if (!aborted) {
           cleanup = 'kept';
           return;

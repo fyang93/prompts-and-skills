@@ -25,6 +25,12 @@ async function sessions() {
   return (await tern('ls') as { sessions: { id: number; tabs: Tab[] }[] }).sessions;
 }
 
+export async function resources(workspace: string) {
+  const tabs = (await sessions()).find(s => String(s.id) === workspace)?.tabs ?? [];
+  return new Map(tabs.flatMap(t => t.blocks.map(b =>
+    [String(b.id), { state: b.exited === null ? 'present' : 'exited' }] as const)));
+}
+
 async function locate(pane: string) {
   for (const session of await sessions()) for (const tab of session.tabs) {
     const block = tab.blocks.find(b => String(b.id) === pane);

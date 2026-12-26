@@ -280,7 +280,7 @@ if (cmd === 'pane current') {
 } else if (cmd === 'pane report-metadata') {
   process.exit(0);
 } else if (cmd === 'pane run') {
-  const script = fs.readFileSync(args[3].replace('/bin/sh ', ''), 'utf8');
+  const script = fs.readFileSync(args[3].split(' ').at(-1), 'utf8');
   const sid = script.match(/--(?:session-id|resume)' '([^']+)'/)?.[1] || '';
   const task = script.match(/--' '([^']+)'/)?.[1] || '';
   state.agentStarted = true;

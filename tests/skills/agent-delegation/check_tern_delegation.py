@@ -25,6 +25,7 @@ class Model(BaseHTTPRequestHandler):
     cancel_release = threading.Event()
     leaves = {}
     writers = threading.Barrier(2)
+    steering = {name: (threading.Event(), threading.Event()) for name in ("steer-start", "steer-middle")}
 
     def log_message(self, *_):
         pass
@@ -34,6 +35,10 @@ class Model(BaseHTTPRequestHandler):
         task = next(m["content"] for m in reversed(messages) if m["role"] == "user")
         if isinstance(task, list):
             task = task[0]["text"]
+        if task in self.steering:
+            ready, release = self.steering[task]
+            ready.set()
+            release.wait(25)
         if task == "interrupted-child":
             self.running.set()
             self.release.wait(20)
@@ -112,6 +117,32 @@ def wait(test, seconds=15):
             return value
         time.sleep(.1)
     raise RuntimeError("timeout")
+
+
+def check_steer(call, tabs, before):
+    """Two updates spanning provisional stops, then automatic cleanup and continuation."""
+    job = call("run", "--async", "--task", "steer-start")
+    receipt, pane = job["receipt"], job["pane"]
+    try:
+        for current, update in [("steer-start", "steer-middle"), ("steer-middle", "steer-final")]:
+            ready, release = Model.steering[current]
+            assert ready.wait(15), current
+            state, = (s for s in call("status") if s["receipt"] == receipt)
+            assert state["status"] == "running" and state["pane"] == pane, state
+            assert call("steer", receipt, "--task", update) == dict(status="queued", receipt=receipt, pane=pane)
+            release.set()
+        assert call("wait", receipt)["status"] == "ready"
+        assert call("steer", receipt, "--task", "late", code=1)["reason"] == "not_running"
+        state, = (s for s in call("status") if s["receipt"] == receipt)
+        assert state["status"] == "done" and state["resource"] == "gone", state
+        result = call("collect", receipt)
+        assert result["result"] == "answer: steer-final!" and tabs() == before, result
+        follow = call("ask", receipt, "--task", "after-steer")
+        assert follow["result"] == "answer: after-steer!" and tabs() == before, follow
+        print("PASS: two Pi steers, same receipt, final answer, cleanup, ask", flush=True)
+    finally:
+        for _, release in Model.steering.values():
+            release.set()
 
 
 def check_recursive(call, tabs, before):
@@ -222,6 +253,7 @@ def exercise(root, url):
             assert call("run", "--task", "blocked", code=1)["reason"] == "pi_session_required"
             caller["PI_SESSION_ID"] = sid
             assert tabs() == before
+            check_steer(call, tabs, before)
             # Cancel exactly one live turn, not a sibling or a user's draft.
             stop, sibling = call("batch", "--async", "cancel-by-receipt", "not-cancelled")
             receipt, pane = stop["receipt"], stop["pane"]
@@ -231,6 +263,7 @@ def exercise(root, url):
                 assert call("cancel", receipt, cwd=agent, code=1)["status"] == "unconfirmed"
                 tern("send", pane, "text", "KEEP_DRAFT")
                 wait(lambda: "KEEP_DRAFT" in tern("capture", pane))
+                assert call("steer", receipt, "--task", "do not send", code=1)["reason"] == "draft_present"
                 assert call("cancel", receipt, code=1)["reason"] == "draft_present"
                 assert "KEEP_DRAFT" in tern("capture", pane)
                 tern("send", pane, "keys", "ctrl+u")

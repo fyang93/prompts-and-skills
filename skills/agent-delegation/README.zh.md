@@ -18,6 +18,7 @@
 - 在 Herdr 中，只有根会话能根据用户的明确请求授权其他 Harness：先用 `grant --kind claude` 登记再委派 Pi，或首次直接委派 Claude 时传 `--user-requested`。授权覆盖整条委派链，唤醒和 `ask` 后仍有效，直至撤销；不跨根会话。
 - **升级注意：** 不再读取项目或全局的 `agent-delegation.json`。旧文件不再授权，也不再限制模型。模型和用途要求由代理遵守，脚本不强制执行模型白名单或费用上限。
 - 限定在当前工作区（Herdr 的 `parent.workspace_id`）。勿注入编辑器、代点确认或重发状态不明任务，请在同一父会话与目录查 `pending`。
+- Herdr 专用标签页随代理进程退出而关闭，不退回交互式 shell。Pi 按条读取当前任务的原生记录（单条上限 16 MiB，回复正文上限 8 MiB），不限制整轮累计大小。
 - 有草稿（`draft_present`）的 Pi 标签页保留至草稿清空。
 
 ## 快速开始
@@ -70,6 +71,8 @@ flowchart LR
 - `"$DELEGATE" --help` — 查看用法。用 `run` 或 `batch` 的 `--model ID` 选模；Pi 须使用 `pi --no-extensions --list-models` 中的完整 `provider/id`。
 - `"$DELEGATE" run [--label TITLE] --task TEXT` — 派发单个任务（默认有界同步；`--async` 确认提交即返回；亦支持 `--keep`、`--thinking`）。
 - `"$DELEGATE" batch [--label TITLE] TASK ...` — 并行派发多个任务（`--async`）。
+- `"$DELEGATE" steer RECEIPT --task "补充要求"` — 给**运行中的 Pi** 追加指令，不新建回执。返回 `queued` 不等于已执行，仍用原回执查收最终回复。每次派发最多追加 64 次；有草稿、待处理消息或用户接管时拒绝。已结束则先查收再 `ask`，不要直接向窗格输入。
+- `"$DELEGATE" status` — 只读查看当前父会话、目录和工作区的待查收或保留任务。区分任务状态、回收结果（`cleanup`）和当前窗格（`resource`）；`gone` 表示已不在该工作区。不会查收、重发或关闭任务。
 - `"$DELEGATE" pending` — 核查状态不明或待查收的任务。
 - `"$DELEGATE" collect [--async] RECEIPT... [--keep]` — 查收回复；`--async` 立即查收已完成项，未完成项返回 `submitted` 不消费。查收保留 `--keep` 的 Pi 会话时仍需传 `--keep`。
 - `"$DELEGATE" wait RECEIPT...` — *（仅用于宿主后台任务）* 等待全部回执结算，不消费、不受原前台预算影响；提示后仍需 `collect --async` 核实。

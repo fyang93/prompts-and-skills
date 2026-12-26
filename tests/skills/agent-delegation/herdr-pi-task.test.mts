@@ -75,7 +75,7 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
     assert.ok(!state.read(key).delivered);
   });
 
-  const { abortPi, submit, collect } = await import('../../../skills/agent-delegation/scripts/pi-task.mts');
+  const { controlPi, submit, collect } = await import('../../../skills/agent-delegation/scripts/pi-task.mts');
   const { default: bridge } = await import('../../../skills/agent-delegation/scripts/pi-bridge.ts');
 
   for (const outcome of ['cancelled', 'user_active', 'draft_present', 'close_unconfirmed', 'completed']) {
@@ -134,7 +134,7 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
       };
       const { receipt } = await submit(host, { name: 'test', task: 'test', keep: true, native: [] },
         'workspace', { pane: 'parent', owner: 'owner', root: { agent: 'pi', id: 'root' }, cross: true }, async () => {});
-      const abort = (p: ReturnType<typeof pointer>) => abortPi(host, p);
+      const abort = (p: ReturnType<typeof pointer>) => controlPi(host, p);
       await assert.rejects(cancelReceipt(receipt, 'other', abort), /wrong_parent/);
       await assert.rejects(abort({ ...pointer(receipt), receipt: 'stale' }), /not_running/);
       const result = cancelReceipt(receipt, 'workspace', abort);
@@ -154,7 +154,7 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
   for (const [name, entries, reason, kept] of [
     ['normal', [message(stop)], undefined, false],
     ['resident', [message(stop)], undefined, true],
-    ['oversized', [message({ role: 'toolResult', content: 'x'.repeat(9 * 1024 * 1024) }), message(stop)], 'pi_turn_too_large', true],
+    ['large-tool-result', [message({ role: 'toolResult', content: 'x'.repeat(9 * 1024 * 1024) }), message(stop)], undefined, false],
     ['custom', [{ type: 'custom_message', content: 'not the answer' }, message(stop)], 'pi_custom_message', true],
     ['length', [message({ ...stop, stopReason: 'length' })], 'pi_turn_truncated', true],
     ['aborted', [message({ ...stop, stopReason: 'aborted' })], 'pi_turn_aborted', false],

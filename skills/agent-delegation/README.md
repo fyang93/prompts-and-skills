@@ -18,6 +18,7 @@ Delegate tasks to interactive coding agents in [Herdr](references/herdr.md) or [
 - In Herdr, only the root can authorize another harness on the user's explicit request. Run `grant --kind claude` before delegating to Pi, or use `--user-requested` on the first direct Claude run. Grants cover the whole delegation tree through wake and `ask` until revoked, not other root sessions.
 - **Upgrading:** Project and global `agent-delegation.json` files no longer grant access or restrict models. Agents must respect the requested model and purpose; the CLI does not enforce model allowlists or spending limits.
 - Runs stay in the caller's workspace (`parent.workspace_id` in Herdr). Never inject into editors, approve dialogs, or resubmit uncertain delivery—check `pending` from the same parent and directory.
+- A dedicated Herdr tab exits with its agent instead of returning to a shell. Pi streams its native log with a 16 MiB per-record limit and an 8 MiB reply limit, not a whole-turn cap.
 - Pi tabs with drafts (`draft_present`) stay open until cleared.
 
 ## Quick start
@@ -70,6 +71,8 @@ Use the same parent pane and working directory for receipt commands:
 - `"$DELEGATE" --help` — show usage. Select a model with `--model ID` on `run` or `batch`; Pi requires an exact `provider/id` from `pi --no-extensions --list-models`.
 - `"$DELEGATE" run [--label TITLE] --task TEXT` — delegate a task (bounded sync by default; `--async` returns once submitted; also `--keep`, `--thinking`).
 - `"$DELEGATE" batch [--label TITLE] TASK ...` — dispatch parallel tasks (`--async`).
+- `"$DELEGATE" steer RECEIPT --task "Correction"` — update a **running Pi** without starting another task. `queued` does not prove delivery; collect the final answer with the same receipt. Up to 64 updates per dispatch. Drafts, pending input and user takeover block steering. After completion, collect and use `ask`; do not type into the pane.
+- `"$DELEGATE" status` — read-only view of outstanding or retained receipts for this parent, directory and workspace. Task state, cleanup outcome and current pane observation (`resource`) are separate; `gone` means absent from this workspace. Does not collect, retry or close.
 - `"$DELEGATE" pending` — check uncertain or uncollected deliveries.
 - `"$DELEGATE" collect [--async] RECEIPT... [--keep]` — fetch replies; `--async` returns finished items immediately and leaves unfinished ones as `submitted` without consuming them. Pass `--keep` when collecting a kept Pi session.
 - `"$DELEGATE" wait RECEIPT...` — *(host background task only)* wait until all receipts settle without consuming them or applying the foreground budget. Always follow with `collect --async`.

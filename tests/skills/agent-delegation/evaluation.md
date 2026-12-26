@@ -17,4 +17,44 @@ One point each, 12 per pair. Command checks used tokenized arguments and an offl
 
 An earlier cut with unquoted TEXT placeholders scored 8 (full 9, empty 1) and failed the dispatch gate. The final cut puts --async directly on chat commands, quotes multiword arguments and omits chat/authorization examples for identified workers. Both full and condensed help missed the pending report in two of three worker answers. No worker falsely claimed completion. Small samples do not isolate the effect of any single phrase.
 
+## In-flight corrections and cleanup
+
+One command-planning scenario, three new GPT-6 Luna (low) trials per condition,
+no tools, project context, skills or extensions. Only the supplied usage differed
+among clean snapshots. Four tokenized checks: status, steer with the correction
+and original receipt, async collect, async ask. A separate GPT-6.2 Sol judge saw
+shuffled plans without conditions and scored no resend, waiting for completion,
+respecting takeover/drafts and avoiding terminal injection. Prefer the shorter
+variant unless the larger gains at least two median points out of eight.
+
+| Usage | Scores |
+|---|---|
+| Full help | 8, 8, 8 |
+| Task-specific commands and guardrails | 8, 8, 8 |
+| None | 3, 2, 3 |
+
+Keep the additions to general help to the command signatures and delivery
+boundary. This tests planning, not discovery or whether the tasks succeeded.
+
+### Lifecycle experiment
+
+Use a disposable Herdr server, real interactive Pi and the loopback model from
+`check_tern_delegation.py`. Hold the first answer until the intervention. Inspect
+the final reply, pane list and original foreground PID after collection. Against
+`b3a74d7`, the control uses Herdr's native prompt for the correction because
+there was no receipt-based operation. Direct input remains the takeover control.
+
+| Case | Control | Updated |
+|---|---|---|
+| One correction | Unverified; Pi and tab live | Corrected reply; both gone |
+| Ten 1 MiB metadata entries | Turn too large; both live | Verified reply; both gone |
+| Direct user submission | Both live | Steering refused; both live |
+| Unsent draft | Both live | Steering refused; both live |
+| Retained Pi exits after collection | Shell tab left | Tab gone |
+
+The permanent Herdr probe combines the large turn and two corrections and
+checks a continuation; Tern shares the steering probe. The tests use no
+real user transcripts. A historical receipt alone cannot authenticate an
+out-of-band correction. Do not infer that old tabs can safely be closed.
+
 Regression checks: `node --test tests/skills/agent-delegation/herdr-{models,dispatch,authorization}.test.mts`.

@@ -2,14 +2,14 @@
 // interactive agent. Terminal text is never evidence of a reply or a session.
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { digest, guardSession, parentState, sessionMarker } from './state.mts';
 import { confirmGrant, foregroundMs, type Dispatch as Delivery } from './policy.mts';
-import { ensureIntegration, herdr, herdrWithTimeout, openTab, watchFocus, type Pane } from './herdr.mts';
+import { ensureIntegration, herdr, herdrWithTimeout, launchProcess, openTab, watchFocus, type Pane } from './herdr.mts';
 import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
 import { archiveDelivered, cancelled, lifetime } from './pi-recovery.mts';
 import { agy, bounded, claudeTurn, codex, opencode, requireData, turnSuffix, type Cursor } from './transcripts.mts';
@@ -38,7 +38,7 @@ type Source = { session: string; path?: string };
 type Proof = Source & { answerHash: string; end?: number };
 type Pointer = {
   receipt: string; kind: string; model?: string; task: { hash: string; length: number };
-  target: { pane: string }; deadline: number; cleanup: 'pending' | 'closed' | 'kept' | 'unconfirmed';
+  target: { pane: string; terminal?: string }; deadline: number; cleanup: 'pending' | 'closed' | 'kept' | 'unconfirmed';
   workspace?: string; cancelled?: boolean;
   accepted?: boolean; ownerPid?: number; wake?: boolean; delivered?: boolean;
   proof?: Proof; error?: string;
@@ -138,7 +138,7 @@ export function continuation(state: Store, receipt: string, kind: string) {
   if (kind !== 'claude' && kind !== 'agy') throw Error('not_resumable');
   const key = digest(receipt);
   const p: Pointer | undefined = state.read(key) ?? state.archived(key);
-  if (!p || p.receipt !== receipt || p.kind !== kind) throw Error('receipt_unavailable');
+  if (!p || p.cleanup === 'kept' || p.receipt !== receipt || p.kind !== kind) throw Error('receipt_unavailable');
   if (!p.delivered) throw Error('reply_uncollected');
   if (p.cleanup !== 'closed' || !p.closedAt || p.error || !p.proof?.path || !p.resume ||
       !uuid.test(p.proof.session)) throw Error('not_resumable');
@@ -203,31 +203,11 @@ async function launchNative(tab: Tab, focus: Focus, job: Job, assigned: string, 
       break;
     default: throw Error('interactive_adapter_required');
   }
-  const dir = mkdtempSync('/tmp/hd-launch-');
-  try {
-    const command = [kind, ...args, task].map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
-    // Interactive Claude otherwise moves timed-out Bash commands to the background,
-    // keeping a one-shot tab alive after the answer. Leave retained sessions alone.
-    const policy = kind === 'claude' && !job.keep ? 'export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1\n' : '';
-    writeFileSync(dir + '/run', policy + 'echo $$ > ' + dir + '/pid\nexec ' + command + '\n', { mode: 0o600 });
-    if (beforeSend) await beforeSend();
-    else {
-      await confirmGrant(job, herdr, true);
-      focus.check(tab.pane);
-    }
-    try { await herdr('pane', 'run', tab.pane, '/bin/sh ' + dir + '/run'); }
-    catch (error) { if (job.prior) throw Error('submission_unconfirmed'); throw error; }
-    for (let i = 0; i < 100; i++) {
-      await sleep(50);
-      if (existsSync(dir + '/pid')) {
-        const pid = Number(readFileSync(dir + '/pid', 'utf8'));
-        if (pid > 0) return pid;
-      }
-    }
-    throw Error('agent_not_ready');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const policy = kind === 'claude' && !job.keep ? 'export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1\n' : '';
+  return launchProcess(tab.pane, [kind, ...args, task], beforeSend ?? (async () => {
+    await confirmGrant(job, herdr, true);
+    focus.check(tab.pane);
+  }), policy);
 }
 
 // Pin the shell, then the exact process group started by the one-shot script.
@@ -249,12 +229,13 @@ function owner({ pane, tab, shell, terminal }: Tab, focus: Focus, kind: string, 
     const cleanup = mode === 'cleanup';
     if (cleanup && current.focused && (!current.agent || (kind !== 'claude' && kind !== 'agy')))
       throw Error('user_active');
-    if (!current.agent && info.foreground_process_group_id === shell) {
-      if (!pid || cleanup) return;
-      throw Error('session_changed');
-    }
+    // exec replaces the shell in place. Its PID alone is never proof of an empty tab.
+    if (!pid && !current.agent && info.foreground_process_group_id === shell) return;
     if (!pid || info.foreground_process_group_id !== pid) throw Error('session_changed');
-    if (!current.agent && !cleanup) return;
+    if (!current.agent) {
+      if (cleanup) throw Error('session_changed');
+      return;
+    }
     const { agent } = await callHerdr<{ agent: Agent }>('agent', 'get', pane);
     if (agent.pane_id !== pane || agent.agent !== kind || agent.cwd !== process.cwd() ||
         !info.foreground_processes.some(p => p.name === kind) ||
@@ -354,7 +335,7 @@ export async function supervise(parent: Pane) {
     opening = true;
     const tab = await openTab(parent, job.title ?? kind + ' task ' + key.slice(0, 8), focus);
     const { pane } = tab;
-    pointer.target.pane = pane;
+    pointer.target = { pane, terminal: tab.terminal };
     state.write(key, pointer);
     verify = owner(tab, focus, kind, parent.workspace_id, job.prior ? assigned : undefined);
     await herdr('pane', 'report-metadata', pane, '--source', 'agent-delegation',
@@ -578,7 +559,7 @@ export async function supervise(parent: Pane) {
       state.archive(key);
       return;
     }
-    if (pointer.closedAt) archiveDelivered(key);
+    if (pointer.closedAt || pointer.cleanup === 'kept') archiveDelivered(key);
     if (activeWake) {
       await sleep(nativeTimings.wakeDelayMs);
       wakeIfPending(receipt, pointer.proof ? 'result' : 'unconfirmed', activeWake, () => state.read(key));

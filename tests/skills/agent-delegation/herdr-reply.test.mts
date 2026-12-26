@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { failedTurnEnd, piAnchor, piReply } from '../../../skills/agent-delegation/scripts/pi-reply.mts';
+import { failedTurnEnd, piAnchor, piReply, promptHash } from '../../../skills/agent-delegation/scripts/pi-reply.mts';
 
 import { claude } from '../../../skills/agent-delegation/scripts/transcripts.mts';
 
@@ -59,6 +59,32 @@ test('turn delivery and safe cleanup have different acceptance criteria', async 
   turn(user, stop, { type: 'model_change', provider: 'p', modelId: 'other' },
     { type: 'model_change', provider: 'p', modelId: 'm' });
   assert.equal(await piReply(path, anchor, async () => {}, 'p/m', true), 'answer');
+  const adjust = { role: 'user', content: 'amend' };
+  const second = { role: 'user', content: 'second' };
+  const final = { ...stop, content: [{ type: 'text', text: 'updated' }] };
+  const steers = ['amend', 'second'].map(promptHash);
+  const updated = () => piReply(path, anchor, async () => {}, 'p/m', false, steers);
+  const size = turn(user, stop, adjust, { ...assistant, stopReason: 'toolUse' }, second, final);
+  assert.equal(await updated(), 'updated');
+  assert.equal(await failedTurnEnd(path, anchor, true, steers), size);
+  await assert.rejects(reply(), /pi_turn_unconfirmed/);
+  for (const rows of [
+    [user, stop], [user, second, adjust, final], [user, adjust, adjust, final],
+    [user, adjust, second, adjust, final], [user, adjust, { ...second, content: 'human' }, final],
+  ]) {
+    turn(...rows);
+    await assert.rejects(updated(), /pi_turn_unconfirmed/);
+    await assert.rejects(failedTurnEnd(path, anchor, true, steers), /pi_turn_unconfirmed/);
+  }
+  turn(user, stop, adjust, second);
+  await assert.rejects(updated(), /pi_turn_unconfirmed/); // no stale provisional reply
+  turn(user, adjust, second, { ...stop, model: 'other' });
+  await assert.rejects(updated(), /pi_turn_unconfirmed/);
+  turn(user, { role: 'toolResult', content: 'x'.repeat(16 * 1024 * 1024) }, stop);
+  await assert.rejects(reply(), /pi_record_too_large/);
+  await assert.rejects(failedTurnEnd(path, anchor), /pi_record_too_large/);
+  turn(user, { ...stop, content: [{ type: 'text', text: 'x'.repeat(8 * 1024 * 1024 + 1) }] });
+  await assert.rejects(reply(), /pi_reply_too_large/);
   turn(user, error, retry, stop);
   assert.equal(await reply(), 'answer');
 

@@ -4,11 +4,12 @@ import { rmdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createServer, type Socket } from 'node:net';
 import { createInterface } from 'node:readline';
+import { promptHash } from './pi-reply.mts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 
 export default function delegation(pi: ExtensionAPI) {
   pi.registerFlag('delegation-socket', { type: 'string', description: 'Private delegation channel' });
-  let turn: { client: Socket; receipt: string; cancelling?: boolean; userActive?: boolean } | undefined;
+  let turn: { client: Socket; receipt: string; steers: number; cancelling?: boolean; userActive?: boolean } | undefined;
   pi.on('input', event => {
     if (turn && event.source !== 'extension') turn.userActive = true;
   });
@@ -25,13 +26,22 @@ export default function delegation(pi: ExtensionAPI) {
         thinking: pi.getThinkingLevel() }) + '\n');
       lines.on('line', line => {
         try {
-          const { size, task, model, thinking, close, receipt, cancel } = JSON.parse(line);
-          if (cancel) {
-            // A kept pane can serve many turns. Match this exact dispatch,
-            // not just the session, and refuse user input or queued work.
-            if (!turn || turn.receipt !== cancel || ctx.isIdle()) return client.end('not_running\n');
+          const { size, task, model, thinking, close, receipt, cancel, steer } = JSON.parse(line);
+          if (cancel || steer) {
+            // Commands are scoped to the exact live dispatch, never just a tab.
+            if (!turn || turn.receipt !== (cancel || steer) || ctx.isIdle()) return client.end('not_running\n');
             if (turn.userActive || ctx.hasPendingMessages()) return client.end('user_active\n');
             if (ctx.ui.getEditorText()) return client.end('draft_present\n');
+            if (steer) {
+              if (turn.cancelling || turn.client.destroyed) return client.end('not_running\n');
+              if (typeof task !== 'string' || !task.trim() || turn.steers >= 64) return client.end('steer_limit\n');
+              // The owner observes these digests in queue order, before settlement.
+              // Only the matching sequence in the native log proves delivery.
+              turn.steers++;
+              turn.client.write('steer:' + promptHash(task) + '\n');
+              pi.sendUserMessage(task, { deliverAs: 'steer' });
+              return client.end('queued\n');
+            }
             if (!turn.cancelling) {
               turn.cancelling = true;
               ctx.abort();
@@ -51,7 +61,7 @@ export default function delegation(pi: ExtensionAPI) {
               (thinking && pi.getThinkingLevel() !== thinking) ||
               (model && ctx.model?.provider + '/' + ctx.model?.id !== model)) throw Error();
           if (!receipt) throw Error();
-          turn = { client, receipt };
+          turn = { client, receipt, steers: 0 };
           pi.sendUserMessage(task);
         } catch {
           if (turn?.client === client) turn = undefined;
@@ -74,7 +84,7 @@ export default function delegation(pi: ExtensionAPI) {
   pi.on('agent_settled', event => {
     if (!turn) return;
     let outcome = 'settled';
-    if (turn.cancelling && turn.userActive) outcome = 'user_active';
+    if (turn.userActive) outcome = 'user_active';
     else if (turn.cancelling && event.aborted) outcome = 'cancelled';
     turn.client.write(outcome + '\n');
     turn = undefined;
