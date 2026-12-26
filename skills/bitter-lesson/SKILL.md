@@ -1,14 +1,8 @@
 ---
 name: bitter-lesson
-description: Apply the Bitter Lesson throughout project work. Respect user-defined goals and constraints, discover solutions autonomously, and evaluate outcomes through evidence.
+description: Define or update project goals (GOAL.md), evaluate proposed solutions and verify recurring requirements.
 ---
 
-Use the project-root `GOAL.md` when present; otherwise use the goal stated by the user. Create or revise it only when asked, following [references/goal.md](references/goal.md). Preserve unrelated goals. If the request is goal-only, stop there.
+Use the user's goal and any existing GOAL.md. Treat suggestions as hypotheses, not constraints. Test uncertain choices against alternatives; respect informed decisions. For repeatable checks, demonstrate rejection of a plausible failure and acceptance of a different valid solution.
 
-Treat suggestions as hypotheses unless explicitly required. Challenge them with evidence when they undermine the goal. If requirements conflict, ask which should change rather than silently choosing. Respect informed user decisions. Revisit them only when new evidence or conflicting constraints warrant it.
-
-Choose the approach within the authorized scope and budget. Favor discovery through search, experimentation and learning over hand-coded exceptions. Compare uncertain choices with simple alternatives. Seek counterexamples. Stop exploring when further evidence is unlikely to change the decision. Still verify the outcome.
-
-For recurring, measurable requirements, use or add repeatable checks of actual outcomes. Show they reject plausible failures and accept different valid approaches. Never weaken the goal or its checks to fit a result.
-
-Report consequential evidence and remaining uncertainty.
+Edit goals only on request. Keep outcomes, firm constraints and observable success, not implementation plans. Follow existing structure; for new projects use GOAL.md, indexing independent goals under .goals/<group>/<name>.md. Preserve unrelated goals, ask about conflicts, and stop on goal-only requests.
