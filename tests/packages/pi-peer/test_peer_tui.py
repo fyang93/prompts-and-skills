@@ -160,7 +160,11 @@ class PeerTerminal(unittest.TestCase):
         (self.home / "service/status.txt").write_text("running-42")
         b.submit("receiver-context", "fixture-response")
         a.submit("asker-context", "fixture-response")
-        a.submit("问问 main 现在还有正在运行的任务吗？", "reported-status-from-main: running-42")
+        output = a.submit("问问 main 现在还有正在运行的任务吗？", "reported-status-from-main: running-42")
+        self.assertIn("[peer] → main · ask", output)
+        self.assertIn("[peer] ← main · reply", output)
+        self.assertNotIn("Report to the local user", output)
+        self.assertNotIn('"thread":', output)
         time.sleep(1.2)
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("main",)])
         self.assertEqual(self.rows("SELECT fromName,state,answer FROM mail"),
@@ -174,6 +178,22 @@ class PeerTerminal(unittest.TestCase):
         self.assertNotIn("receiver-context", str(self.requests[-1]))
         self.assertIn("running-42", str(self.requests[5]["messages"][-1]))
         self.assertEqual(self.requests[5]["messages"][-1]["role"], "tool")
+
+    def test_replay_uses_recorded_recipient_without_resending(self):
+        a = Terminal(self, "origin")
+        b = Terminal(self, "service", "--peer-name", "main")
+        os.write(b.master, b"draft")
+        b.wait("draft")
+        a.send(self, "main", "recorded-message")
+        a.stop()
+        b.stop()
+        resumed = Terminal(self, "origin", "--session", a.path)
+        screen = resumed.ready
+        if "[peer] → main · ask" not in screen:
+            screen += resumed.wait("[peer] → main · ask")
+        self.assertIn("recorded-message", screen)
+        self.assertNotIn("delivered · thread", screen)
+        self.assertEqual(len(self.requests), 2)
 
     def test_batches_are_single_real_inputs_and_separate_replies(self):
         a, b = Terminal(self, "one"), Terminal(self, "two")

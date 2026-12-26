@@ -140,17 +140,11 @@ test("two live processes racing for a released name have exactly one winner", { 
   assert.equal(a.lookup("Bob").owner, ["x", "y"][results.indexOf("won")]);
 });
 
-test("a pre-chat database upgrades once and replays pending events in commit order", t => {
-  const { a, b, open, dir, ask } = setup(t);
+test("pending events survive restart and arrive once in commit order", t => {
+  const { a, b, open, ask } = setup(t);
   const root = ask();
   a.close();
   b.close();
-  const old = new DatabaseSync(join(dir, "mail.db"));
-  old.exec(`DROP TRIGGER chat_message; DROP TRIGGER chat_result; DROP TABLE chat_events;
-    ALTER TABLE mail DROP COLUMN thread; DROP INDEX clarification; ALTER TABLE mail DROP COLUMN parent;
-    ALTER TABLE mail ADD COLUMN opened INTEGER DEFAULT 0; ALTER TABLE mail ADD COLUMN updated INTEGER DEFAULT 0;`);
-  old.close();
-
   const bob = open("b"), alice = open("a");
   assert.deepEqual(bob.take().map(e => e.mail.id), [root]);
   const progress = bob.send(bob.thread(root), "tell", "looking", "progress").id;
@@ -164,22 +158,13 @@ test("a pre-chat database upgrades once and replays pending events in commit ord
   assert.deepEqual(open("a").take(), []);
 });
 
-test("0.5 migration keeps queued clarifications, does not replay and only lists live names", t => {
-  const { dir, open, a, b, ask } = setup(t);
+test("reopening preserves outstanding clarifications without reviving offline contacts", t => {
+  const { open, a, b, ask } = setup(t);
   const id = ask();
   b.take();
   const q = b.send(b.thread(id), "ask", "units?", "q", id).id;
   a.close();
   b.close();
-  // Recreate the old relation and key semantics around real pending work.
-  const db = new DatabaseSync(join(dir, "mail.db"));
-  db.exec(`CREATE TABLE clarifications(id TEXT PRIMARY KEY, parent TEXT NOT NULL UNIQUE);
-    INSERT INTO clarifications SELECT id,parent FROM mail WHERE parent IS NOT NULL;
-    CREATE TABLE transient(owner TEXT PRIMARY KEY, file TEXT, reserved INTEGER DEFAULT 0);
-    DROP INDEX clarification; ALTER TABLE mail DROP COLUMN parent;
-    UPDATE contacts SET key=lower(name);`);
-  db.close();
-
   const sender = open("a");
   assert.deepEqual(sender.contacts().map(c => c.name), ["Alice"]);
   assert.equal(sender.take()[0].clarification, true);

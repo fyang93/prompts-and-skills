@@ -6,6 +6,8 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import peer from "../../../packages/pi-peer/extensions/index.ts";
 
+const theme = { fg: (_, s) => s, bold: s => s };
+const lines = view => view.render(500).map(line => line.trimEnd()).join("\n");
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // Real extension and SQLite. Model output and Pi input events are under test control.
@@ -45,6 +47,8 @@ async function setup(t) {
       try { return db.prepare("SELECT * FROM mail WHERE id=?").get(id); }
       finally { db.close(); }
     };
+    s.display = (message = s.turns.at(-1), expanded = false) =>
+      lines(s.render(message, { expanded, outputPad: 0 }, theme));
     s.start = message => s.emit("message_start", { message });
     s.finish = (text = "done", stopReason = "stop", extra = []) => {
       const message = { role: "assistant", stopReason, content: [{ type: "text", text }, ...extra] };
@@ -56,7 +60,7 @@ async function setup(t) {
     s.rows = () => s.turns.at(-1).content.split("\n").slice(1).map(line => JSON.parse(line));
     const on = (name, fn) => { events[name] = fn; };
     const api = { on, events: { on }, registerMessageRenderer(_, render) { s.render = render; }, registerFlag() {}, getFlag: () => s.flag,
-      registerTool: value => { tool = value; },
+      registerTool: value => { s.definition = tool = value; },
       sendMessage(input, options) {
         assert.equal(input.display, true);
         assert.deepEqual(options, { triggerTurn: true, deliverAs: "followUp" });
@@ -151,6 +155,14 @@ test("3 + 2 across senders and drafts: no splits, broadcasts, stale carryover or
   await tick();
   assert.deepEqual(b.rows().map(r => r.text), ["first", "second", "third"]);
   const first = b.rows();
+  assert.equal(b.display(), `[peer] ← ${first[0].from} · ask
+first
+
+[peer] ← Carol · tell
+second
+
+[peer] ← ${first[2].from} · ask
+third`);
   await a.tool({ op: "ask", name: "main", text: "fourth" });
   const newer = (await c.tool({ op: "tell", name: "main", text: "fifth" })).split(" ")[0];
   await tick();
@@ -225,15 +237,64 @@ test("a clarification can still be answered manually after interruption", async 
   await assert.rejects(a.tool({ op: "reply", id, text: "duplicate" }), /Not an open/);
 });
 
-test("display is the exact model input, including Markdown and escapes", async t => {
+test("peer view keeps literal bodies, with routing and full input only on expansion", async t => {
   const { a, b, tick } = await setup(t);
   const body = 'check "__init__.py" and C:\\tmp *x*\n脚本';
   await a.tool({ op: "tell", name: "main", text: body });
   await tick();
   const [message] = b.turns;
-  const rendered = b.render(message).render(500).map(line => line.trim()).join("\n");
-  assert.equal(rendered, message.content);
+  assert.equal(b.display(), "[peer] ← " + b.rows()[0].from + " · tell\n" + body);
+  assert.equal(b.display(message, true), message.content);
   assert.equal(b.rows()[0].text, body);
+  b.finish("收到");
+  await tick();
+  assert.equal(a.display(), "[peer] ← main · reply\n收到");
+  assert.equal(a.display({ content: "[peer] old\nnot json" }), "[peer] old\nnot json");
+  assert.equal(a.display({ content: [{ type: "text", text: a.turns.at(-1).content }] }), "[peer] ← main · reply\n收到");
+  assert.equal(a.display({ content: "\x1b[31mred\x1b[0m" }), "red");
+});
+
+function render(s, args, result, expanded = false, isError = false, isPartial = false) {
+  // Pi shares state between the two render slots, but not the context object.
+  const context = { args, state: {}, outputPad: 0, expanded, isError, isPartial };
+  const header = s.definition.renderCall(args, theme, { ...context });
+  if (!result) return lines(header);
+  const body = s.definition.renderResult(result, context, theme, { ...context });
+  return [lines(header), lines(body)].filter(Boolean).join("\n");
+}
+
+test("outgoing view shows the actual destination, not a delivery receipt; errors stay visible", async t => {
+  const { a, b, tick } = await setup(t);
+  const ask = { op: "ask", name: "MAIN", text: "请回复收到" };
+  const sent = await a.definition.execute("send", ask);
+  assert.equal(render(a, ask, sent), "[peer] → main · ask\n请回复收到");
+  assert.match(render(a, ask, sent, true), /delivered · thread/);
+  await tick();
+  const [{ from, replyTo }] = b.rows();
+  const reply = { op: "reply", id: replyTo, text: "收到" };
+  const result = await b.definition.execute("reply", reply);
+  assert.equal(render(b, reply, result), "[peer] → " + from + " · reply\n收到");
+  assert.equal(render(a, ask, { content: [{ type: "text", text: "offline" }] }, false, true),
+    "[peer] · ask\noffline");
+});
+
+test("the UI never infers delivery or the recipient from tool output text", async t => {
+  const { a } = await setup(t);
+  const receipt = "Message answered → Alice#12345678";
+  const result = { details: {}, content: [{ type: "text", text: receipt }] };
+  assert.equal(render(a, { op: "reply", text: "hi" }, result), "[peer] · reply\n" + receipt);
+  assert.equal(render(a, { op: "list" }, result), "[peer] · list\n" + receipt);
+});
+
+test("outgoing calls remain visible before a result and if the result never arrives", async t => {
+  const { a } = await setup(t);
+  for (const op of ["ask", "tell", "reply"]) {
+    const args = { op, text: "hello" };
+    for (const partial of [true, false]) {
+      assert.equal(render(a, args, undefined, false, false, partial), "[peer] · " + op);
+      assert.match(render(a, args, undefined, true, false, partial), /hello/);
+    }
+  }
 });
 
 test("a queued managed input after local work binds its own one-use return address", async t => {
