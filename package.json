@@ -1,6 +1,6 @@
 {
   "name": "pibuff",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Give your Pi a buff. Pick and install skills, prompts and extensions from pi-buff.",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -11,15 +11,8 @@
     "pibuff": "cli/pibuff.mjs"
   },
   "files": [
-    "cli",
-    ".gitmodules",
-    "README.zh.md",
-    "assets/*.svg",
-    "assets/*.png",
-    "skills",
-    "!skills/**/__pycache__",
-    "!skills/**/*.pyc",
-    "prompts/**/*.md"
+    "cli/*.mjs",
+    "assets/pi-buff.svg"
   ],
   "scripts": {
     "test": "node --test tests/cli/*.test.mjs"

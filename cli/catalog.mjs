@@ -24,7 +24,7 @@ function readEntries(dir) {
   }
 }
 
-export function discoverResources(base = root) {
+export function discoverResources(base) {
   const items = [];
   const repoUrl = readRepositoryUrl(base);
   const skillsDir = resolve(base, "skills");
@@ -54,8 +54,8 @@ export function discoverResources(base = root) {
   }
   visitPrompts(resolve(base, "prompts"));
 
-  // Ship the kit's .gitmodules: no checkout or Git executable needed to browse.
-  const modules = readFileSync(resolve(base, ".gitmodules"), "utf8");
+  const modulesFile = resolve(base, ".gitmodules");
+  const modules = inspect(modulesFile) ? readFileSync(modulesFile, "utf8") : "";
   for (const section of modules.split(/^\s*\[/m)) {
     if (!/^submodule\s+"/i.test(section)) continue;
     const fields = Object.fromEntries(Array.from(
@@ -72,8 +72,6 @@ export function discoverResources(base = root) {
   const kindOrder = ["skills", "prompts", "packages"];
   return items.sort((a, b) => kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind) || a.name.localeCompare(b.name, "en"));
 }
-
-export const resources = discoverResources();
 
 function readRepositoryUrl(base = root) {
   try {
@@ -94,8 +92,8 @@ function defaultCacheDir(url) {
   return join(base, "pibuff", "catalog", key);
 }
 
-function cachedClone(url, target) {
-  if (!inspect(target)) return false;
+function cachedHead(url, target) {
+  if (!inspect(target)) return;
   // Never reset or clean a parent repository, a foreign checkout, or a dirty cache.
   if (!inspect(join(target, ".git"))?.isDirectory() ||
       realpathSync(git(target, "rev-parse", "--show-toplevel")) !== realpathSync(target) ||
@@ -103,64 +101,58 @@ function cachedClone(url, target) {
       git(target, "status", "--porcelain", "--ignored", "--untracked-files=normal")) {
     throw new Error("Unrecognized or modified catalog cache");
   }
-  return true;
+  return git(target, "rev-parse", "--verify", "HEAD");
 }
 
-async function refreshClone(url, target, cached) {
-  if (cached) {
+async function refreshClone(url, target, head) {
+  if (head) {
     try {
-      const head = git(target, "rev-parse", "--verify", "HEAD");
       const [tip] = (await gitAsync(target, ["ls-remote", url, "HEAD"])).trim().split(/\s+/);
       if (tip && /^[a-f0-9]{40,64}$/.test(tip) && tip === head) return;
     } catch {
-      // Fall through to fetch so offline/error behavior matches existing fallback.
+      // A failed tip lookup does not rule out a successful fetch.
     }
     await gitAsync(target, ["fetch", "--depth", "1", "--no-tags", "--no-recurse-submodules", url, "HEAD"]);
     await gitAsync(target, ["checkout", "--detach", "--quiet", "--no-overwrite-ignore", "FETCH_HEAD"]);
     return;
   }
-  // Missing Git should fall back without creating a cache directory.
+  // Fail before creating a cache directory if Git is missing.
   git(root, "--version");
   const parent = dirname(target);
   mkdirSync(parent, { recursive: true });
   const stage = mkdtempSync(join(parent, ".pibuff-catalog-"));
   try {
-    git(parent, "clone", "--depth", "1", "--single-branch", "--no-tags", "--no-recurse-submodules", url, stage);
+    git(parent, "clone", "--quiet", "--depth", "1", "--single-branch", "--no-tags", "--no-recurse-submodules", url, stage);
+    // Git can report a successful clone without checking out a commit.
+    git(stage, "rev-parse", "--verify", "HEAD");
     renameSync(stage, target);
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }
 }
 
-export async function loadCatalog({ base = root, url = readRepositoryUrl(base), cacheDir, onCached } = {}) {
-  if (!url) return { dir: base, source: "local", resources: discoverResources(base) };
+export async function loadCatalog({ url = readRepositoryUrl(), cacheDir, onCached } = {}) {
+  if (!url) throw new Error("Missing or invalid catalog repository in package.json.");
   const target = cacheDir ?? defaultCacheDir(url);
-  let cached = false;
+  let warning;
   try {
-    cached = cachedClone(url, target);
-    if (cached && onCached) {
+    const head = cachedHead(url, target);
+    if (head && onCached) {
       // A stale catalog or selector must never prevent the authoritative refresh.
       try { onCached(discoverResources(target)); } catch {}
     }
-    await refreshClone(url, target, cached);
-    return { dir: target, source: "upstream", resources: discoverResources(target) };
-  } catch (error) {
-    const reason = (error.stderr || error.message || "git failed").toString().trim().split("\n")[0];
     try {
-      if (!cached) throw error;
-      return {
-        dir: target,
-        source: "cache",
-        warning: `could not refresh upstream catalog (${reason}); using cached catalog.`,
-        resources: discoverResources(target),
-      };
-    } catch {
-      return {
-        dir: base,
-        source: "local",
-        warning: `could not refresh upstream catalog (${reason}); using bundled catalog.`,
-        resources: discoverResources(base),
-      };
+      await refreshClone(url, target, head);
+    } catch (error) {
+      if (!head || !cachedHead(url, target)) throw error;
+      warning = `could not refresh upstream catalog (${gitReason(error)}); using cached catalog.`;
     }
+    return { dir: target, source: warning ? "cache" : "upstream", warning, resources: discoverResources(target) };
+  } catch (error) {
+    throw new Error(`Cannot load upstream catalog; no usable cache: ${gitReason(error)}`, { cause: error });
   }
+}
+
+function gitReason(error) {
+  return (error.stderr || error.message).trim().split("\n")[0];
 }

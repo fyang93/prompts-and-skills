@@ -1,8 +1,6 @@
-import { resources } from "./catalog.mjs";
-
 const kinds = new Map([["--skill", "skills"], ["--prompt", "prompts"], ["--package", "packages"]]);
 
-export function formatHelp(catalog = resources) {
+export function formatHelp(catalog) {
   return `Usage: pibuff [check | update] [options]
 
   check               Report installed resources and available updates (read-only)
@@ -20,20 +18,18 @@ Without a command, toggle resources or use selectors to install only.
 Check and update default to all installed resources in both scopes (Project and Global).
 Without a terminal, add -y for update, and specify scope and resources for installs.
 Quote '*' to select a whole category. Omitted steps are interactive.
-Example: pibuff --skill transcribe agent-link --prompt sharpen --project -y
+Example: pibuff check --skill '*' --project
 
 ${Array.from(kinds, ([flag, kind]) =>
   flag + " " + catalog.filter(r => r.kind === kind).map(r => r.name).join(", ")
 ).join("\n")}`;
 }
 
-export const help = formatHelp(resources);
-
 export function updateCommand(args) {
   return ["check", "update"].includes(args[0]) ? args[0] : undefined;
 }
 
-export function parseOptions(args, catalog = resources) {
+export function parseOptions(args, catalog) {
   const command = updateCommand(args);
   const chosen = new Set();
   let scope, all = false, yes = false;

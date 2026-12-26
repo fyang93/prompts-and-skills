@@ -25,17 +25,18 @@ function fixture(t) {
   const home = join(root, "home");
   const global = join(home, "agent");
   const kit = join(root, "kit");
+  const catalog = join(root, "catalog");
   const upstream = join(root, "upstream");
   const settings = join(cwd, ".pi/settings.json");
   const checkout = join(cwd, ".pi/git", repo);
   const skill = join(cwd, ".agents/skills/demo/SKILL.md");
   const prompt = join(cwd, ".pi/prompts/demo.md");
   const env = {
-    ...process.env, HOME: home, PI_CODING_AGENT_DIR: global, XDG_STATE_HOME: "",
+    ...process.env, HOME: home, PI_CODING_AGENT_DIR: global, XDG_STATE_HOME: "", XDG_CACHE_HOME: join(root, "cache"),
     GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "gitconfig"),
   };
   const bin = join(root, "bin");
-  installFakeNpx(bin, { sourceRoot: kit });
+  installFakeNpx(bin, { sourceRoot: catalog });
   env.PATH = bin + ":" + env.PATH;
   env.PI_LOG = join(root, "pi.log");
   // Like Pi, update matches both scopes unless the other one is hidden.
@@ -55,7 +56,7 @@ for dir in "$PI_CODING_AGENT_DIR" .pi; do
 done
 echo "Pi result"
 `, { mode: 0o755 });
-  env.FAKE_NPX_SOURCE = kit;
+  env.FAKE_NPX_SOURCE = catalog;
   const git = (dir, ...args) => execFileSync("git", ["-C", dir, ...args], { env, encoding: "utf8" }).trim();
   function run(...args) {
     const result = spawnSync(process.execPath, [join(kit, "cli/pibuff.mjs"), ...args], {
@@ -69,10 +70,12 @@ echo "Pi result"
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;
   }
-  for (const dir of [cwd, home, upstream, join(kit, "skills/demo"), join(kit, "prompts")]) mkdirSync(dir, { recursive: true });
+  for (const dir of [cwd, home, upstream, join(catalog, "skills/demo"), join(catalog, "prompts")]) mkdirSync(dir, { recursive: true });
   cpSync("cli", join(kit, "cli"), { recursive: true });
   symlinkSync(resolve("node_modules"), join(kit, "node_modules"), "dir");
-  writeFileSync(join(kit, ".gitmodules"), `[submodule "demo"]
+  writeFileSync(join(kit, "package.json"), JSON.stringify({ repository: pathToFileURL(catalog).href }));
+  git(catalog, "init", "-q", "-b", "main");
+  writeFileSync(join(catalog, ".gitmodules"), `[submodule "demo"]
 path = packages/demo
 url = https://${repo}.git
 `);
@@ -80,38 +83,31 @@ url = https://${repo}.git
   git(root, "config", "--global", "user.name", "Test");
   git(root, "config", "--global", "url." + upstream + ".insteadOf", "https://" + repo);
   git(upstream, "init", "-q", "-b", "main");
-  function publish(version) {
-    writeFileSync(join(kit, "skills/demo/SKILL.md"), version);
-    writeFileSync(join(kit, "prompts/demo.md"), version);
+  function publish(modules) {
+    if (modules !== undefined) writeFileSync(join(catalog, ".gitmodules"), modules);
+    git(catalog, "add", ".");
+    git(catalog, "commit", "-qm", "catalog");
+  }
+  function release(version) {
+    writeFileSync(join(catalog, "skills/demo/SKILL.md"), version);
+    writeFileSync(join(catalog, "prompts/demo.md"), version);
+    publish();
     writeFileSync(join(upstream, "index.js"), version);
     git(upstream, "add", ".");
     git(upstream, "commit", "-qm", version);
   }
-  publish("old");
+  release("old");
   ok("--project", "--skill", "demo", "--prompt", "*", "-y");
   git(cwd, "clone", "-q", "https://" + repo, checkout);
   writeFileSync(settings, JSON.stringify({ theme: "dark", packages: [{ source, skills: [] }] }));
-  publish("new");
-  return { cwd, home, global, kit, checkout, settings, skill, prompt, git, run, ok, upstream, env };
+  release("new");
+  return { cwd, home, global, catalog, publish, checkout, settings, skill, prompt, git, run, ok, upstream, env };
 }
 
-// Give the CLI a real, local catalog remote, separate from the extension remote.
 function cachedFixture(t) {
   const ctx = fixture(t);
-  const { kit, env, git, ok } = ctx;
-  const root = dirname(kit);
-  const catalog = join(root, "catalog");
-  env.XDG_CACHE_HOME = join(root, "cache");
-  mkdirSync(catalog);
-  cpSync(join(kit, "prompts"), join(catalog, "prompts"), { recursive: true });
-  git(catalog, "init", "-q", "-b", "main");
-  writeFileSync(join(kit, "package.json"), JSON.stringify({ repository: pathToFileURL(catalog).href }));
-  function publish(modules) {
-    writeFileSync(join(catalog, ".gitmodules"), modules);
-    git(catalog, "add", ".");
-    git(catalog, "commit", "-qm", "catalog");
-  }
-  publish(readFileSync(join(kit, ".gitmodules"), "utf8"));
+  const { catalog, env, ok } = ctx;
+  const root = dirname(catalog);
   ok("--help"); // Populate the clean cache.
 
   env.PROBES = join(root, "probes");
@@ -143,7 +139,7 @@ exec git "$@"
   function probes() {
     return existsSync(env.PROBES) ? readFileSync(env.PROBES, "utf8").trim().split("\n") : [];
   }
-  return { ...ctx, catalog, publish, probes };
+  return { ...ctx, probes };
 }
 
 test("catalog refresh overlaps a single extension lookup shared by scopes with different HEADs", t => {
@@ -381,13 +377,13 @@ test("Pi failures propagate without a fallback writer or blocking other updates"
 });
 
 test("bad arguments fail without changes; selected prompts update directly without a lockfile", async t => {
-  const { cwd, home, kit, prompt, run } = fixture(t);
+  const { cwd, home, catalog, prompt, run } = fixture(t);
   const before = snapshot(cwd);
   for (const args of [["update"], ["update", "--project"], ["update", "--global"], ["check", "--project", "--skill", "missing"], ["check", "-p", "-g"]]) {
     assert.equal(run(...args).status, 1, args.join(" "));
   }
   assert.deepEqual(snapshot(cwd), before);
-  const item = { kind: "prompts", name: "demo", source: join(kit, "prompts/demo.md") };
+  const item = { kind: "prompts", name: "demo", source: join(catalog, "prompts/demo.md") };
   const [scope] = installationScopes(cwd, home);
   const plan = await checkUpdate(item, scope);
   assert.equal(await update(item, scope, plan), "updated");
@@ -396,10 +392,11 @@ test("bad arguments fail without changes; selected prompts update directly witho
 });
 
 test("removed upstream skills are reported, skipped on update and shown in the picker", t => {
-  const { cwd, home, kit, ok, skill, prompt } = fixture(t);
-  // Remove both from kit catalog so they are orphaned in the installation.
-  rmSync(join(kit, "skills/demo"), { recursive: true });
-  rmSync(join(kit, "prompts/demo.md"));
+  const { cwd, home, catalog, publish, ok, skill, prompt } = fixture(t);
+  // Remove both from the catalog so they are orphaned in the installation.
+  rmSync(join(catalog, "skills/demo"), { recursive: true });
+  rmSync(join(catalog, "prompts/demo.md"));
+  publish();
   // Also add an unrelated prompt; without a prompt lockfile it is never tracked.
   const unrelated = join(cwd, ".pi/prompts/personal.md");
   writeFileSync(unrelated, "mine");
@@ -428,9 +425,9 @@ test("removed upstream skills are reported, skipped on update and shown in the p
 });
 
 test("explicit prompt updates replace local edits without hard links", async t => {
-  const { cwd, home, kit, prompt } = fixture(t);
+  const { cwd, home, catalog, prompt } = fixture(t);
   const [scope] = installationScopes(cwd, home);
-  const item = { kind: "prompts", name: "demo", source: join(kit, "prompts/demo.md") };
+  const item = { kind: "prompts", name: "demo", source: join(catalog, "prompts/demo.md") };
   const plan = await checkUpdate(item, scope);
   writeFileSync(prompt, "local draft");
   const hook = t.mock.method(fs, "linkSync", () => { throw new Error("links unsupported"); });
@@ -445,7 +442,7 @@ test("explicit prompt updates replace local edits without hard links", async t =
 });
 
 test("skills resolves tracked refs, even when the default branch has different updates", t => {
-  const { cwd, home, kit, skill, env, ok } = fixture(t);
+  const { cwd, home, catalog, publish, skill, env, ok } = fixture(t);
   const [scope] = installationScopes(cwd, home);
   const lock = JSON.parse(readFileSync(scope.lock));
   const tracked = join(home, "tracked/skills/demo");
@@ -459,7 +456,8 @@ test("skills resolves tracked refs, even when the default branch has different u
   assert.deepEqual(snapshot(cwd), before);
 
   // The default branch matches the installed version; the selected ref moved.
-  writeFileSync(join(kit, "skills/demo/SKILL.md"), "old");
+  writeFileSync(join(catalog, "skills/demo/SKILL.md"), "old");
+  publish();
   lock.skills.demo.ref = "feature/demo";
   writeFileSync(scope.lock, JSON.stringify(lock));
   writeFileSync(join(tracked, "SKILL.md"), "branch update");
@@ -471,9 +469,9 @@ test("skills resolves tracked refs, even when the default branch has different u
 });
 
 test("skills owns the installed version when the catalog snapshot differs", t => {
-  const { home, kit, skill, env, ok } = fixture(t);
+  const { home, catalog, skill, env, ok } = fixture(t);
   const moved = join(home, "moved");
-  cpSync(join(kit, "skills"), join(moved, "skills"), { recursive: true });
+  cpSync(join(catalog, "skills"), join(moved, "skills"), { recursive: true });
   writeFileSync(join(moved, "skills/demo/SKILL.md"), "newer");
   env.FAKE_NPX_SOURCE = moved;
   assert.match(ok("update", "-p", "--skill", "demo", "-y"), /skills\/demo — updated$/m);
@@ -483,9 +481,9 @@ test("skills owns the installed version when the catalog snapshot differs", t =>
 });
 
 test("a refresh during copying cannot publish bytes different from the confirmed prompt", async t => {
-  const { cwd, home, kit, prompt } = fixture(t);
+  const { cwd, home, catalog, prompt } = fixture(t);
   const [scope] = installationScopes(cwd, home);
-  const item = { kind: "prompts", name: "demo", source: join(kit, "prompts/demo.md") };
+  const item = { kind: "prompts", name: "demo", source: join(catalog, "prompts/demo.md") };
   const plan = await checkUpdate(item, scope);
   const copy = fs.copyFileSync;
   const hook = t.mock.method(fs, "copyFileSync", (source, ...args) => {
@@ -503,9 +501,9 @@ test("a refresh during copying cannot publish bytes different from the confirmed
 });
 
 test("prompt updates skip a changed upstream source after confirmation", async t => {
-  const { cwd, home, kit, prompt } = fixture(t);
+  const { cwd, home, catalog, prompt } = fixture(t);
   const [scope] = installationScopes(cwd, home);
-  const promptItem = { kind: "prompts", name: "demo", source: join(kit, "prompts/demo.md") };
+  const promptItem = { kind: "prompts", name: "demo", source: join(catalog, "prompts/demo.md") };
   const promptPlan = await checkUpdate(promptItem, scope);
   assert.match(promptPlan.targetHash, /^[a-f0-9]{64}$/);
 

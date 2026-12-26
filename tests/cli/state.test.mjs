@@ -6,10 +6,16 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { resources } from "../../cli/catalog.mjs";
 import { install, installation, installationScopes, uninstall } from "../../cli/install.mjs";
 import { changes, picker, resourceLabel } from "../../cli/ui.mjs";
 import { installFakeNpx } from "./fake-npx.mjs";
+
+function samplePrompt(project) {
+  mkdirSync(project);
+  const source = join(project, "sample.md");
+  writeFileSync(source, "sample");
+  return { kind: "prompts", name: "sharpen", source, description: "sample" };
+}
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "pibuff-state-"));
@@ -149,7 +155,7 @@ test("skill discovery descends into categories but stops at a parent SKILL.md", 
 
 test("local package references use the checkout origin, never its name alone", async t => {
   const { project, scopes, local, global } = fixture(t);
-  const item = resources.find(item => item.name === "pi-search");
+  const item = { kind: "packages", name: "pi-search", source: "git:github.com/norepfy/pi-search", description: "search" };
   const cwd = join(project, "packages/pi-search");
   mkdirSync(cwd, { recursive: true });
   mkdirSync(local.dir);
@@ -179,9 +185,11 @@ test("local package references use the checkout origin, never its name alone", a
 
 test("configured prompt directories preselect nested templates without installing duplicate files", async t => {
   const { project, local, global, scopes } = fixture(t);
-  const prompts = resources.filter(item => item.kind === "prompts");
+  const item = samplePrompt(project);
+  const prompts = [item];
+  const path = join(project, "prompts/poteto/sharpen.md");
   mkdirSync(local.dir, { recursive: true });
-  cpSync("prompts", join(project, "prompts"), { recursive: true });
+  cpSync(item.source, path);
   writeFileSync(join(local.dir, "settings.json"), '{"prompts":["../prompts"]}');
   const localList = picker(prompts, scopes, local);
   assert.deepEqual(localList.initialValues, []);
@@ -189,8 +197,6 @@ test("configured prompt directories preselect nested templates without installin
   const globalList = picker(prompts, scopes, global);
   assert.deepEqual(globalList.initialValues, []);
   assert.ok(globalList.options.Prompts.every(opt => opt.tinted));
-  const item = prompts.find(item => item.name === "sharpen");
-  const path = join(project, "prompts/poteto/sharpen.md");
   assert.equal(installation(item, local).path, path);
   assert.equal(await install(item, local), "unchanged");
   await assert.rejects(uninstall(item, local), /Externally managed/);
@@ -200,7 +206,7 @@ test("configured prompt directories preselect nested templates without installin
 
 test("prompt recursion is limited to configured directories and skips hidden and symlinked trees", t => {
   const { project, local } = fixture(t);
-  const item = resources.find(item => item.kind === "prompts" && item.name === "sharpen");
+  const item = samplePrompt(project);
   const library = join(project, "library");
   mkdirSync(library, { recursive: true });
   for (const dir of [join(local.dir, "prompts/nested"), join(library, ".hidden"), join(library, "node_modules")]) {
