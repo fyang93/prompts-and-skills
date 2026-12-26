@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
@@ -12,13 +12,12 @@ let local = '';
 let path = '';
 let parent: { pane_id: string; agent: string; tokens?: Record<string, string>;
   agent_session: { agent: string; kind: string; source: string; value: string } };
-let authorize: typeof import('../../../skills/agent-delegation/scripts/config.mts').authorize;
-let configuration: typeof import('../../../skills/agent-delegation/scripts/config.mts').configuration;
-let confirmGrant: typeof import('../../../skills/agent-delegation/scripts/config.mts').confirmGrant;
-let setSessionGrant: typeof import('../../../skills/agent-delegation/scripts/config.mts').setSessionGrant;
+let authorize: typeof import('../../../skills/agent-delegation/scripts/policy.mts').authorize;
+let confirmGrant: typeof import('../../../skills/agent-delegation/scripts/policy.mts').confirmGrant;
+let setSessionGrant: typeof import('../../../skills/agent-delegation/scripts/policy.mts').setSessionGrant;
 const revokeGrant = (kind: string, pane: typeof parent) => setSessionGrant(kind, pane, false);
-let resourceHelp: typeof import('../../../skills/agent-delegation/scripts/config.mts').resourceHelp;
-let piNeedsTrustFallback: typeof import('../../../skills/agent-delegation/scripts/config.mts').piNeedsTrustFallback;
+let resourceHelp: typeof import('../../../skills/agent-delegation/scripts/policy.mts').resourceHelp;
+let piNeedsTrustFallback: typeof import('../../../skills/agent-delegation/scripts/policy.mts').piNeedsTrustFallback;
 let sessionMarker: typeof import('../../../skills/agent-delegation/scripts/state.mts').sessionMarker;
 
 const once = (kind: string, model?: string, pane = parent) =>
@@ -38,8 +37,8 @@ before(async () => {
   writeFileSync(path, '');
   process.env.HOME = home;
   process.chdir(cwd);
-  ({ authorize, configuration, confirmGrant, setSessionGrant, resourceHelp, piNeedsTrustFallback } =
-    await import('../../../skills/agent-delegation/scripts/config.mts'));
+  ({ authorize, confirmGrant, setSessionGrant, resourceHelp, piNeedsTrustFallback } =
+    await import('../../../skills/agent-delegation/scripts/policy.mts'));
   ({ sessionMarker } = await import('../../../skills/agent-delegation/scripts/state.mts'));
 });
 
@@ -59,7 +58,7 @@ test('help offers --user-requested only for targets that accept it', async () =>
   const { nativeTargets } = await import('../../../skills/agent-delegation/scripts/parent.mts');
   const all = ['pi', ...nativeTargets];
   const options = (caller?: typeof parent) =>
-    resourceHelp({}, caller).match(/run --user-requested --kind <([^>]+)>/)?.[1].split('|');
+    resourceHelp(caller).match(/run --user-requested --kind <([^>]+)>/)?.[1].split('|');
   assert.deepEqual(options(), all);
   for (const agent of all) {
     const caller = agent === 'pi' ? parent : { pane_id: 'p2', agent, agent_session: {
@@ -77,8 +76,7 @@ test('same-harness defaults freely; cross-harness needs --user-requested once an
   const read = <T>() => Promise.resolve({ pane: parent } as T);
   assert.equal(authorize('pi', 'provider/fast', parent).model, 'provider/fast');
   assert.equal(authorize('pi', undefined, parent).grant.cross, undefined);
-  assert.match(resourceHelp(configuration().harnesses, parent), /No model allowlist configured/);
-  assert.match(resourceHelp(configuration().harnesses, parent), /revoke --kind NAME/);
+  assert.match(resourceHelp(parent), /revoke --kind NAME/);
 
   assert.throws(() => authorize('claude', undefined, parent), /user_request_required/);
   const first = once('claude', 'claude-sonnet-4-6');
@@ -152,8 +150,8 @@ test('root grants follow the live delegation tree, not a pane, turn, directory o
   writeFileSync(join(other, '.agents', 'agent-delegation.json'), '{"harnesses":{"claude":{"models":["opus"]}}}');
   process.chdir(other);
   try {
-    assert.throws(dispatch, /model_not_allowed/);
-    assert.equal(authorize('claude', undefined, child).model, 'opus');
+    assert.equal(dispatch().model, 'sonnet');
+    assert.equal(authorize('claude', undefined, child).model, undefined);
     await revokeGrant('claude', parent);
     assert.throws(() => once('claude', 'opus', resumed), /root_grant_revoked/);
   } finally { process.chdir(cwd); }
@@ -171,7 +169,7 @@ test('a native descendant uses the same grant record even for its own harness', 
   await confirmGrant({ ...first, kind: 'claude', task: 'review' }, <T>() => Promise.resolve({ pane: parent } as T), true);
   sessionMarker('delegated', id).claim(first.grant.root);
   assert.equal(authorize('claude', undefined, child).grant.cross, undefined);
-  writeFileSync(global, '{"harnesses":{"agy":{}}}');
+  await setSessionGrant('agy', parent, true);
   assert.equal(authorize('agy', undefined, child).grant.issue, undefined);
   await revokeGrant('agy', parent);
   assert.throws(() => authorize('agy', undefined, child), /root_grant_revoked/);
@@ -184,7 +182,7 @@ test('token-only and old empty markers never become independent roots', () => {
   assert.equal(authorize('pi', undefined, childWithToken).grant.cross, undefined);
   assert.throws(() => once('agy', undefined, childWithToken), /delegation_root_unknown/);
   assert.throws(() => authorize('agy', undefined, childWithToken), /delegation_root_unknown/);
-  assert.doesNotMatch(resourceHelp(configuration().harnesses, childWithToken), /--user-requested/);
+  assert.doesNotMatch(resourceHelp(childWithToken), /--user-requested/);
 
   const markerSession = join(home, 'worker.jsonl');
   writeFileSync(markerSession, '');
@@ -194,67 +192,21 @@ test('token-only and old empty markers never become independent roots', () => {
   assert.throws(() => once('agy', undefined, childWithMarker), /delegation_root_unknown/);
 });
 
-test('project config overrides global, global is fallback, first model is default', async () => {
-  writeFileSync(global, JSON.stringify({
-    harnesses: { pi: { models: ['p/a', 'p/b'] }, agy: { models: ['g1', 'g2'] } },
-  }));
-  writeFileSync(local, JSON.stringify({
-    harnesses: { pi: { models: ['p/c', 'p/d'] } },
-  }));
-  const cfg = configuration();
-  assert.deepEqual(cfg.harnesses.pi.models, ['p/c', 'p/d']);
-  assert.deepEqual(cfg.harnesses.agy.models, ['g1', 'g2']);
-
-  // First model is default when omitted.
-  assert.equal(authorize('pi', undefined, parent).model, 'p/c');
-  assert.equal(once('agy', undefined).model, 'g1');
-  assert.throws(() => authorize('pi', 'p/a', parent), /model_not_allowed/);
-  assert.throws(() => once('agy', 'other'), /model_not_allowed/);
-
-  // Configured harness is pre-authorized for non-delegated sessions without --user-requested.
-  assert.equal(authorize('agy', 'g1', parent).model, 'g1');
-  assert.equal(authorize('agy', undefined, parent).model, 'g1');
-  assert.equal(authorize('agy', undefined, parent).grant.issue, undefined);
-
-  // A token without a verified root cannot bypass a possible root revocation.
-  const childWithToken = { ...parent, tokens: { hd_parent: 'outer' } };
-  assert.throws(() => authorize('agy', 'g1', childWithToken), /delegation_root_unknown/);
-  assert.throws(() => once('agy', 'g1', childWithToken), /delegation_root_unknown/);
-
-  // Revoking temporarily disables even a configured harness for the current session.
-  assert.deepEqual(await revokeGrant('agy', parent), { status: 'revoked', kind: 'agy' });
-  assert.throws(() => authorize('agy', 'g1', parent), /user_request_required/);
-  assert.equal(once('agy', 'g1').grant.issue, true);
-
-  // Empty project harness entry inherits global model allowlist.
-  writeFileSync(local, JSON.stringify({ harnesses: { pi: {} } }));
-  assert.deepEqual(configuration().harnesses.pi.models, ['p/a', 'p/b']);
-});
-
-test('revoke remains available with invalid configuration', async () => {
-  await setSessionGrant('agy', parent, true);
+test('project and global files cannot grant access, set defaults or constrain selection', async () => {
+  writeFileSync(global, '{"harnesses":{"agy":{},"pi":{"models":["global/only"]}}}');
+  writeFileSync(local, '{"harnesses":{"claude":{},"pi":{"models":["project/only"]}}}');
+  for (const kind of ['agy', 'claude']) {
+    assert.throws(() => authorize(kind, undefined, parent), /user_request_required/);
+    assert.equal((await revokeGrant(kind, parent)).status, 'none');
+  }
+  assert.equal(authorize('pi', undefined, parent).model, undefined);
+  assert.equal(authorize('pi', 'other/valid', parent).model, 'other/valid');
+  assert.throws(() => once('agy', '--other-option'), /invalid_model/);
+  writeFileSync(global, '{');
   writeFileSync(local, '{');
+  await setSessionGrant('agy', parent, true);
+  assert.equal(authorize('agy', 'm', parent).model, 'm');
   assert.equal((await revokeGrant('agy', parent)).status, 'revoked');
-  writeFileSync(local, '{"harnesses":{"agy":{}}}');
-  assert.throws(() => authorize('agy', undefined, parent), /user_request_required/);
-});
-
-test('typos and dangling symlinks are rejected', () => {
-  writeFileSync(global, JSON.stringify({ harnesses: { claude: { model: ['x'] } } }));
-  assert.throws(() => configuration(), /invalid_global_config/);
-  writeFileSync(global, JSON.stringify({ harness: { pi: { models: ['p/a'] } } }));
-  assert.throws(() => configuration(), /invalid_global_config/);
-  rmSync(global);
-  symlinkSync(join(root, 'missing.json'), local);
-  assert.throws(() => configuration(), /invalid_project_config/);
-});
-
-test('symlinked config files work cleanly', () => {
-  const real = join(root, 'dotfiles.json');
-  writeFileSync(real, JSON.stringify({ harnesses: { pi: { models: ['p/only'] } } }));
-  rmSync(local, { force: true });
-  symlinkSync(real, local);
-  assert.deepEqual(configuration().harnesses.pi.models, ['p/only']);
 });
 
 test('unresolved Pi trust is noninteractive without overriding saved decisions', () => {

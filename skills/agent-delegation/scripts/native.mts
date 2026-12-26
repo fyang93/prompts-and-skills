@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { digest, guardSession, parentState, sessionMarker } from './state.mts';
-import { confirmGrant, foregroundMs, type Dispatch as Delivery } from './config.mts';
+import { confirmGrant, foregroundMs, type Dispatch as Delivery } from './policy.mts';
 import { ensureIntegration, herdr, herdrWithTimeout, openTab, watchFocus, type Pane } from './herdr.mts';
 import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
 import { archiveDelivered, lifetime } from './pi-recovery.mts';

@@ -476,7 +476,7 @@ function shortBackgroundBudget(sim: Awaited<ReturnType<typeof createFakeEnv>>, i
 test('background wait outlives the foreground budget; snapshots do not lose a result or require a notification', async t => {
   const sim = await createFakeEnv(t, { initialStatus: 'idle', transcriptMode: 'resuming', keepWake: true });
   const cli = shortBackgroundBudget(sim);
-  const config = join(sim.dir, 'scripts/config.mts');
+  const config = join(sim.dir, 'scripts/policy.mts');
   writeFileSync(config, readFileSync(config, 'utf8').replace('wake ? 120_000 : 360_000', '100'));
   // An unwritable inbox simulates a lost wake even though the listener was advertised.
   writeFileSync(join(sim.cache, 'pi-wake'), 'not a directory');

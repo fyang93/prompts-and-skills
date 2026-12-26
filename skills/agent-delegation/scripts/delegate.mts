@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { parentState } from './state.mts';
 import { nativeTargets, parentKind } from './parent.mts';
-import { activeConfiguration, authorize, configuration, confirmGrant, piNeedsTrustFallback, resourceHelp, sameGrant, setSessionGrant, type Grant } from './config.mts';
+import { authorize, checkPiModel, confirmGrant, piNeedsTrustFallback, resourceHelp, sameGrant, setSessionGrant, type Grant } from './policy.mts';
 import { acknowledge, bindParent, observeReceipt, pointer, recovered } from './pi-recovery.mts';
 import { collect, dispatch, submit } from './pi-task.mts';
 import { herdr, herdrParent, herdrTerminal, type Pane } from './herdr.mts';
@@ -13,8 +13,8 @@ const receiptPattern = /^[a-z][a-z0-9_-]{0,31}\.pi\.p\d{1,16}-[a-f0-9]{24}\.[a-f
 const inTern = !process.env.HERDR_ENV && !process.env.HERDR_PANE_ID && !!process.env.TERN_PANE;
 const terminal = inTern ? ternTerminal : herdrTerminal;
 const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-const help = `run [--label TITLE] --task TEXT
-batch [--label TITLE] TASK ...  (parallel; label all or none)
+const help = `delegate run [--label TITLE] --task TEXT
+delegate batch [--label TITLE] TASK ...  (parallel; label all or none)
 Pi run/batch: choose --thinking ${thinkingLevels.join('|')} for the task, or omit for Pi's default.
 ask RECEIPT --task TEXT  (latest collected receipt; auto-closed Pi or Herdr Claude/agy within 24h; kept Pi)
 close RECEIPT  (kept Pi only)
@@ -69,12 +69,10 @@ async function main() {
     ({ argv, grant: expected } = JSON.parse(raw));
     check(expected && Array.isArray(argv) && argv.every(s => typeof s === 'string'), 'invalid_command');
   }
-  if (argv[0] === 'config' && argv.length === 1) return activeConfiguration();
   if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'close', 'wait', 'grant', 'revoke'].includes(argv[0]))) {
-    const { harnesses } = await activeConfiguration();
     const parent = process.env.HERDR_PANE_ID ? await herdrParent().catch(() => undefined) : undefined;
     const options = argv[1] ? '\nPi run: --name NAME; run/batch: -- PI_ARGS (e.g. --tools read --no-mcp).' : '';
-    return help + options + resourceHelp(harnesses, parent, inTern);
+    return help + options + resourceHelp(parent, inTern);
   }
   const supervising = argv.length === 1 && argv[0] === 'internal-native';
   const original = argv.slice();
@@ -109,11 +107,6 @@ async function main() {
     const saved = recovered(() => errors.push(failure(Error('receipt_damaged'), {})));
     return [...errors, ...saved];
   }
-  async function policyFor(kind: string, requested?: string, task?: string) {
-    // Authorize the parent before probing. The detached Pi worker resolves the live default.
-    const { harnesses } = worker ? await activeConfiguration(requested) : configuration();
-    return { ...authorize(kind, requested, parent, task, harnesses), models: harnesses[kind]?.models };
-  }
   async function handoff(grant: Grant) {
     const sent = await dispatch(original, grant);
     const result = (item: { status: string; receipt: string; pane?: string }) => {
@@ -129,19 +122,18 @@ async function main() {
     return Array.isArray(sent) ? Promise.all(sent.map(result)) : result(sent);
   }
   async function send(task: string, name: string, grant: Grant, model?: string, receipt?: string,
-    title?: string, options: string[] = [], models?: string[]) {
+    title?: string, options: string[] = []) {
     try {
       check(expected && sameGrant(expected, grant), 'authorization_changed');
       const args = [...options];
       if (piNeedsTrustFallback()) args.unshift('--no-approve');
       if (model) args.unshift('--model', model);
-      if (models) args.unshift('--models', models.join(','));
       return await submit(terminal, { task, name, model, receipt, title, native: args, options, keep: values.keep },
         parent.workspace_id!, grant, async () => {
           if (!inTern) return confirmGrant({ task, model, kind: 'pi', grant }, herdr, true);
           const current = await ternParent();
-          const policy = authorize('pi', model, current);
-          check(!grant.cross && policy.model === model && sameGrant(policy.grant, grant), 'authorization_changed');
+          const next = authorize('pi', model, current);
+          check(!grant.cross && sameGrant(next.grant, grant), 'authorization_changed');
         });
     } catch (error) { return failure(error, { receipt }); }
   }
@@ -169,24 +161,23 @@ async function main() {
         const { continuation } = await import('./native.mts');
         const prior = continuation(parentState(parent.pane_id, session), receipt, type);
         const task = promptFor(values.task!);
-        const policy = await policyFor(type, prior.model, values['user-requested'] ? task : undefined);
+        const { grant, model } = authorize(type, prior.model, parent, values['user-requested'] ? task : undefined);
         return nativeJob('native.' + type + '.' + randomBytes(16).toString('hex'), session,
-          { kind: type, task, grant: policy.grant, model: policy.model, prior: receipt }, values.async, isPi);
+          { kind: type, task, grant, model, prior: receipt }, values.async, isPi);
       }
       if (command !== 'ask') return collectPi(receipt, !!values.keep, command === 'close');
       const task = promptFor(values.task!);
       const requested = values['user-requested'] ? task : undefined;
-      if (!worker) return handoff((await policyFor(type, model, requested)).grant);
+      const { grant } = authorize(type, model, parent, requested);
+      if (!worker) return handoff(grant);
       const { resume } = pointer(receipt, true);
       check(resume, 'not_resumable');
       // The terminal's implicit model may come from a Pi extension not
       // visible to --no-extensions. Retain the original selection mode;
       // the child bridge also checks the actual provider, id and thinking.
-      const selected = model ?? (configuration().harnesses.pi?.models ? resume.model : undefined);
-      const policy = await policyFor(type, selected, requested);
-      check(policy.model === selected, 'model_changed');
+      if (model !== undefined) await checkPiModel(model);
       const args = piArgs(['--', ...resume.options], resume.options.includes('--thinking') ? [] : [resume.thinking]);
-      return send(task, name, policy.grant, selected, receipt, undefined, args, policy.models);
+      return send(task, name, grant, model, receipt, undefined, args);
     });
     return extra.length ? Promise.all(jobs) : jobs[0];
   }
@@ -204,14 +195,15 @@ async function main() {
   const explicit = values['user-requested'];
   check(!explicit || (!batch && values.kind), 'invalid_user_request');
   const prompts = tasks.map(promptFor);
-  const { model, grant, models } = await policyFor(kind, values.model, explicit ? prompts[0] : undefined);
+  const { model, grant } = authorize(kind, values.model, parent, explicit ? prompts[0] : undefined);
   check(kind === 'pi' || (!native.length && values.name === undefined && !values.thinking), 'invalid_native_options');
   const isPiParent = parentKind(parent) === 'pi';
   if (kind === 'pi') {
     if (!worker) return handoff(grant);
     const args = piArgs(native, values.thinking);
+    if (model !== undefined) await checkPiModel(model);
     const jobs = prompts.map((task, i) => send(task, values.name ?? 'pi-task-' + randomBytes(4).toString('hex'),
-      grant, model, undefined, titles?.[i] ?? values.name, args, models));
+      grant, model, undefined, titles?.[i] ?? values.name, args));
     return batch ? Promise.all(jobs) : jobs[0];
   }
   check(!inTern && !worker, 'not_wrapped');

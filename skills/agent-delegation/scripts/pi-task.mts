@@ -6,7 +6,7 @@ import { createConnection } from 'node:net';
 import { dirname, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { Grant } from './config.mts';
+import type { Grant } from './policy.mts';
 import { digest, guardSession, pendingChildren, sessionMarker } from './state.mts';
 import { forget, pointer, remember, replay, verify, type Pointer, type PiTab } from './pi-recovery.mts';
 import { failedTurnEnd, piAnchor, piReply, PiReplyError, piSize } from './pi-reply.mts';

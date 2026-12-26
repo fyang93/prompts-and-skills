@@ -74,6 +74,7 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   socket.listen(env.HERDR_SOCKET_PATH);
   await once(socket, 'listening');
   t.after(() => { socket.close(); });
+  // Leftover files in both locations must be ignored, not edited or treated as grants.
   const files = [home, cwd].map(dir => {
     mkdirSync(join(dir, '.agents'));
     return join(dir, '.agents/agent-delegation.json');
@@ -139,7 +140,7 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   assert.equal(JSON.parse(await call(1, 'run', '--kind', 'claude', '--user-requested', '--task', 'follow-up')).reason,
     'agent_blocked');
 
-  // Revoke before checking unconfigured ordinary runs.
+  // Neither a user turn nor a file grants permission.
   for (const kind of ['claude', 'agy']) {
     await call(0, 'revoke', '--kind', kind);
     assert.equal((await run(kind)).reason, 'user_request_required');
@@ -155,14 +156,14 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   // Earlier revoke in this same session still blocks until re-authorized.
   assert.equal((await run('claude')).reason, 'user_request_required');
   assert.equal((await run('agy')).reason, 'user_request_required');
-  // A fresh session gets pre-authorized directly from config without --user-requested.
-  const freshPath = join(cwd, 'turn-configured.jsonl');
+  // A fresh session must also register an explicit request.
+  const freshPath = join(cwd, 'turn-fresh.jsonl');
   writeFileSync(freshPath, turn('fresh'));
   const origParent = JSON.parse(readFileSync(join(cwd, 'parent'), 'utf8'));
   const freshParent = { pane: { ...origParent.pane, agent_session: { ...origParent.pane.agent_session, value: freshPath } } };
   writeFileSync(join(cwd, 'parent'), JSON.stringify(freshParent));
-  assert.equal((await run('claude')).reason, 'agent_blocked');
-  assert.equal((await run('agy')).reason, 'agent_blocked');
+  assert.equal((await run('claude')).reason, 'user_request_required');
+  assert.equal((await run('agy')).reason, 'user_request_required');
   writeFileSync(join(cwd, 'parent'), JSON.stringify(origParent));
   assert.equal((await run('agy', '--user-requested')).reason, 'agent_blocked');
   assert.equal((await run('claude', '--user-requested')).reason, 'agent_blocked');
@@ -172,6 +173,7 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   assert.deepEqual(JSON.parse(await call(0, 'grant', '--kind', 'codex')), { status: 'granted', kind: 'codex' });
   assert.equal(JSON.parse(await call(1, 'grant', '--kind', 'other')).reason, 'interactive_adapter_required');
   assert.equal(JSON.parse(await call(1, 'grant', '--kind', 'claude', '--task', 'x')).reason, 'invalid_grant');
+  assert.equal(JSON.parse(await call(1, 'grant', '--kind', 'claude', '--model', 'sonnet')).reason, 'invalid_grant');
   assert.equal(calls(), started);
   assert.equal((await run('codex')).reason, 'native_turn_unconfirmed');
   assert.equal(calls(), started! + 1);

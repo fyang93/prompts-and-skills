@@ -14,9 +14,9 @@ Delegate tasks to interactive coding agents in [Herdr](references/herdr.md) or [
 
 > **Warning:** In Herdr, delegated `claude`, `agy`, and `codex` start with permission bypass flags (`--dangerously-skip-permissions` / `--dangerously-bypass-approvals-and-sandbox`).
 
-- Policy: `.agents/agent-delegation.json` ([configure.md](references/configure.md)); project overrides global.
-- In Herdr, configured harnesses (even `"claude": {}`) are pre-authorized. If the user requests Claude, the root can run `grant --kind claude` before delegating to Pi, or use `--user-requested` on its first direct Claude run.
-- Session grants cover all descendants until revoked, including after wake and `ask`. Agents must follow any limits on purpose; the CLI does not isolate tasks. The dispatch directory's model allowlist still applies.
+- Ask directly, e.g. “Have Claude review this change,” with an optional model. By default the caller uses its own harness and may select a model or use the native default.
+- In Herdr, only the root can authorize another harness on the user's explicit request. Run `grant --kind claude` before delegating to Pi, or use `--user-requested` on the first direct Claude run. Grants cover the whole delegation tree through wake and `ask` until revoked, not other root sessions.
+- **Upgrading:** Project and global `agent-delegation.json` files no longer grant access or restrict models. Agents must respect the requested model and purpose; the CLI does not enforce model allowlists or spending limits.
 - Runs stay in the caller's workspace (`parent.workspace_id` in Herdr). Never inject into editors, approve dialogs, or resubmit uncertain delivery—check `pending` from the same parent and directory.
 - Pi tabs with drafts (`draft_present`) stay open until cleared.
 
@@ -26,7 +26,6 @@ Install: `npx pibuff --skill agent-delegation` (`.agents/skills/` or `~/.agents/
 
 ```sh
 DELEGATE=".agents/skills/agent-delegation/scripts/delegate" # or "$HOME/.agents/skills/agent-delegation/scripts/delegate"
-"$DELEGATE" config
 "$DELEGATE" run --async --label "audit" --task "Review src/auth.ts for edge cases."
 ```
 
@@ -68,8 +67,7 @@ flowchart LR
 
 Use the same parent pane and working directory for receipt commands:
 
-- `"$DELEGATE" --help` — list options and active policy summary.
-- `"$DELEGATE" config` — show active policy.
+- `"$DELEGATE" --help` — show usage. Select a model with `--model ID` on `run` or `batch`; Pi requires an exact `provider/id` from `pi --no-extensions --list-models`.
 - `"$DELEGATE" run [--label TITLE] --task TEXT` — delegate a task (bounded sync by default; `--async` returns once submitted; also `--keep`, `--thinking`).
 - `"$DELEGATE" batch [--label TITLE] TASK ...` — dispatch parallel tasks (`--async`).
 - `"$DELEGATE" pending` — check uncertain or uncollected deliveries.
@@ -78,7 +76,7 @@ Use the same parent pane and working directory for receipt commands:
 - `"$DELEGATE" ask [--async] RECEIPT --task TEXT` — follow up on auto-closed Pi, Claude or agy sessions (within 24h), or a kept Pi session.
 - `"$DELEGATE" close RECEIPT` — close a kept Pi session.
 - `"$DELEGATE" grant --kind NAME` — register the user's authorization without starting a model (Herdr root only).
-- `"$DELEGATE" revoke --kind NAME` — block future use of that grant, including configured access, for the session tree (Herdr root only). Already submitted work continues.
+- `"$DELEGATE" revoke --kind NAME` — block future use of that grant, for the session tree (Herdr root only). Already submitted work continues.
 
 </details>
 
@@ -87,7 +85,7 @@ Use the same parent pane and working directory for receipt commands:
 
 **Continue the original conversation**
 - Herdr supports Pi, Claude and agy; Tern supports Pi. No harness, model or native session ID is needed. Use the new receipt after each turn. Use `run` for an independent review.
-- For Claude and agy, `ask` requires automatic cleanup, not `--keep`. It rechecks authorization and model limits against the recorded model ID. Use full IDs, not aliases, in allowlists. A spent receipt, takeover or unverifiable session never triggers fresh dispatch. Do not resend if delivery is uncertain.
+- For Claude and agy, `ask` requires automatic cleanup, not `--keep`. It rechecks authorization and reuses the recorded model. A spent receipt, takeover or unverifiable session never triggers fresh dispatch. Do not resend if delivery is uncertain.
 - Run `"$DELEGATE" ask RECEIPT --task TEXT` from the same parent and directory using the latest receipt. For 24 hours after automatic cleanup, this reopens the original session context—not its running processes. The deadline does not affect uncollected replies.
 - Run `"$DELEGATE" collect` before following up on or closing an asynchronous turn.
 - A nonzero `pendingChildren` means the child still has results to collect: ask it to finish in the original dispatch directory rather than reassigning the work.

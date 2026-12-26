@@ -3,7 +3,7 @@
 import { digest, parentState } from './state.mts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { piReply } from './pi-reply.mts';
-import { foregroundMs } from './config.mts';
+import { foregroundMs } from './policy.mts';
 import { wakeSession, withdrawWake } from './wake.mts';
 
 export type Target = { name: string; anchor: string; pane: string; model?: string };

@@ -14,9 +14,9 @@
 
 > **警告：** 在 Herdr 中，委派启动的 `claude`、`agy`、`codex` 默认附带免确认参数（`--dangerously-skip-permissions` / `--dangerously-bypass-approvals-and-sandbox`）。
 
-- 策略：`.agents/agent-delegation.json`（[configure.md](references/configure.md)），项目覆盖全局。
-- 在 Herdr 中，配置中的 harness（含 `"claude": {}`）即预授权。用户明确要求 Claude 审核时，根会话可先执行 `grant --kind claude` 再委派 Pi，也可在首次直接调用 Claude 时传 `--user-requested`。
-- 根会话和全部子会话共享会话授权，唤醒和 `ask` 后仍有效，直至撤销。用途限制由模型遵守，脚本不隔离任务。每次派发仍检查当前目录的模型白名单。
+- 直接说「让 Claude 审核这次改动」或指定模型。未指定时默认使用当前 Harness，调用方可选择模型或沿用原生默认值。
+- 在 Herdr 中，只有根会话能根据用户的明确请求授权其他 Harness：先用 `grant --kind claude` 登记再委派 Pi，或首次直接委派 Claude 时传 `--user-requested`。授权覆盖整条委派链，唤醒和 `ask` 后仍有效，直至撤销；不跨根会话。
+- **升级注意：** 不再读取项目或全局的 `agent-delegation.json`。旧文件不再授权，也不再限制模型。模型和用途要求由代理遵守，脚本不强制执行模型白名单或费用上限。
 - 限定在当前工作区（Herdr 的 `parent.workspace_id`）。勿注入编辑器、代点确认或重发状态不明任务，请在同一父会话与目录查 `pending`。
 - 有草稿（`draft_present`）的 Pi 标签页保留至草稿清空。
 
@@ -26,7 +26,6 @@
 
 ```sh
 DELEGATE=".agents/skills/agent-delegation/scripts/delegate" # 或 "$HOME/.agents/skills/agent-delegation/scripts/delegate"
-"$DELEGATE" config
 "$DELEGATE" run --async --label "audit" --task "Review src/auth.ts for edge cases."
 ```
 
@@ -68,8 +67,7 @@ flowchart LR
 
 涉及回执的命令须在同一父窗格与工作目录中执行：
 
-- `"$DELEGATE" --help` — 查看参数与当前策略摘要。
-- `"$DELEGATE" config` — 查看当前生效策略。
+- `"$DELEGATE" --help` — 查看用法。用 `run` 或 `batch` 的 `--model ID` 选模；Pi 须使用 `pi --no-extensions --list-models` 中的完整 `provider/id`。
 - `"$DELEGATE" run [--label TITLE] --task TEXT` — 派发单个任务（默认有界同步；`--async` 确认提交即返回；亦支持 `--keep`、`--thinking`）。
 - `"$DELEGATE" batch [--label TITLE] TASK ...` — 并行派发多个任务（`--async`）。
 - `"$DELEGATE" pending` — 核查状态不明或待查收的任务。
@@ -78,7 +76,7 @@ flowchart LR
 - `"$DELEGATE" ask [--async] RECEIPT --task TEXT` — 追问自动回收的 Pi、Claude 或 agy 会话（24 小时内），也可追问驻留的 Pi。
 - `"$DELEGATE" close RECEIPT` — 关闭驻留的 Pi 会话。
 - `"$DELEGATE" grant --kind NAME` — 预登记用户授权，不启动模型（仅 Herdr 根会话）。
-- `"$DELEGATE" revoke --kind NAME` — 对整条委派链撤销该授权，包括配置授权，不中断已提交的任务（仅 Herdr 根会话）。
+- `"$DELEGATE" revoke --kind NAME` — 对整条委派链撤销该授权，不中断已提交的任务（仅 Herdr 根会话）。
 
 </details>
 
@@ -87,7 +85,7 @@ flowchart LR
 
 **续接原会话**
 - Herdr 支持 Pi、Claude 和 agy，Tern 支持 Pi。无需再填 Harness、模型或会话 ID。每轮返回新回执，下一轮用新回执；独立复审用 `run`。
-- Claude 和 agy 仅支持自动回收的会话，不支持通过 `ask` 追问 `--keep` 窗口。续接会用记录中的完整模型 ID 复查授权和模型限制，白名单请勿填别名。回执已用、会话被接手或无法核实时不会改派。送达不明时不要重发。
+- Claude 和 agy 仅支持自动回收的会话，不支持通过 `ask` 追问 `--keep` 窗口。续接会复查当前授权，并沿用记录中的模型。回执已用、会话被接手或无法核实时不会改派。送达不明时不要重发。
 - 在原父会话、原工作目录中使用最新回执执行 `"$DELEGATE" ask RECEIPT --task TEXT`。自动回收后 24 小时内可重新打开原会话上下文——恢复的是上下文，不是运行中的进程。该期限不影响未查收的回复。
 - 异步回复须先执行 `"$DELEGATE" collect`，再追问或关闭。
 - `pendingChildren` 非零表示子 Pi 还有下游结果待收，可让它回到原派发目录继续查收，无需重派任务。

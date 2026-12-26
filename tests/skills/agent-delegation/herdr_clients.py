@@ -53,8 +53,6 @@ def clients(root):
     """Do not copy credentials, trust a new hook, or install packages over the network."""
     project = root / "empty"
     project.mkdir()
-    (root / ".agents").mkdir()
-    (root / ".agents/agent-delegation.json").write_text('{"harnesses":{"opencode":{}}}')
     codex = root / ".codex"
     codex.mkdir()
     user = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))

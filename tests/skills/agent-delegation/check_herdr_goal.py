@@ -41,7 +41,7 @@ def independent(**checks):
 
 
 def suite():
-    # Keep Pi helper policy and receipts out of the user's HOME. The isolated
+    # Keep Pi helper grants and receipts out of the user's HOME. The isolated
     # Herdr server, not this test runner, launches the native clients.
     home = Path(os.environ["HD_CLAUDE_FIXTURE"]) / "pi-helper"
     home.mkdir()

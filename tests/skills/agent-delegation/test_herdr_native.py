@@ -76,10 +76,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
 def claude_fixture(root, env):
     project = root / "empty"
     project.mkdir()
-    (root / ".agents").mkdir()
-    (root / ".agents/agent-delegation.json").write_text('{"harnesses":{"claude":{},"agy":{}}}')
-    # The launcher has a temporary policy. Herdr itself runs agy in the
-    # already trusted checkout with the user's own account and native logs.
+    # Herdr runs agy in the already trusted checkout with the user's native logs.
     brain = Path(".gemini/antigravity-cli/brain")
     (root / brain).parent.mkdir(parents=True)
     (root / brain).symlink_to(Path.home() / brain, target_is_directory=True)
@@ -491,7 +488,7 @@ class NativeTests(unittest.TestCase):
 
     def test_wait_budget_does_not_kill_active_work(self):
         scripts = shutil.copytree(self.hd.parent, self.root / "budget")
-        config = scripts / "config.mts"
+        config = scripts / "policy.mts"
         budget = "wake ? 120_000 : 360_000"
         self.assertEqual(config.read_text().count(budget), 1)
         config.write_text(config.read_text().replace(budget, "1_000"))
@@ -655,16 +652,10 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(self.call("collect", job["receipt"], code=1)["status"], "unconfirmed")
 
     def test_unsupported_client_cannot_use_a_headless_fallback(self):
-        config = self.root / ".agents/agent-delegation.json"
-        saved = config.read_text()
         before = {t["tab_id"] for t in herdr("tab", "list")["tabs"]}
-        try:
-            config.write_text('{"harnesses":{"thirdparty":{}}}')
-            result = self.call("run", "--kind", "thirdparty", "--task", "Do not launch", code=1)
-            self.assertEqual(result["reason"], "interactive_adapter_required")
-            self.assertEqual(before, {t["tab_id"] for t in herdr("tab", "list")["tabs"]})
-        finally:
-            config.write_text(saved)
+        result = self.call("run", "--kind", "thirdparty", "--task", "Do not launch", code=1)
+        self.assertEqual(result["reason"], "interactive_adapter_required")
+        self.assertEqual(before, {t["tab_id"] for t in herdr("tab", "list")["tabs"]})
 
     def test_z_changed_transcript_after_closure(self):
         job = self.call("run", "--async", "--kind", "claude", "--task", "Integrity test")

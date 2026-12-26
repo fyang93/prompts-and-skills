@@ -227,6 +227,15 @@ def exercise(root, url):
             assert first["result"] == "which color?" and first["cleanup"] == "closed"
             child, = set(sessions.glob("*/*.jsonl")) - prior
             assert tabs() == before and not call("pending")
+            # An account change must block the old explicit ID, not silently use the new default.
+            catalog = agent / "models.json"
+            saved = catalog.read_text()
+            catalog.write_text(saved.replace('"alternate"', '"alternate-plus"'))
+            try:
+                denied = call("ask", first["receipt"], "--task", "blue", code=1)
+                assert denied["reason"] == "exact_pi_model_required" and tabs() == before, denied
+            finally:
+                catalog.write_text(saved)
             second = call("ask", first["receipt"], "--task", "blue")
             assert second["result"] == "key=42; blue" and second["cleanup"] == "closed", second
             assert second["pane"] != first["pane"] and tabs() == before
@@ -276,17 +285,13 @@ def exercise(root, url):
             assert call("wait", slow["receipt"])["status"] == "ready"
             assert call("collect", "--async", slow["receipt"])["result"] == "answer: collect-blocked!"
             assert not call("pending") and tabs() == before
-            # A provider switch must change both discovery and the actual child, not the policy file.
-            policy = root / ".agents/agent-delegation.json"
-            policy.parent.mkdir()
-            models = ["old/alternate", "local-test/alternate", "local-test/probe"]
-            policy.write_text(json.dumps({"harnesses": {"pi": {"models": models}}}))
-            assert call("config")["harnesses"]["pi"]["models"] == models[1:]
-            assert call("run", "--model", models[0], "--task", "stale", code=1)["reason"] == "exact_pi_model_required"
+            # Reject a stale provider before launching; use the explicit model across the batch.
+            assert call("run", "--model", "old/alternate", "--task", "stale", code=1)["reason"] == "exact_pi_model_required"
             assert tabs() == before
             sessions = agent / "sessions"
             prior = set(sessions.glob("*/*.jsonl"))
-            a, b = call("batch", "--async", "--thinking", "high", "--label", "Same", "first", "--label", "Same", "second")
+            a, b = call("batch", "--async", "--model", "local-test/alternate", "--thinking", "high",
+                        "--label", "Same", "first", "--label", "Same", "second")
             wait(lambda: tabs() == before)
             assert {r["receipt"] for r in call("pending")} == {a["receipt"], b["receipt"]}
             assert call("ask", a["receipt"], "--task", "skip", code=1)["reason"] == "reply_uncollected"
@@ -300,10 +305,9 @@ def exercise(root, url):
                 events = [json.loads(line) for line in child.read_text().splitlines()]
                 assert [e["modelId"] for e in events if e["type"] == "model_change"] == ["alternate"]
                 assert [e["thinkingLevel"] for e in events if e["type"] == "thinking_level_change"] == ["high"]
-            assert json.loads(policy.read_text())["harnesses"]["pi"]["models"] == models
             # Simulate a busy parent: a wake is queued but not yet sent by pi-wake.
             caller.update(PI_WAKE_ACTIVE_SESSION=sid, XDG_CACHE_HOME=str(root / "cache"))
-            submitted = call("run", "--async", "--keep", "--model", models[2], "--thinking", "off",
+            submitted = call("run", "--async", "--keep", "--model", "local-test/probe", "--thinking", "off",
                              "--label", "Review", "--task", "one")
             inbox = root / "cache/pi-wake/inbox" / sid
             wait(lambda: list(inbox.glob("*.json")))
@@ -328,7 +332,6 @@ def exercise(root, url):
             if Path("/proc/self").exists():
                 wait(lambda: not Path(f"/proc/{process['pid']}").exists())
             assert call("pending") == []
-            policy.unlink()
             follow = check_drafts(parent, call, lambda pane, value: tern("send", pane, "text", value),
                                   lambda pane, key: tern("send", pane, "keys", key),
                                   lambda pane: tern("capture", pane), focused, "slow")
