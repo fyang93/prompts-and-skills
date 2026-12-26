@@ -62,3 +62,41 @@ real user transcripts. A historical receipt alone cannot authenticate an
 out-of-band correction. Do not infer that old tabs can safely be closed.
 
 Regression checks: `node --test tests/skills/agent-delegation/herdr-{models,dispatch,authorization}.test.mts`.
+
+## Native quota and API refusals
+
+Decision: check the current CLI after authorization, before opening a tab or
+spending an ask receipt. Use live data rather than a shared negative cache:
+agy 1.6.4 does not identify the account in usage output, and its 5h fraction
+went from zero to positive *before* the advertised reset in this experiment.
+No receipt stores a private log, account ID or error text.
+
+Isolated Herdr, same loopback errors before (086f4cc) and after:
+
+| Interactive client | Injected responses | Before | After |
+| --- | --- | --- | --- |
+| Claude Code | 401; 429 with insufficient_quota | unconfirmed, kept | auth_failed; quota_exhausted, closed |
+| Codex CLI 0.178 | 401; 429 with insufficient_quota | reply_unverified, kept | auth_failed; quota_exhausted, closed |
+| OpenCode | 401; 402 | reply_unverified, kept | auth_failed; insufficient_balance, closed |
+
+OpenCode retried a 429 for the entire 40 s probe. It was not a terminal
+refusal. The disposable probe session was torn down, not counted as automatic
+cleanup. The permanent loopback cases in `check_herdr_goal.py` use terminal
+responses. Normal agy success tests need actual available quota.
+
+- Real agy in an isolated Herdr workspace: a 0% Gemini check returned
+  `failed / preflight / quota_exhausted / gemini-5h` with the same reset as
+  `agy usage --json`; zero child panes or clients observed. With available
+  quota a normal reply was collected and the tab closed.
+- A separate lifecycle run with a different helper HOME (no precheck) hit
+  real quota exhaustion during the success-only handoff case. It returned
+  `quota_exhausted` instead of a reply. The lifecycle suite failed that
+  assertion; the residue check passed (518 observed PIDs exited).
+- Offline replay: 9/9 local executor diagnostics with individual quota
+  exhaustion identified; computed reset within one second of the usage
+  snapshot. No logs copied into the repository.
+
+Repeat with `node --test tests/skills/agent-delegation/*.test.mts` for the
+account, model, timeout, receipt, takeover and wake controls. Open question:
+without a bound executor error (e.g. dialog only), preserve the live client.
+Do not infer a turn failure from a separate balance snapshot or screen text.

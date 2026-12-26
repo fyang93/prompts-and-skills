@@ -16,6 +16,15 @@ import unittest
 from uuid import uuid4
 
 
+def reject_request(handler, status, code):
+    handler.send_response(status)
+    handler.send_header("Content-Type", "application/json")
+    handler.send_header("x-should-retry", "false")
+    handler.end_headers()
+    error = dict(type=code, code=code, message="private loopback error")
+    handler.wfile.write(json.dumps(dict(type="error", error=error)).encode())
+
+
 class Provider(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -23,6 +32,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = json.dumps(body.get("messages"))
+        if "QuotaProbe-" in messages:
+            return reject_request(self, 429, "insufficient_quota")
         reply = "second-ok" if "Next-" in messages else "interactive-ok"
         if "FollowUp-" in messages:
             reply = f"review-{messages.count('FollowUp-')}" if "OriginalReview-" in messages else "missing context"
@@ -268,6 +279,13 @@ class NativeTests(unittest.TestCase):
             return result
         finally:
             herdr("tab", "focus", parent)
+
+    def test_claude_quota_refusal(self):
+        result = self.call("run", "--kind", "claude", "--task", "QuotaProbe-" + uuid4().hex, code=1)
+        self.assertEqual((result["status"], result["reason"], result["cleanup"]),
+                         ("failed", "quota_exhausted", "closed"))
+        self.assertNotIn("private loopback error", json.dumps(result))
+        self.closed(result["pane"])
 
     def test_claude_primary_to_pi(self):
         require_goal_session()

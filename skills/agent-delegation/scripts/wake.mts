@@ -6,6 +6,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { digest } from './state.mts';
 
+const outcomes = ['result', 'failed', 'unconfirmed'] as const;
+type Outcome = typeof outcomes[number];
 const sessionPattern = /^[A-Za-z0-9_-]{1,128}$/;
 
 export function wakeSession(env: NodeJS.ProcessEnv = process.env, parentIsPi = true): string | undefined {
@@ -34,13 +36,13 @@ export function withdrawWake(receipt: string, env: NodeJS.ProcessEnv = process.e
 
 export function publishWake(
   receipt: string,
-  outcome: 'result' | 'unconfirmed',
+  outcome: Outcome,
   session?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   const active = wakeSession(env);
   if (!active || (session !== undefined && session !== active)) return false;
-  if (outcome !== 'result' && outcome !== 'unconfirmed') return false;
+  if (!outcomes.includes(outcome)) return false;
   const path = eventPath(receipt, active, env);
   const dir = dirname(path);
   const tmp = join(dir, '.' + randomUUID());
@@ -63,7 +65,7 @@ export function publishWake(
 
 // A collector can retire the receipt between the first read and atomic rename.
 // Whichever side finishes last must remove the now-stale inbox entry.
-export function wakeIfPending(receipt: string, outcome: 'result' | 'unconfirmed', session: string,
+export function wakeIfPending(receipt: string, outcome: Outcome, session: string,
   read: () => { delivered?: boolean } | undefined, env: NodeJS.ProcessEnv = process.env) {
   const pending = () => {
     try {

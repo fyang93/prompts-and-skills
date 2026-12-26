@@ -43,7 +43,7 @@ export function remember(pointer: Pointer) {
 // Either side can be last. Check the other fact only after publishing our own.
 export function archiveDelivered(key: string) {
   const saved = state.read(key);
-  if (saved?.delivered && ((saved.cleanup === 'closed' && (saved.pi || saved.closedAt)) ||
+  if (saved?.delivered && ((saved.cleanup === 'closed' && (saved.pi || saved.closedAt || saved.failure)) ||
     (!saved.pi && saved.cleanup === 'kept'))) state.archive(key);
 }
 
@@ -62,7 +62,7 @@ export function cancelled(saved: { receipt: string; target: { pane: string } }) 
 export function running(receipt: string, workspace: string | undefined) {
   const saved = read(digest(receipt));
   if (saved.cancelled) return saved;
-  if (saved.cleanup !== 'pending' || saved.answerHash || saved.proof) throw Error('not_running');
+  if (saved.cleanup !== 'pending' || saved.answerHash || saved.proof || saved.failure) throw Error('not_running');
   if (!saved.ownerPid || !alive(saved.ownerPid)) throw Error('owner_unavailable');
   if (!workspace || saved.workspace !== workspace) throw Error('wrong_parent');
   return saved;
@@ -87,7 +87,7 @@ export async function cancelReceipt(receipt: string, workspace: string | undefin
         if (wake) withdrawWake(receipt);
         return cancelled(current);
       }
-      if (current.answerHash || current.proof) throw Error('not_running');
+      if (current.answerHash || current.proof || current.failure) throw Error('not_running');
       const refusal = request?.refusal();
       if (refusal) throw Error(refusal);
       if (current.cleanup !== 'pending') throw Error(current.reason || current.error || 'cancel_unconfirmed');
@@ -112,7 +112,7 @@ export async function observeReceipt(receipt: string, wait: boolean) {
     const expired = saved.deadline && Date.now() > saved.deadline + 15000;
     const lost = pid ? !alive(pid) : !saved.deadline;
     if (lost || expired) {
-      if (saved.answerHash || saved.proof) return { status: 'ready', receipt };
+      if (saved.answerHash || saved.proof || saved.failure) return { status: 'ready', receipt };
       // A worker can publish its final state and exit between read and kill(0).
       // Re-read before reporting failure; give live owners a tick after suspend.
       if (stale) throw Error('owner_unavailable');
@@ -135,10 +135,11 @@ export function recovered(onDamaged: () => void, view?: { workspace: string; res
       const live = view.resources.get(target.pane);
       const terminal = pi?.terminal ?? target.terminal;
       const lost = cleanup === 'pending' && !alive(saved.ownerPid);
-      const status = saved.answerHash || saved.proof ? 'done' : cleanup === 'pending' && !lost ? 'running' : 'unconfirmed';
+      const status = saved.failure ? 'failed' : saved.answerHash || saved.proof ? 'done' :
+        cleanup === 'pending' && !lost ? 'running' : 'unconfirmed';
       const resource = !live ? 'gone' : terminal && live.terminal !== terminal ? 'changed' : live.state;
       return [{ ...row, kind: saved.kind ?? 'pi', status, cleanup, resource,
-        reason: saved.reason ?? saved.error ?? (lost ? 'owner_unavailable' : undefined) }];
+        ...saved.failure, reason: saved.failure?.reason ?? saved.reason ?? saved.error ?? (lost ? 'owner_unavailable' : undefined) }];
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') onDamaged();
       return [];

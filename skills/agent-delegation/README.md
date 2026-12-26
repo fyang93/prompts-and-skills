@@ -47,6 +47,11 @@ The non-blocking yield workflow applies to the **user's main session**, and resu
 - Receiving `submitted`, a notification, or a `wait` exit never proves completion—verify replies with `collect --async` before dependent steps.
 - **Observed direct Herdr runs:** `Pi + pi-wake`, Claude Code, `agy`, and Codex CLI `0.178.0` (GPT-6.3 Astra) continued automatically without new input; Codex answered an interjected question in ~2s during a 365s run, then completed the fix and same-session re-review. Codex used Code Mode interruptible wait within an active turn—a standalone `exec_command` test (local model) did not wake an ended turn on exit. Do not generalize to other versions, models, or tools; delegated sessions may differ.
 
+**Native failures in Herdr.** A confirmed refusal returns `status: "failed"` (exit 1), `kind`, `reason`, `phase`, `cleanup`, and, when known, `quota` and an ISO `resetAt`. Reasons: `quota_exhausted`, `rate_limited`, `insufficient_balance`, `auth_failed`, `service_unavailable`. A bare 429 is not proof of exhausted quota. An unverified outcome stays `unconfirmed`; don't resend it.
+
+- `preflight`: For a local default configuration, agy checks its model pool and Codex checks ordinary ChatGPT usage and credits. A definite refusal opens no tab and leaves the previous `ask` receipt usable. Checks are live, not cached; unknown account, pool or timeout lets normal dispatch proceed.
+- `turn`: agy checks a private per-launch executor log against the submitted turn. Codex, Claude and OpenCode use native terminal errors. No automatic retry or model change by the skill. A failed tab is kept if visited, explicitly kept, still busy, or unsafe to close. A wake carries only metadata; collect the receipt for details.
+
 <details>
 <summary>How it works</summary>
 

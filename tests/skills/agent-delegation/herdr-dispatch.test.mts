@@ -40,22 +40,28 @@ case "$1 $2" in
   "pane run")
     /bin/sh "\${4#*bin/sh }"
     exit 0 ;;
+  "agent list") result='{"agents":[]}' ;;
   "agent get")
-    result='{"agent":{"pane_id":"child","agent":"'"$(cat kind)"'",
-      "cwd":"'"$PWD"'","agent_status":"blocked"}}' ;;
+    if [ -f agent ]; then
+      result=$(cat agent)
+    else
+      result='{"agent":{"pane_id":"child","agent":"'"$(cat kind)"'",
+        "cwd":"'"$PWD"'","agent_status":"blocked"}}'
+    fi ;;
   *) exit 1 ;;
 esac
 printf '{"result":%s}\\n' "$result"
 `;
 
-test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns do not', async t => {
+async function fixture(t: test.TestContext) {
   const home = mkdtempSync(join(tmpdir(), 'hd-cli-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const cwd = join(home, 'project');
   mkdirSync(cwd);
   writeFileSync(join(home, 'herdr'), herdr, { mode: 0o700 });
+  mkdirSync(join(home, '.config/herdr'), { recursive: true });
   const env = { HOME: home, PATH: home + ':' + process.env.PATH, HERDR_ENV: '1',
-    HERDR_SOCKET_PATH: join(home, 'fake.sock'), HERDR_PANE_ID: 'parent' };
+    HERDR_SOCKET_PATH: join(home, '.config/herdr/fake.sock'), HERDR_PANE_ID: 'parent' };
   for (const kind of ['agy', 'claude']) writeFileSync(join(home, kind),
     '#!/bin/sh\necho $$ >running\necho ' + kind + ' >kind\n' +
     'echo "${CLAUDE_CODE_DISABLE_BACKGROUND_TASKS-unset}" >background-policy\n' +
@@ -99,6 +105,13 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   }
   const run = async (kind: string, ...options: string[]) =>
     JSON.parse(await call(1, 'run', '--kind', kind, '--task', 'review-' + kind, ...options));
+  return { home, cwd, path, files, pi, call, run, turn, subscribe: (value: typeof subscription) => { subscription = value; } };
+}
+
+test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns do not', async t => {
+  const { home, cwd, path, files, pi, call, run, turn, subscribe } = await fixture(t);
+  // A test client must never start the installed app server.
+  writeFileSync(join(home, 'codex'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
   const help = await call(0, '--help');
   assert.match(help, /delegate run --async --user-requested --kind NAME --task "[^"]+"/);
   assert.match(help, /One-shot Claude: .*stop at timeout/);
@@ -210,11 +223,11 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   assert.doesNotMatch(readFileSync(join(cwd, 'calls'), 'utf8').slice(before.length), /agent prompt|pane run|pane close/);
   rmSync(join(cwd, 'visited'));
   // No focused snapshot: a visit between polls must still prevent launch and rollback.
-  subscription = 'visited';
+  subscribe('visited');
   assert.equal(JSON.parse(await call(1, 'run', '--task', 'missed visit')).reason, 'user_active');
   const afterVisit = readFileSync(join(cwd, 'calls'), 'utf8');
   assert.doesNotMatch(afterVisit.slice(before.length), /agent prompt|pane run|pane close/);
-  subscription = 'lost';
+  subscribe('lost');
   assert.equal(JSON.parse(await call(1, 'run', '--task', 'no observation')).reason, 'focus_unavailable');
   assert.doesNotMatch(readFileSync(join(cwd, 'calls'), 'utf8').slice(afterVisit.length), /tab create/);
   assert.equal((await run('pi')).reason, 'delegation_root_unknown');
@@ -227,4 +240,106 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   writeFileSync(join(cwd, 'parent'), JSON.stringify(child));
   assert.equal(JSON.parse(await call(1, 'run', '--task', 'unknown')).status, 'unconfirmed');
   assert.equal(readFileSync(join(cwd, 'calls'), 'utf8').match(/tab create/g)?.length, tabs);
+});
+
+test('agy: live pool check precedes tab and ask spend; private runtime diagnostic binds the new turn', async t => {
+  const { home, cwd, call, run } = await fixture(t);
+  const root = join(home, '.gemini/antigravity-cli');
+  const session = '12345678-1234-4234-8234-123456789012';
+  const logDir = join(root, 'brain', session, '.system_generated/logs');
+  mkdirSync(logDir, { recursive: true });
+  writeFileSync(join(root, 'settings.json'), JSON.stringify({ model: 'Gemini Helium (Medium)' }));
+  const resetAt = new Date(Date.now() + 600_000).toISOString();
+  function usage(remaining: number, reset = resetAt) {
+    const buckets = [{ id: 'gemini-5h', window: '5h', remaining_fraction: remaining, reset_time: reset }];
+    writeFileSync(join(cwd, 'usage'), JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [{ buckets }] } } }));
+  }
+  const tabs = () => readFileSync(join(cwd, 'calls'), 'utf8').match(/tab create/g)?.length ?? 0;
+  const model = 'gemini-helium-medium';
+  writeFileSync(join(home, 'agy'), `#!/usr/bin/env node
+const fs = require('fs'), args = process.argv.slice(2);
+if (args[0] === 'usage') {
+  console.log(fs.readFileSync('usage','utf8'));
+  process.exit(0);
+}
+const id = '${session}', path = '${logDir}/transcript_full.jsonl';
+const log = args[args.indexOf('--log-file')+1];
+fs.writeFileSync('running', String(process.pid));
+fs.writeFileSync('agent', JSON.stringify({agent:{agent:'agy',pane_id:'child',cwd:process.cwd(),agent_status:'idle',
+  agent_session:{kind:'id',agent:'agy',source:'herdr:antigravity_cli',value:id}}}));
+const resumed = args.includes('--conversation');
+const row = step => fs.appendFileSync(path, JSON.stringify({...step,status:'DONE'})+'\\n');
+row({type:'USER_INPUT',source:'USER_EXPLICIT',step_index:resumed?3:1,content:'<USER_REQUEST>\\n'+args.at(-1)+'\\n</USER_REQUEST>'});
+if (!resumed) {
+  row({type:'PLANNER_RESPONSE',source:'MODEL',step_index:2,model:args[1],content:'ready'});
+} else {
+  const now = new Date(), pad = n => String(n).padStart(2,'0');
+  const stamp = pad(now.getMonth()+1)+pad(now.getDate())+' '+now.toTimeString().slice(0,8);
+  fs.writeFileSync('evidence', JSON.stringify({log,mode:fs.statSync(log).mode&511}));
+  fs.appendFileSync(log,'E'+stamp+'.101211    238 errorreport.go:271] agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Resets in 44m16s.: RESOURCE_EXHAUSTED (code 429): Individual quota reached. Sensitive. Resets in 44m16s.\\n');
+}
+`, { mode: 0o700 });
+  usage(0);
+  assert.equal((await run('agy')).reason, 'user_request_required');
+  const denied = await run('agy', '--async', '--user-requested');
+  assert.equal(denied.status, 'failed');
+  assert.equal(denied.phase, 'preflight');
+  assert.equal(denied.reason, 'quota_exhausted');
+  assert.equal(denied.quota, 'gemini-5h');
+  assert.equal(denied.resetAt, resetAt);
+  assert.equal(tabs(), 0);
+  const first = JSON.parse(await call(0, 'run', '--user-requested', '--kind', 'agy', '--task', 'first', '--model', 'claude-sonnet-5-5-low'));
+  assert.equal(first.result, 'ready'); // other pool allowed
+  rmSync(join(logDir, 'transcript_full.jsonl'));
+  usage(0.002);
+  const second = JSON.parse(await call(0, 'run', '--kind', 'agy', '--task', 'second', '--model', model));
+  assert.equal(second.cleanup, 'closed');
+  usage(0);
+  const ask = () => call(1, 'ask', second.receipt, '--task', 'followup');
+  assert.equal(JSON.parse(await ask()).phase, 'preflight');
+  assert.equal(tabs(), 2);
+  usage(0, new Date(0).toISOString());
+  const runtime = JSON.parse(await ask());
+  assert.equal(runtime.phase, 'turn');
+  assert.equal(runtime.reason, 'quota_exhausted');
+  assert.equal(runtime.cleanup, 'closed');
+  assert.ok(Date.parse(runtime.resetAt) > Date.now());
+  assert.equal(tabs(), 3);
+  assert.doesNotMatch(JSON.stringify(runtime), /Sensitive/);
+  const evidence = JSON.parse(readFileSync(join(cwd, 'evidence'), 'utf8'));
+  assert.equal(evidence.mode, 0o600);
+  assert.throws(() => readFileSync(evidence.log), { code: 'ENOENT' });
+});
+
+test('Codex breaker needs current ChatGPT ordinary denial, matching pool and no credits; timeout fails open', async t => {
+  const { home, cwd, run } = await fixture(t);
+  writeFileSync(join(home, 'codex'), `#!/usr/bin/env node
+const fs = require('fs');
+if (process.argv[2] !== 'app-server') process.exit(1);
+const mode = fs.readFileSync('mode','utf8');
+const limit = {limitId:'codex', primary:{ usedPercent:100,resetsAt:Math.ceil(Date.now()/1000)+300 },
+  credits:{hasCredits:mode==='credits', unlimited:false}};
+const replies = {
+  initialize:{codexHome:process.env.HOME+'/.codex'},
+  'config/read':{config:{model:'gpt',model_provider:mode==='custom'?'local':'openai'}},
+  'account/read':{account:{type:mode==='api'?'apiKey':'chatgpt'}},
+  'account/rateLimits/read':{ordinaryUsageAllowed:mode==='allowed',accountId:'private-account',
+    rateLimits:limit, rateLimitsByLimitId:mode==='pools'?{codex:limit,other:{}}:{codex:limit}}
+};
+require('readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {id,method}=JSON.parse(line);
+  if (id && mode!=='timeout') console.log(JSON.stringify({id,result:replies[method]}));
+});
+`, { mode: 0o700 });
+  for (const mode of ['denied', 'credits', 'allowed', 'api', 'custom', 'pools', 'timeout']) {
+    writeFileSync(join(cwd, 'mode'), mode);
+    const result = await run('codex', '--user-requested');
+    assert.doesNotMatch(JSON.stringify(result), /private-account/);
+    if (mode === 'denied') {
+      assert.equal(result.reason, 'quota_exhausted');
+      assert.equal(result.phase, 'preflight');
+      assert.ok(Date.parse(result.resetAt) > Date.now());
+      assert.doesNotMatch(readFileSync(join(cwd, 'calls'), 'utf8'), /tab create/);
+    } else assert.equal(result.reason, 'submission_unconfirmed', mode);
+  }
 });

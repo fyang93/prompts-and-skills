@@ -13,7 +13,7 @@ import time
 import tomllib
 from uuid import uuid4
 
-from test_herdr_native import herdr, native_caller, request_fixture, session_id
+from test_herdr_native import herdr, native_caller, reject_request, request_fixture, session_id
 
 
 class Provider(http.server.BaseHTTPRequestHandler):
@@ -22,6 +22,11 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
+        if b"QuotaProbe-" in body:
+            if self.path == "/v1/responses":
+                return reject_request(self, 429, "insufficient_quota")
+            # OpenCode retries 429; 402 is terminal.
+            return reject_request(self, 402, "insufficient_balance")
         answer = "second-ok" if b"Followup-" in body else "first-ok"
         time.sleep(2)  # allow the working state to be observed
         self.send_response(200)
@@ -189,9 +194,9 @@ def exercise(kind):
     cwd = root / "empty"
     env = request_fixture(root, kind)
 
-    def run(*args):
+    def run(*args, code=0):
         p = subprocess.run([hd, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=70)
-        if p.returncode:
+        if p.returncode != code:
             raise RuntimeError(f"{kind}: {args[0]} failed: {json.loads(p.stdout).get('reason')}")
         return json.loads(p.stdout)
 
@@ -199,6 +204,11 @@ def exercise(kind):
         if not ok:
             raise RuntimeError(f"{kind}: {detail}")
 
+    refusal = run("run", "--user-requested", "--kind", kind, "--task", "QuotaProbe-" + uuid4().hex, code=1)
+    reason = "quota_exhausted" if kind == "codex" else "insufficient_balance"
+    check(refusal["status"] == "failed" and refusal["reason"] == reason and refusal["cleanup"] == "closed"
+          and "private loopback error" not in json.dumps(refusal), "wrong refusal or cleanup")
+    check(all(p["pane_id"] != refusal["pane"] for p in herdr("pane", "list")["panes"]), "refused pane left open")
     job = run("run", "--user-requested", "--kind", kind, "--task", "Verify-" + uuid4().hex)
     check(job["cleanup"] == "closed" and job["result"] == "first-ok", "first turn or cleanup failed")
     check(all(p["pane_id"] != job["pane"] for p in herdr("pane", "list")["panes"]), "pane left after return")

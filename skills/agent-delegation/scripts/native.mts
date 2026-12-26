@@ -2,7 +2,7 @@
 // interactive agent. Terminal text is never evidence of a reply or a session.
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -14,13 +14,15 @@ import { nativeTargets, sessionBinding, type RequestPane } from './parent.mts';
 import { archiveDelivered, cancelled, lifetime } from './pi-recovery.mts';
 import { agy, bounded, claudeTurn, codex, opencode, requireData, turnSuffix, type Cursor } from './transcripts.mts';
 import { wakeIfPending, wakeSession } from './wake.mts';
+import { agyFailure, TurnFailure, type Failure } from './failures.mts';
+import { preflight } from './preflight.mts';
 
 const exec = promisify(execFile);
 const safeFailures = new Set(['user_active', 'focus_unavailable', 'agent_blocked', 'agent_not_ready', 'native_timeout', 'session_changed',
-  'authorization_changed', 'authorization_spent', 'native_session_required', 'timeout', 'claude_auth_failed', 'claude_rate_limited',
+  'authorization_changed', 'authorization_spent', 'native_session_required', 'timeout',
   'reply_unverified', 'still_active', 'background_pending', 'session_in_use', 'pane_busy', 'receipt_unavailable',
   'receipt_expired', 'reply_uncollected', 'not_resumable', 'model_changed', 'submission_unconfirmed']);
-const fatalObserveErrors = new Set(['claude_auth_failed', 'claude_rate_limited', 'session_changed', 'model_changed', 'user_active']);
+const fatalObserveErrors = new Set(['session_changed', 'model_changed', 'user_active']);
 export const nativeTimings = {
   observeMs: 5_000,
   cleanupWaitMs: 10_000,
@@ -41,7 +43,7 @@ type Pointer = {
   target: { pane: string; terminal?: string }; deadline: number; cleanup: 'pending' | 'closed' | 'kept' | 'unconfirmed';
   workspace?: string; cancelled?: boolean;
   accepted?: boolean; ownerPid?: number; wake?: boolean; delivered?: boolean;
-  proof?: Proof; error?: string;
+  proof?: Proof; failure?: Failure; error?: string;
   start?: Cursor; resume?: Cursor; closedAt?: number;
 };
 type Dispatch = { job: Job; receipt: string; parentSession?: string; wake?: string };
@@ -100,12 +102,17 @@ function source(kind: string, agent: Agent, assigned: string, start: number, res
   return { session: id };
 }
 
-async function readTurn({ kind, task, model, start }: Pointer, { session, path }: Source, requireTurnDuration = false, maxBytes?: number):
+type ReadOptions = {
+  requireTurnDuration?: boolean; maxBytes?: number; refusal?: () => Failure | undefined; timeout?: number;
+};
+
+async function readTurn({ kind, task, model, start }: Pointer, { session, path }: Source,
+  { requireTurnDuration, maxBytes, refusal, timeout = 15_000 }: ReadOptions = {}):
   Promise<{ text: string; end?: number; followUp?: boolean; cursor?: Cursor }> {
   if (kind === 'opencode') {
     requireData(/^ses_[\w-]+$/.test(session));
     // export is read-only, not a prompt or a second agent.
-    const { stdout } = await exec(kind, ['export', session, '--pure'], { timeout: 15000, maxBuffer: 8 * 1024 * 1024 });
+    const { stdout } = await exec(kind, ['export', session, '--pure'], { timeout, maxBuffer: 8 * 1024 * 1024 });
     return { text: opencode(stdout, session, task, model) };
   }
   requireData(path && uuid.test(session));
@@ -115,7 +122,7 @@ async function readTurn({ kind, task, model, start }: Pointer, { session, path }
     const suffix = start ? turnSuffix(raw, start) : raw;
     requireData(!start || typeof start.after === (kind === 'agy' ? 'number' : 'string'));
     const turn = kind === 'agy'
-      ? agy(suffix, task, model, session, start?.after as number | undefined)
+      ? agy(suffix, task, model, session, start?.after as number | undefined, refusal)
       : claudeTurn(suffix, session, task, { previous: start?.after as string | undefined, allowBackgroundPending: true });
     if ('backgroundPending' in turn) {
       if (turn.backgroundPending) throw Error('background_pending');
@@ -175,7 +182,7 @@ async function checkIdle(kind: string, prior: ReturnType<typeof continuation>) {
 }
 
 async function readProof(pointer: Pointer, proof: Proof) {
-  const { text: result } = await readTurn(pointer, proof, false, proof.end);
+  const { text: result } = await readTurn(pointer, proof, { maxBytes: proof.end });
   requireData(digest(result) === proof.answerHash);
   return result;
 }
@@ -189,7 +196,7 @@ function fileSize(path?: string) {
 // Herdr's agent.start rejects multiline arguments and can save the entire
 // prompt in shell history. Only a random, single-use path enters the fresh
 // shell. The interactive TUI receives literal argv, never paste + Enter.
-async function launchNative(tab: Tab, job: Job, assigned: string, beforeSend: () => Promise<void>) {
+async function launchNative(tab: Tab, job: Job, assigned: string, log: string | undefined, beforeSend: () => Promise<void>) {
   const { kind, model, task } = job;
   const args = model ? ['--model', model] : [];
   switch (kind) {
@@ -197,7 +204,7 @@ async function launchNative(tab: Tab, job: Job, assigned: string, beforeSend: ()
     case 'codex': args.push('--dangerously-bypass-approvals-and-sandbox', '--no-daemon', '--'); break;
     case 'opencode': args.push('--prompt'); break;
     case 'agy':
-      args.push('--dangerously-skip-permissions', '--no-server');
+      args.push('--dangerously-skip-permissions', '--no-server', '--log-file', log!);
       if (job.prior) args.push('--conversation', assigned);
       args.push('--prompt-interactive');
       break;
@@ -303,6 +310,9 @@ export async function supervise(parent: Pane) {
     state.write(key, pointer);
   };
   let opening = false;
+  let logDir: string | undefined, log: string | undefined;
+  let failedTurn: Source | undefined;
+  const refusal = () => log ? agyFailure(bounded(log, 8 * 1024 * 1024), start) : undefined;
   try {
     await confirmGrant(job, herdr);
     let spend: (() => Promise<void>) | undefined;
@@ -328,6 +338,17 @@ export async function supervise(parent: Pane) {
         state.remove(digest(old));
       };
     }
+    // After authorization and resume checks, but before opening or spending.
+    const denied = await preflight(kind, model);
+    if (denied) {
+      pointer.failure = denied;
+      return;
+    }
+    if (kind === 'agy') {
+      logDir = mkdtempSync('/tmp/hd-agy-');
+      log = join(logDir, 'cli.log');
+      writeFileSync(log, '', { mode: 0o600, flag: 'wx' });
+    }
     focus = await watchFocus();
     opening = true;
     const tab = await openTab(parent, job.title ?? kind + ' task ' + key.slice(0, 8), focus);
@@ -339,7 +360,7 @@ export async function supervise(parent: Pane) {
       '--agent', kind, '--display-agent', kind, '--token', 'hd_parent=' + job.grant.pane);
     await ensureIntegration(kind);
     await verify();
-    pid = await launchNative(tab, job, assigned, async () => {
+    pid = await launchNative(tab, job, assigned, log, async () => {
       if (spend) await spend();
       else {
         await confirmGrant(job, herdr, true);
@@ -405,11 +426,11 @@ export async function supervise(parent: Pane) {
       }
       // Screen classification can briefly say "blocked" during a live turn.
       // Never answer a dialog; allow an established transcript to make progress.
-      if (current.agent_status === 'blocked') {
-        blockedSince ||= now;
-        if (lastSize <= 0 || now - Math.max(blockedSince, lastGrowthAt) >= nativeTimings.startupMs)
-          throw Error('agent_blocked');
-      } else blockedSince = 0;
+      if (current.agent_status === 'blocked') blockedSince ||= now;
+      else blockedSince = 0;
+      const blocked = blockedSince > 0 && (lastSize <= 0 ||
+        now - Math.max(blockedSince, lastGrowthAt) >= nativeTimings.startupMs);
+      if (blocked && (kind !== 'agy' || lastSize <= 0)) throw Error('agent_blocked');
       // The synchronous wait budget is not a license to kill active work,
       // but stagnant working/unknown states must eventually converge.
       if (!current.agent_session && current.agent_status !== 'working' && lastSize < 0 &&
@@ -440,14 +461,23 @@ export async function supervise(parent: Pane) {
       if (!idle) settled = 0;
       // Claude can prove completion even with stale Herdr status. Other
       // clients need an idle signal as well as a verified native answer.
-      if (idle || (kind === 'claude' && (cancelling || now - lastObserve >= nativeTimings.observeMs))) {
+      if (idle || blocked || (kind === 'claude' && (cancelling || now - lastObserve >= nativeTimings.observeMs))) {
         lastObserve = now;
+        let ref: Source | undefined;
         try {
-          const ref = source(kind, current, assigned, start, !!job.prior);
-          const turn = await readTurn(pointer, ref, !idle);
+          ref = source(kind, current, assigned, start, !!job.prior);
+          const turn = await readTurn(pointer, ref, { requireTurnDuration: !idle, refusal });
+          if (blocked) throw Error('agent_blocked');
           saveProof(ref, turn.text, turn.end, turn.followUp ? 'user_active' : undefined);
           break;
         } catch (error) {
+          if (ref && error instanceof TurnFailure) {
+            failedTurn = ref;
+            pointer.failure = error.failure;
+            state.write(key, pointer);
+            break;
+          }
+          if (blocked) throw Error('agent_blocked');
           if (error instanceof Error && fatalObserveErrors.has(error.message)) throw error;
           if (error instanceof Error && error.message === 'background_pending') {
             pendingSince ||= now;
@@ -499,13 +529,14 @@ export async function supervise(parent: Pane) {
       }
       try {
         let current = await verify(pid, 'cleanup', remaining());
-        // Never close a live client without a verified proof.
-        if (current && (!pointer.proof || pointer.error === 'user_active' || job.keep)) {
+        // A rejection is terminal only for its own turn. Unlike a successful
+        // reply, preserve even an unsent draft after a visit to a failed tab.
+        if (current && ((!pointer.proof && !failedTurn) || pointer.error === 'user_active' || job.keep)) {
           pointer.cleanup = 'kept';
           break;
         }
         // The user may have typed into the same client during final flush.
-        while (pointer.proof && current && ['working', 'unknown'].includes(current.agent_status)) {
+        while (current && ['working', 'unknown'].includes(current.agent_status)) {
           if (remaining() === 0) {
             pointer.cleanup = 'kept';
             pointer.error ??= 'still_active';
@@ -515,7 +546,23 @@ export async function supervise(parent: Pane) {
           current = await verify(pid, 'cleanup', remaining());
         }
         if (pointer.cleanup === 'kept') break;
-        if (!current || (pointer.proof && ['idle', 'done'].includes(current.agent_status))) {
+        if (!current || ['idle', 'done'].includes(current.agent_status)) {
+          if (current && failedTurn) {
+            focus!.check(pointer.target.pane);
+            const latest = await readTurn(pointer, failedTurn, { refusal, timeout: Math.max(1, remaining()) })
+              .catch(error => error instanceof TurnFailure ? error.failure : undefined);
+            if (!latest || !('reason' in latest) || latest.reason !== pointer.failure?.reason || remaining() <= 0) {
+              pointer.cleanup = 'kept';
+              pointer.error = 'reply_unverified';
+              break;
+            }
+            // OpenCode export can take seconds. Re-check owner and focus.
+            if (kind === 'opencode') {
+              current = await verify(pid, 'cleanup', remaining());
+              if (!current || !['idle', 'done'].includes(current.agent_status) || remaining() <= 0) throw Error('user_active');
+            }
+            focus!.check(pointer.target.pane);
+          }
           // A new prompt or a resumed task during final flush is not ours to close.
           const proof = pointer.proof;
           if (current && proof && (kind === 'agy' || kind === 'claude') && fileSize(proof.path) !== proof.end) {
@@ -541,11 +588,14 @@ export async function supervise(parent: Pane) {
     // Only a verified final answer (not an intermediate one) beats cancellation.
     if (pointer.cancelled && kind === 'claude') {
       const ref = { session: assigned, path: claudePath(assigned) };
-      const turn = await readTurn(pointer, ref, true).catch(() => undefined);
+      const turn = await readTurn(pointer, ref, { requireTurnDuration: true }).catch(() => undefined);
       if (turn) {
         delete pointer.cancelled;
         saveProof(ref, turn.text, turn.end, turn.followUp ? 'user_active' : undefined);
       }
+    }
+    if (logDir) {
+      try { rmSync(logDir, { recursive: true, force: true }); } catch { /* never lose the receipt */ }
     }
     await release?.();
     if (pointer.cleanup === 'closed' && pointer.proof && (kind === 'claude' || kind === 'agy')) {
@@ -565,10 +615,10 @@ export async function supervise(parent: Pane) {
       state.archive(key);
       return;
     }
-    if (pointer.closedAt || pointer.cleanup === 'kept') archiveDelivered(key);
+    if (pointer.closedAt || pointer.failure || pointer.cleanup === 'kept') archiveDelivered(key);
     if (activeWake) {
       await sleep(nativeTimings.wakeDelayMs);
-      wakeIfPending(receipt, pointer.proof ? 'result' : 'unconfirmed', activeWake, () => state.read(key));
+      wakeIfPending(receipt, pointer.proof ? 'result' : pointer.failure ? 'failed' : 'unconfirmed', activeWake, () => state.read(key));
     }
   }
 }
@@ -611,6 +661,10 @@ export async function nativeResult(receipt: string, parentSession?: string, subm
       }
       if (submit && background && saved.accepted && !saved.error) {
         return { ...common, status: 'submitted' as const, wake: !!saved.wake };
+      }
+      if (saved.failure && (saved.cleanup !== 'pending' || exited || Date.now() > saved.deadline + 15000)) {
+        return { ...common, status: 'failed' as const, ...saved.failure, cleanup: saved.cleanup,
+          phase: common.pane ? 'turn' : 'preflight', cleanupReason: saved.error };
       }
       if (saved.cleanup !== 'pending') {
         if (!saved.proof) return { ...common, status: 'unconfirmed' as const,

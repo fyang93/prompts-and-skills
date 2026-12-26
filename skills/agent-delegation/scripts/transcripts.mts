@@ -2,6 +2,7 @@
 // Never select the newest session, search transcripts for prompts or read a terminal.
 import { resolve, sep } from 'node:path';
 import { digest } from './state.mts';
+import { rejectApi, rejectOpenCode, TurnFailure, type Failure } from './failures.mts';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 
 export function requireData(ok: unknown): asserts ok {
@@ -147,7 +148,8 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
     return true;
   }
   const parts: { type: string; text: string }[] = [];
-  for (const r of records(raw)) {
+  const rows = records(raw);
+  for (const [index, r] of rows.entries()) {
     if (!['user', 'assistant', 'attachment', 'progress', 'system'].includes(r.type)) continue;
     if (!r.uuid && r.type !== 'user' && r.type !== 'assistant') continue;
     // Claude records the shell's current directory after each tool call.
@@ -157,10 +159,11 @@ export function claudeTurn(raw: string, id: string, task: Task, options: ClaudeT
       started && typeof r.cwd === 'string' && resolve(r.cwd) === r.cwd && r.cwd.startsWith(root + sep)));
     links.append(r);
     if (r.isApiErrorMessage) {
-      requireData(started && r.type === 'assistant');
-      if (r.apiErrorStatus === 401) throw new Error('claude_auth_failed');
-      if (r.apiErrorStatus === 429) throw new Error('claude_rate_limited');
-      throw new Error('session_unconfirmed');
+      requireData(started && r.type === 'assistant' && r.message?.role === 'assistant' &&
+        r.isApiErrorMessage === true && r.apiErrorIsTransient !== true &&
+        !parts.length && links.settled() && !bgTaskIds.size && !sawBgLaunchWithoutId && !backgroundAgentCount &&
+        !rows.slice(index + 1).some(next => next.type === 'user' || next.type === 'assistant'));
+      rejectApi(r.apiErrorStatus, [r.apiErrorType, r.error]);
     }
     if (r.type === 'system') {
       if (r.subtype === 'compact_boundary') {
@@ -305,7 +308,13 @@ export function codex(raw: string, id: string, task: Task, model?: string) {
         result = text(p.item.content);
       }
     } else if (p.type === 'task_complete') {
-      requireData(context && result && p.turn_id === turn && p.last_agent_message === result);
+      requireData(context && input && p.turn_id === turn);
+      if (p.error) {
+        requireData(!result && p.last_agent_message == null && rows.at(-1).payload === p);
+        const info = p.error.codex_error_info;
+        rejectApi(info?.http_connection_failed?.http_status_code, [info]);
+      }
+      requireData(result && p.last_agent_message === result);
       return result;
     }
   }
@@ -320,21 +329,26 @@ export function opencode(raw: string, id: string, task: Task, model?: string) {
   requireData(info.id === id && info.directory === process.cwd() && messages.length >= 2);
   const user = messages[0].info;
   for (const [index, { info: m, parts }] of messages.entries()) {
-    requireData(m.sessionID === id && m.id && !m.error &&
+    requireData(m.sessionID === id && m.id &&
       Array.isArray(parts) && parts.every(p => p.sessionID === id && p.messageID === m.id));
     if (!index) {
-      requireData(m.role === 'user' && parts.length === 1 && matches(text(parts), task));
+      requireData(!m.error && m.role === 'user' && parts.length === 1 && matches(text(parts), task));
       if (model && m.model) requireData(m.model.providerID + '/' + m.model.modelID === model);
     } else {
       requireData(m.role === 'assistant' && m.parentID === user.id && m.time?.completed &&
         (!model || m.providerID + '/' + m.modelID === model));
+      if (m.error) {
+        requireData(next < 0 && index === messages.length - 1 && Number.isSafeInteger(m.time.completed));
+        rejectOpenCode(m.error, m.time.completed);
+      }
       requireData(m.finish === (index === messages.length - 1 ? 'stop' : 'tool-calls'));
     }
   }
   return text(messages.at(-1).parts);
 }
 
-export function agy(raw: string, task: Task, model: string | undefined, session: string, previous?: number) {
+export function agy(raw: string, task: Task, model: string | undefined, session: string, previous?: number,
+  refusal?: () => Failure | undefined) {
   const all = records(raw);
   if (previous !== undefined) requireData(all[0]?.step_index > previous);
   const first = all.findIndex(s => s.type === 'USER_INPUT');
@@ -353,6 +367,10 @@ export function agy(raw: string, task: Task, model: string | undefined, session:
   requireData(typeof input.content === 'string' && input.content.startsWith(request));
   const suffix = input.content.slice(request.length);
   requireData((!suffix || suffix.startsWith('\n<ADDITIONAL_METADATA>\n')) && !/<\/?USER_REQUEST>/.test(suffix));
+  if (next < 0 && steps.at(-1) === input && refusal) {
+    const failure = refusal();
+    if (failure) throw new TurnFailure(failure);
+  }
   // Agy leaves RUNNING steps in the append-only log. Even a DONE planner
   // response may be interim. Only the matching system sender can finish a task.
   const pending = new Set<string>();

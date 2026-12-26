@@ -204,7 +204,7 @@ test('bounded reads files larger than 8 MiB and respects maxBytes cutoff', t => 
 async function createFakeEnv(t: test.TestContext, options: {
   initialStatus?: string;
   closeFault?: 'fail-once' | 'lost-ack' | 'late-reply';
-  transcriptMode?: 'turn_duration' | 'end_turn_only' | 'unparseable' | 'idle_ok' | 'takeover' | 'background' | 'resuming';
+  transcriptMode?: 'turn_duration' | 'end_turn_only' | 'unparseable' | 'idle_ok' | 'takeover' | 'background' | 'resuming' | 'quota';
   keepWake?: boolean;
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'hd-native-sim-'));
@@ -307,6 +307,8 @@ if (cmd === 'pane current') {
       { sessionId: sid, cwd, type: 'user', uuid: 'u1', parentUuid: null, message: { content: task } },
       { sessionId: sid, cwd, type: 'assistant', uuid: 'a1', parentUuid: 'u1', message: { id: 'm1', role: 'assistant', model: 'test', stop_reason: 'end_turn', content: [{ type: 'text', text: 'claude-done' }] } },
     ];
+    if (mode === 'quota') Object.assign(rows[1], { isApiErrorMessage: true, apiErrorStatus: 429,
+      apiErrorType: 'insufficient_quota', message: { role: 'assistant', content: [{ type: 'text', text: 'private-error' }] } });
     if (mode === 'takeover') rows.push({ sessionId: sid, cwd, type: 'user', uuid: 'u2',
       parentUuid: 'a1', message: { content: 'my own follow-up' } });
     if (mode === 'resuming') {
@@ -636,4 +638,36 @@ test('stuck unknown status completes via turn_duration and keeps tab safely', as
   assert.equal(output.cleanup, 'kept');
   assert.equal(output.reason, 'still_active');
   assert.equal(existsSync(sim.closedLog), false);
+});
+
+for (const visit of [false, true]) test('quota failure: wake, status and collection; visited=' + visit, async t => {
+  const sim = await createFakeEnv(t, { initialStatus: visit ? 'working' : 'idle', transcriptMode: 'quota', keepWake: true });
+  const cli = shortBackgroundBudget(sim);
+  const { receipt, status } = JSON.parse((await cli('run', '--user-requested', '--async', '--kind', 'claude',
+    '--task', 'review')).stdout);
+  assert.equal(status, 'submitted');
+  if (visit) {
+    sim.visit();
+    const saved = JSON.parse(readFileSync(sim.statePath, 'utf8'));
+    writeFileSync(sim.statePath, JSON.stringify({ ...saved, agentStatus: 'idle' }));
+  }
+  await cli('wait', receipt);
+  const [row] = JSON.parse((await cli('status')).stdout);
+  assert.equal(row.status, 'failed');
+  assert.equal(row.reason, 'quota_exhausted');
+  const inbox = join(sim.cache, 'pi-wake', 'inbox', 'pi-sess-1');
+  const [file] = readdirSync(inbox);
+  const event = JSON.parse(readFileSync(join(inbox, file), 'utf8'));
+  assert.equal(event.kind, 'failed');
+  assert.deepEqual(Object.keys(event).sort(), ['count', 'kind', 'source', 'time']);
+  const failure = await cli('collect', '--async', receipt).catch(err => err);
+  assert.equal(failure.code, 1);
+  const result = JSON.parse(failure.stdout);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.reason, 'quota_exhausted');
+  assert.equal(result.cleanup, visit ? 'kept' : 'closed');
+  assert.equal(existsSync(sim.closedLog), !visit);
+  assert.doesNotMatch(failure.stdout, /private-error/);
+  assert.deepEqual(JSON.parse((await cli('pending')).stdout), []);
+  assert.deepEqual(readdirSync(inbox), []);
 });

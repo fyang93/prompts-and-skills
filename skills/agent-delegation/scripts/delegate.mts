@@ -26,7 +26,7 @@ function recordDelivery(receipt: string, answer: { status: string; cleanup?: str
   const retain = answer.cleanup === 'pending' || answer.cleanup === 'unconfirmed' ||
     (answer.cleanup === 'kept' || (pi && answer.status === 'result_candidate')) ||
     (answer.status === 'result_candidate' && answer.cleanup === 'closed' && /^native\.(claude|agy)\./.test(receipt));
-  if (!retain || (!pi && answer.cleanup === 'kept') || 'result' in answer || 'candidate' in answer) consumed.set(receipt, retain);
+  if (!retain || answer.status === 'failed' || (!pi && answer.cleanup === 'kept') || 'result' in answer || 'candidate' in answer) consumed.set(receipt, retain);
 }
 
 function check(condition: unknown, message: string): asserts condition {
@@ -230,7 +230,7 @@ async function nativeJob(receipt: string, session?: string,
     const { nativeResult } = await import('./native.mts');
     const answer = await nativeResult(receipt, session, job, background, parentIsPi);
     recordDelivery(receipt, answer, false);
-    if (answer.status === 'unconfirmed') process.exitCode = 1;
+    if (answer.status === 'unconfirmed' || answer.status === 'failed') process.exitCode = 1;
     return answer;
   } catch (error) { return failure(error, { receipt }); }
 }
