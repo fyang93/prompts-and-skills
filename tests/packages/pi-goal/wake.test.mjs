@@ -82,11 +82,8 @@ for (const mode of ["tui", "rpc"]) {
       answers[0].resolve(false);
     }
     await pending;
-    if (mode === "tui") {
-      assert.equal(input, "/goal reviewed draft");
-      await held();
-      input = "";
-    }
+    // Closing the dialog leaves a draft, not another pending prompt.
+    if (mode === "tui") assert.equal(input, "/goal reviewed draft");
     // A slow extension earlier in Pi's listener order can delay a start
     // callback past the matching end. It must not permanently lock the inbox.
     for (const type of ["ui_prompt_end", "ui_prompt_start"]) {
@@ -98,6 +95,7 @@ for (const mode of ["tui", "rpc"]) {
     assert.equal(calls.length, 1);
     assert.match(calls[0], /preview-worker/);
     assert.doesNotMatch(calls[0], /reviewed draft/);
+    if (mode === "tui") assert.equal(input, "/goal reviewed draft");
     assert.ok(!existsSync(path));
 
     // Bind both checkpoint formats to real deliveries, not copied fixtures.
