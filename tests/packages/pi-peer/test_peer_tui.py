@@ -33,49 +33,40 @@ class Provider(BaseHTTPRequestHandler):
             self.server.started.set()
             self.server.resume.wait(timeout=10)
         text = "fixture-response"
-        if "check-second" in str(last):
-            text = "handled-second"
-        if "shareable-123" in str(last):
-            text = "brief-answer"
-        delta, finish = {"role": "assistant", "content": text}, "stop"
+        calls = []
+        def tool(name, args, key):
+            function = dict(name=name, arguments=json.dumps(args))
+            calls.append(dict(index=len(calls), id="call-" + key, type="function", function=function))
         match = re.search(r"provider-call-(\w+)", str(last)) if message["role"] == "user" else None
-        call = match[1] if match else None
-        if message["role"] == "user" and "ordinary-final-42" in str(last) and '"reply"' in str(last):
-            delta["content"] = "synthesis-result-42"
-            call = None
-        elif message["role"] == "user" and "问问 B 做得怎么样了" in str(last):
-            self.server.calls["direct"] = dict(op="ask", name="B", text="你做得怎么样了？")
-            call = "direct"
-        elif message["role"] == "user" and "回复 Alice：测试已通过" in str(last):
-            self.server.calls["named"] = dict(op="reply", text="测试已通过")
-            call = "named"
-        elif message["role"] == "user" and "请回复 ordinary-final-42" in str(last):
-            self.server.calls["answer"] = dict(op="reply", text="好的，ordinary-final-42")
-            call = "answer"
-        if message["role"] == "user" and "model-round-trip" in str(last):
-            if "Continue the task" in str(last):
-                delta["content"] = "resumed-after-reply"
+        if message["role"] == "tool":
+            if message["tool_call_id"] == "call-status":
+                text = "status-from-main: " + ("running-42" if "running-42" in str(last) else "unknown")
             else:
-                # Only the receiving agent knows the question ID. No scripted forwarding by the user.
-                mid = re.search(r'"id":"([a-f0-9]{16})"', str(last))[1]
-                self.server.calls["respond"] = dict(op="reply", id=mid, text="verified-result")
-                call = "respond"
-        if "Extract one explicit user instruction" in str(payload["messages"][0]):
-            call, intent = None, {}
-            if last == "问问 B 做得怎么样了":
-                intent = dict(op="ask", target="B", text="做得怎么样了")
-            elif last == "回复 Alice：测试已通过":
-                intent = dict(op="reply", target="Alice", text="测试已通过")
-            elif last == "请回复 ordinary-final-42":
-                intent = dict(op="reply", target="", text="ordinary-final-42")
-            delta["content"] = json.dumps(intent)
-        if call:
-            function = dict(name="peer", arguments=json.dumps(self.server.calls[call]))
-            tool = dict(index=0, id="call-" + call, type="function", function=function)
-            delta, finish = {"role": "assistant", "tool_calls": [tool]}, "tool_calls"
-        elif message["role"] == "tool":
-            # Unique per request, so waiting for it cannot match an earlier redraw.
-            delta["content"] = f"tool-finished-{len(self.server.requests)}"
+                text = f"tool-finished-{len(self.server.requests)}"
+        elif "[peer]" in str(last):
+            raw = last if isinstance(last, str) else last[-1]["text"]
+            rows = [json.loads(line) for line in raw.splitlines() if line.startswith("{")]
+            if len(rows) > 1:
+                if any(r["text"] == "first-1" for r in rows):
+                    self.server.batch.set()
+                    self.server.finish_batch.wait(timeout=12)
+                for i, row in enumerate(rows):
+                    if row.get("replyTo"):
+                        tool("peer", dict(op="reply", id=row["replyTo"], text="for-" + row["text"]), str(i))
+            elif rows[0]["kind"] == "reply":
+                text = "reported-" + rows[0]["text"]
+            elif rows[0]["text"] == "现在还有正在运行的任务吗？":
+                tool("read", dict(path="status.txt"), "status")
+            else:
+                text = "reply-" + rows[0]["text"]
+        elif match:
+            tool("peer", self.server.calls[match[1]], match[1])
+        elif "问问 main 现在还有正在运行的任务吗" in str(last):
+            tool("peer", dict(op="ask", name="main", text="现在还有正在运行的任务吗？"), "direct")
+        elif "问问 B 做得怎么样了" in str(last):
+            tool("peer", dict(op="ask", name="B", text="做得怎么样了"), "direct")
+        delta = {"role": "assistant", "tool_calls": calls} if calls else {"role": "assistant", "content": text}
+        finish = "tool_calls" if calls else "stop"
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -137,6 +128,10 @@ class PeerTerminal(unittest.TestCase):
         self.resume = model.resume = threading.Event()
         self.requests = model.requests = []
         self.calls = model.calls = {}
+        self.batch = model.batch = threading.Event()
+        self.finish_batch = model.finish_batch = threading.Event()
+        self.addCleanup(self.finish_batch.set)
+        self.addCleanup(self.resume.set)
         threading.Thread(target=model.serve_forever, daemon=True).start()
         self.addCleanup(model.shutdown)
         agent = self.home / ".pi/agent"
@@ -152,27 +147,111 @@ class PeerTerminal(unittest.TestCase):
             });
         """)
 
-    def test_peer_name_at_launch_before_any_model_call(self):
-        receiver = Terminal(self, "service", "--name", "IndependentTitle", "--peer-name", "小蓝")
-        if "😎 小蓝" not in receiver.ready:
-            receiver.wait("😎 小蓝")
-        sender = Terminal(self, "other")
-        self.assertFalse(Path(receiver.path).exists())
-        sender.submit("/peer ask 小蓝 before-first-turn", "delivered")
-        receiver.wait("before-first-turn")
-        receiver.submit("/peer reply launch-ok", "answered")
-        sender.wait("launch-ok")
-        self.assertEqual(self.requests, [])
-        receiver.submit("first real prompt", "fixture-response")
-        self.assertNotIn("before-first-turn", str(self.requests))
-        saved = [json.loads(line) for line in Path(receiver.path).read_text().splitlines()]
-        self.assertEqual([e["name"] for e in saved if e["type"] == "session_info"][-1], "IndependentTitle")
-        receiver.stop()
-        sender.submit("/peer tell 小蓝 offline-after-save", "delivered")
-        resumed = Terminal(self, "service", "--session", receiver.path)
-        if "offline-after-save" not in resumed.ready:
-            resumed.wait("offline-after-save")
-        self.assertEqual(self.rows("SELECT name FROM contacts"), [("小蓝",)])
+    def test_automatic_anonymous_round_trip_uses_real_main_tools(self):
+        a = Terminal(self, "origin")
+        b = Terminal(self, "service", "--peer-name", "main")
+        (self.home / "service/status.txt").write_text("running-42")
+        b.submit("receiver-context", "fixture-response")
+        a.submit("asker-context", "fixture-response")
+        a.submit("问问 main 现在还有正在运行的任务吗？", "reported-status-from-main: running-42")
+        time.sleep(1.2)
+        self.assertEqual(self.rows("SELECT name FROM contacts"), [("main",)])
+        self.assertEqual(self.rows("SELECT fromName,state,answer FROM mail"),
+                         [("(unnamed)", "answered", "status-from-main: running-42")])
+        self.assertEqual(len(self.requests), 7)
+        for request in self.requests:
+            self.assertTrue(request.get("tools"))
+        self.assertIn("receiver-context", str(self.requests[4]))
+        self.assertNotIn("asker-context", str(self.requests[4]))
+        self.assertIn("asker-context", str(self.requests[-1]))
+        self.assertNotIn("receiver-context", str(self.requests[-1]))
+        self.assertIn("running-42", str(self.requests[5]["messages"][-1]))
+        self.assertEqual(self.requests[5]["messages"][-1]["role"], "tool")
+
+    def test_batches_are_single_real_inputs_and_separate_replies(self):
+        a, b = Terminal(self, "one"), Terminal(self, "two")
+        main = Terminal(self, "service", "--peer-name", "main")
+        os.write(main.master, b"hold-busy\r")
+        self.assertTrue(self.started.wait(5))
+        a.submit("/peer ask main first-1", "delivered")
+        b.submit("/peer tell main first-2", "delivered")
+        a.submit("/peer ask main first-3", "delivered")
+        time.sleep(1.2)
+        self.assertEqual(len(self.requests), 1)
+        self.resume.set()
+        self.assertTrue(self.batch.wait(6))
+        a.submit("/peer ask main next-4", "delivered")
+        b.submit("/peer ask main next-5", "delivered")
+        self.finish_batch.set()
+        main.wait("next-5")
+        for _ in range(100):
+            if self.rows("SELECT count(*) FROM mail WHERE state='answered'") == [(5,)]:
+                break
+            time.sleep(.05)
+        self.assertEqual(self.rows("SELECT body,answer FROM mail ORDER BY seq"),
+                         [(s, "for-" + s) for s in ("first-1", "first-2", "first-3", "next-4", "next-5")])
+        time.sleep(1.5)
+        def inputs():
+            return [r["messages"][-1]["content"][0]["text"] for r in self.requests
+                    if "hold-busy" in str(r) and r["messages"][-1]["role"] == "user"
+                    and "[peer]" in str(r["messages"][-1])]
+        self.assertEqual(len(inputs()), 2)
+        first, second = inputs()
+        self.assertRegex(first, r"(?s)first-1.*first-2.*first-3")
+        self.assertNotIn("first-", second)
+        self.assertRegex(second, r"(?s)next-4.*next-5")
+        events = [json.loads(line) for line in Path(main.path).read_text().splitlines()]
+        displayed = [e["content"] for e in events if e.get("customType") == "peer" and e["display"]]
+        self.assertEqual(displayed, inputs())
+        main.submit("/reload", "Reloaded keybindings")
+        time.sleep(1.2)
+        self.assertEqual(len(inputs()), 2)
+
+    def test_deferred_turn_while_another_settlement_listener_is_running(self):
+        plugin = self.home / "listener.ts"
+        plugin.write_text("""
+          import { writeFileSync } from "node:fs";
+          export default pi => {
+            let first = true;
+            pi.on("before_agent_start", () => ({ message:
+              { customType: "memory", content: "private-memory", display: false }
+            }));
+            pi.on("agent_settled", async () => {
+              if (!first) return;
+              first = false;
+              writeFileSync("delaying", "yes");
+              await new Promise(resolve => setTimeout(resolve, 3100));
+            });
+          }
+        """)
+        a = Terminal(self, "client")
+        b = Terminal(self, "receiver", "--peer-name", "main", "-e", str(plugin))
+        b.submit("work", "fixture-response")
+        for _ in range(80):
+            if (self.home / "receiver/delaying").exists():
+                break
+            time.sleep(.02)
+        self.assertTrue((self.home / "receiver/delaying").exists())
+        a.submit("/peer ask main deferred", "delivered")
+        a.wait("reported-reply-deferred")
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.rows("SELECT state FROM mail"), [("answered",)])
+
+    def test_offline_and_draft(self):
+        a, b = Terminal(self, "one"), Terminal(self, "two")
+        b.start("Bob")
+        b.stop()
+        a.submit("/peer ask Bob delayed", "delivered")
+        b = Terminal(self, "two", "--session", b.path)
+        os.write(b.master, b"pending-draft")
+        b.wait("pending-draft")
+        time.sleep(1.3)
+        self.assertEqual(len(self.requests), 1)
+        b.submit("-end", "fixture-response")
+        a.wait("reported-reply-delayed")
+        self.assertIn("pending-draft-end", str(self.requests[1]))
+        self.assertNotIn("delayed", str(self.requests[1]["messages"][-1]))
+        self.assertEqual(len(self.requests), 4)
 
     def test_peer_name_conflict_reload_and_unsaved_exit(self):
         first = Terminal(self, "one", "--peer-name", "Blue")
@@ -183,12 +262,12 @@ class PeerTerminal(unittest.TestCase):
         first.submit("/peer name Red", "😎 Red")
         first.submit("/reload", "Reloaded keybindings")
         second.submit("/peer tell Red same-session", "delivered")
-        first.wait("same-session")
+        second.wait("reported-reply-same-session")
         first.stop()
-        second.submit("/peer tell Red stale", "Unknown local peer")
-        second.submit("/peer name Red", "😎 Red")
+        second.submit("/peer tell Red offline", "delivered")
+        second.submit("/peer name Red", "already taken")
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("Red",)])
-        self.assertEqual(self.requests, [])
+        self.assertEqual(len(self.requests), 2)
 
     def test_peer_name_on_explicit_resume_and_invalid_alias(self):
         original = Terminal(self, "work")
@@ -204,21 +283,6 @@ class PeerTerminal(unittest.TestCase):
             renamed.wait("😎 Changed")
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("Changed",)])
         self.assertEqual(len(self.requests), 1)
-
-    def test_no_ghost_after_unsaved_session_path_reuse(self):
-        path = str(self.home / "shared.jsonl")
-        a = Terminal(self, "one", "--session", path, "--peer-name", "Blue")
-        b = Terminal(self, "two", "--peer-name", "Other")
-        a.submit("/peer ask Other ephemeral", "delivered")
-        b.wait("ephemeral")
-        a.stop()
-        c = Terminal(self, "one", "--session", path)
-        c.submit("normal", "fixture-response")
-        b.submit("/peer tell Blue test", "Unknown local peer")
-        b.submit("/peer reply late", "Original session unavailable")
-        c.submit("/peer name Blue", "😎 Blue")
-        c.submit("/peer inbox", "No messages")
-        self.assertEqual(self.rows("SELECT body,state FROM mail"), [("ephemeral", "delivered")])
 
     def test_reload_reserves_an_unsaved_alias(self):
         delay = self.home / "delay.ts"
@@ -258,36 +322,6 @@ class PeerTerminal(unittest.TestCase):
         c.wait("offline-locked")
         self.assertEqual(self.rows("SELECT name FROM contacts ORDER BY name"), [("After",), ("Blue",)])
 
-    def test_no_second_processor_or_rolled_over_wake(self):
-        a = Terminal(self, "left", "--peer-name", "Alice")
-        b = Terminal(self, "right", "--peer-name", "Bob")
-        b.submit("/peer allow Alice", "Allow this peer")
-        b.submit("\x1b[B", "Wake once")
-        os.write(b.master, b"/peer decline")
-        b.wait("/peer decline")
-        a.submit("/peer ask Bob first-msg", "delivered")
-        b.wait("first-msg")
-        b.submit("", "Question declined")
-        a.submit("/peer ask Bob second-msg", "delivered")
-        b.wait("second-msg")
-        time.sleep(1.1)
-        self.assertEqual(self.requests, [])
-        b.submit("/peer decline", "Question declined")
-        b.submit("/peer permit Alice", "Shareable brief")
-        b.submit("shareable-123", "Cancel")
-        b.submit("\x1b[B", "Auto-answers")
-        os.write(b.master, b"/peer handle")
-        b.wait("/peer handle")
-        a.submit("/peer ask Bob third-msg", "delivered")
-        b.wait("third-msg")
-        b.submit("", "Give this question")
-        b.submit("\x1b[B", "fixture-response")
-        time.sleep(1.3)
-        self.assertEqual(len(self.requests), 1)
-        self.assertEqual(self.rows("SELECT state FROM mail WHERE body='third-msg'"), [("delivered",)])
-        b.submit("/peer reply main-result", "answered")
-        a.wait("main-result")
-
     def test_tab_and_unnamed_round_trip(self):
         sender, recipient = Terminal(self, "left"), Terminal(self, "right")
         sender.submit("hello", "fixture-response")
@@ -306,221 +340,18 @@ class PeerTerminal(unittest.TestCase):
         sender.submit("any news?", "delivered")
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("Alice",)])
         self.assertEqual(self.rows("SELECT body FROM mail"), [("any news?",)])
-        sender.stop()
-        row = recipient.submit("/peer inbox", "(unnamed)#")
-        key = re.search(r"([a-f0-9]{16}) · \(unnamed\)#", row).group(1)
-        recipient.submit("/peer reply ready", "answered")
-        sender = Terminal(self, "left", "--session", sender.path)
-        if "← Alice · reply" not in sender.ready:
-            sender.wait("← Alice · reply")
-        sender.submit("/peer read " + key, "ready")
-        self.assertEqual(len(self.requests), 2)
-
-    def test_chat_progress_clarification_and_resume_without_copying_ids(self):
-        sender, recipient = Terminal(self, "origin"), Terminal(self, "service")
-        sender.submit("anonymous", "fixture-response")
-        recipient.start("Service")
-        sender.submit("/peer ask Service refund-units", "delivered")
-        sender.submit("/peer wait", "Allow")
-        sender.submit("\x1b[B", "Will resume once")
-        recipient.wait("refund-units")
-        recipient.submit("/peer tell . investigating", "delivered")
-        sender.wait("investigating")
-        recipient.submit("/peer ask . which-version", "delivered")
-        sender.wait("which-version")
-        self.assertEqual(len(self.requests), 2)
-        # Choose the newest question, not the progress note.
-        sender.submit("/peer reply v2", "Reply to which message?")
-        sender.submit("", "answered")
-        recipient.wait("← (unnamed)#")
-        self.assertEqual(self.rows("SELECT answer FROM mail WHERE body='which-version'"), [("v2",)])
-        recipient.submit("/peer reply amount-in-cents", "answered")
-        sender.wait("fixture-response")
-        self.assertEqual(len(self.requests), 3)
-        model_input = str(self.requests[-1]["messages"][-1])
-        self.assertIn("amount-in-cents", model_input)
-        self.assertIn("refund-units", model_input)
-        self.assertNotIn("investigating", str(self.requests[-1]))
-        self.assertNotIn("which-version", str(self.requests[-1]))
-        self.assertEqual(self.rows("SELECT name FROM contacts"), [("Service",)])
-
-    def test_main_model_wake_once_or_explicit_handle(self):
-        a, b = Terminal(self, "left"), Terminal(self, "right")
-        a.start("Alice")
-        b.start("Bob")
-        b.submit("/peer allow Alice", "Allow this peer")
-        b.submit("\x1b[B", "Wake once")
-        a.submit("/peer tell Bob green-build", "delivered")
-        b.wait("green-build")
-        self.assertEqual(len(self.requests), 2)
-        a.submit("/peer ask Bob check-first", "delivered")
-        b.wait("fixture-response")
-        self.assertIn("check-first", str(self.requests[-1]["messages"][-1]))
-        self.assertNotIn("green-build", str(self.requests[-1]))
-        b.submit("/peer reply done", "Reply to which message?")
-        b.submit("", "answered")
-        a.submit("/peer ask Bob check-second", "delivered")
-        b.wait("check-second")
-        self.assertEqual(len(self.requests), 3)
-        b.submit("/peer handle", "Give this question")
-        b.submit("\x1b[B", "handled-second")
+        sender.wait("reported-reply-any news?")
         self.assertEqual(len(self.requests), 4)
-        self.assertIn("check-second", str(self.requests[-1]["messages"][-1]))
-
-    def test_merged_questions_allow_one_named_reply_without_id(self):
-        c, a, b = Terminal(self, "carol"), Terminal(self, "alice"), Terminal(self, "bob")
-        c.start("Carol")
-        a.start("Alice")
-        b.start("Bob")
-        os.write(b.master, b"hold-busy\r")
-        self.assertTrue(self.started.wait(5))
-        try:
-            a.submit("/peer ask Bob alice-question", "delivered")
-            c.submit("/peer ask Bob carol-question", "delivered")
-        finally:
-            self.resume.set()
-        screen = b.wait("carol-question")
-        self.assertRegex(screen, r"(?s)\[peer\] 2 messages.*alice-question.*carol-question")
-        b.submit("回复 Alice：测试已通过", "tool-finished-7")
-        self.assertEqual(self.rows("SELECT fromName,state,answer FROM mail ORDER BY seq"),
-                         [("Alice", "answered", "测试已通过"), ("Carol", "delivered", None)])
-
-    def test_queued_reply_cannot_close_an_unseen_question(self):
-        c, a, b = Terminal(self, "carol"), Terminal(self, "alice"), Terminal(self, "bob")
-        c.start("Carol")
-        a.start("Alice")
-        b.start("Bob")
-        c.submit("/peer tell Bob visible-note", "delivered")
-        b.wait("visible-note")
-        os.write(b.master, b"hold-busy\r")
-        self.assertTrue(self.started.wait(5))
-        try:
-            os.write(b.master, "请回复 ordinary-final-42\r".encode())
-            time.sleep(0.4)
-            a.submit("/peer ask Bob unseen-question", "delivered")
-        finally:
-            self.resume.set()
-        # The PTY may split the title and recipient across reads. Wait for the
-        # action below the preview, then check both parts of the dialog.
-        preview = b.wait("Send final answer (close request)")
-        self.assertIn("Send this reply", preview)
-        self.assertIn("Alice", preview)
-        b.submit("", "tool-finished-6")
-        self.assertEqual(self.rows("SELECT state,answer FROM mail ORDER BY seq"),
-                         [("delivered", None), ("delivered", None)])
-
-    def test_busy_arrivals_render_as_one_ordered_batch_and_replay_once(self):
-        a, b = Terminal(self, "sender"), Terminal(self, "worker")
-        a.start("Alice")
-        b.start("Bob")
-        os.write(b.master, b"hold-busy\r")
-        self.assertTrue(self.started.wait(5))
-        try:
-            a.submit("/peer tell Bob batch-one", "delivered")
-            a.submit("/peer ask Bob batch-two", "delivered")
-            a.submit("/peer tell Bob batch-three", "delivered")
-            time.sleep(1.3)
-            self.assertNotIn("pi-peer.chat", Path(b.path).read_text())
-        finally:
-            self.resume.set()
-        screen = b.wait("batch-three")
-        self.assertRegex(screen, r"(?s)\[peer\] 3 messages.*batch-one.*batch-two.*batch-three")
-        time.sleep(1.1)
-        self.assertEqual(len(self.requests), 3)
-        b.stop()
-        b = Terminal(self, "worker", "--session", b.path)
-        if "batch-three" not in b.ready:
-            b.wait("batch-three")
-        b.submit("continue", "fixture-response")
-        self.assertNotIn("batch-", str(self.requests[-1]))
-        transcript = Path(b.path).read_text()
-        self.assertEqual(transcript.count('"customType":"pi-peer.chat"'), 1)
-        self.assertNotIn("batch-", transcript)
-
-    def test_chat_replayed_once_without_copying_text_to_session(self):
-        a, b = Terminal(self, "left"), Terminal(self, "right")
-        a.start("Alice")
-        b.start("Bob")
-        a.submit("/peer tell Bob chat-private-note", "delivered")
-        self.assertIn("[peer] ← Alice · tell", b.wait("chat-private-note"))
-        b.stop()
-        b = Terminal(self, "right", "--session", b.path)
-        if "chat-private-note" not in b.ready:
-            b.wait("chat-private-note")
-        b.submit("continue", "fixture-response")
-        transcript = Path(b.path).read_text()
-        self.assertNotIn("chat-private-note", transcript)
-        self.assertNotIn("chat-private-note", str(self.requests[-1]))
-        self.assertEqual(transcript.count('"customType":"pi-peer.chat"'), 1)
-
-    def test_model_to_model_ask_reply_and_exactly_one_resume(self):
-        a, b = Terminal(self, "left"), Terminal(self, "right")
-        a.start("Alice")
-        b.start("Bob")
-        b.submit("/peer allow Alice", "Allow this peer")
-        b.submit("\x1b[B", "Wake once")
-        self.calls["request"] = dict(op="ask", name="Bob", text="model-round-trip")
-        a.submit("provider-call-request", "Allow + resume")
-        a.submit("\x1b[B\x1b[B", "tool-finished-4")
-        b.wait("Send this reply")
-        b.submit("\x1b[B", "tool-finished-6")
-        a.wait("resumed-after-reply")
-        self.assertIn("verified-result", str(self.requests[-1]["messages"][-1]))
-        self.assertNotIn("private-Bob", str(self.requests[-1]))
-        self.assertEqual(self.rows("SELECT state, answer FROM mail"), [("answered", "verified-result")])
-        time.sleep(1.2)
-        self.assertEqual(len(self.requests), 7)
 
     def test_name_tool_on_first_prompt(self):
         a = Terminal(self, "left")
         self.calls["name"] = dict(op="name", name="小蓝")
-        dialog = a.submit("provider-call-name", "Allow")
-        self.assertIn("(unnamed) → 小蓝", dialog)
+        a.submit("provider-call-name", "Publish this peer name?")
+        a.submit("\x1b[B", "tool-finished-2")
         self.assertEqual(self.rows("SELECT name FROM contacts"), [])
-        os.write(a.master, b"\x1b[B\r")
-        a.wait("tool-finished-2")
-        self.assertIn("小蓝#", str(self.requests[-1]["messages"][-1]))
+        a.submit("provider-call-name", "Publish this peer name?")
+        a.submit("", "tool-finished-4")
         self.assertEqual(self.rows("SELECT name FROM contacts"), [("小蓝",)])
-
-    def test_offline_draft_and_one_shot(self):
-        a, b = Terminal(self, "left"), Terminal(self, "right")
-        a.start("Alice")
-        b.start("Bob")
-        b.stop()
-        a.submit("/peer tell Bob private-note", "delivered")
-        b = Terminal(self, "right", "--session", b.path)
-        os.write(b.master, b"draft-text")
-        if "private-note" not in b.ready:
-            b.wait("private-note")
-        self.assertEqual(len(self.requests), 2)
-        b.submit("-end", "fixture-response")
-        self.assertIn("draft-text-end", str(self.requests[-1]["messages"][-1]))
-        self.assertNotIn("private-note", str(self.requests[-1]))
-        b.submit("/peer permit Alice", "Shareable brief")
-        b.submit("shareable-123", "Cancel")
-        b.submit("\x1b[B", "Auto-answers")
-        os.write(b.master, b"second-draft")
-        b.wait("second-draft")
-        a.submit("/peer ask Bob question-456", "delivered")
-        time.sleep(1.3)
-        self.assertEqual(len(self.requests), 3)
-        b.submit("-end", "fixture-response")
-        a.wait("brief-answer")
-        self.assertEqual(len(self.requests), 5)
-        answer = self.requests[-1]
-        self.assertFalse(answer.get("tools"))
-        self.assertNotIn("private-", str(answer))
-        self.assertEqual(len(answer["messages"]), 2)
-        self.assertEqual(json.loads(answer["messages"][-1]["content"]),
-                         {"brief": "shareable-123", "question": "question-456"})
-        a.stop()
-        a = Terminal(self, "left", "--session", a.path)
-        result = a.submit("/peer sent", "answered")
-        key = re.search(r"([a-f0-9]{16}) · Alice#", result).group(1)
-        a.submit("/peer read " + key, "brief-answer")
-        a.submit("next-prompt", "fixture-response")
-        self.assertNotIn("brief-answer", str(self.requests[-1]))
-        self.assertEqual(len(self.requests), 6)
 
     def call(self, terminal, key, choice=None, **request):
         """Have the provider call peer; answer its dialog; return (dialog, tool result)."""
@@ -543,129 +374,6 @@ class PeerTerminal(unittest.TestCase):
             return database.execute(query).fetchall()
         finally:
             database.close()
-
-    def test_provider_tool_calls_need_confirmation(self):
-        enter, escape, allow = b"\r", b"\x1b", b"\x1b[B\r"
-        mail = "SELECT kind, fromName, toName, body, state FROM mail ORDER BY seq"
-        a, b = Terminal(self, "left"), Terminal(self, "right")
-        a.start("Alice")
-        b.start("Bob")
-
-        dialog, result = self.call(a, "rename0", escape, op="name", name="Mallory")
-        self.assertIn("Publish this alias", dialog)
-        self.assertIn("Cancelled.", result)
-        self.assertEqual(self.rows("SELECT name FROM contacts ORDER BY key"), [("Alice",), ("Bob",)])
-        _, result = self.call(a, "rename1", allow, op="name", name="Alicia")
-        self.assertIn("Alicia#", result)
-        self.assertEqual(self.rows("SELECT name FROM contacts ORDER BY key"), [("Alicia",), ("Bob",)])
-
-        delivered = []
-        for op in ["tell", "ask"]:
-            text = op + "-payload"
-            for key, choice in [("no", enter), ("yes", allow)]:
-                with self.subTest(op=op, choice=key):
-                    dialog, result = self.call(a, op + key, choice, op=op, name="Bob", text=text)
-                    self.assertIn("Send this text to the local Pi session?", dialog)
-                    self.assertRegex(dialog, op + r" → Bob#[a-f0-9]{8}")
-                    self.assertIn(text, dialog)
-                    if key == "yes":
-                        delivered.append((op, "Alicia", "Bob", text, "delivered"))
-                    self.assertIn("delivered" if key == "yes" else "Cancelled.", result)
-                    self.assertEqual(self.rows(mail), delivered)
-
-        b.wait("ask-payload")
-        b.submit("recipient-prompt", "fixture-response")
-        self.assertIn("recipient-prompt", str(self.requests[-1]))
-        self.assertNotIn("-payload", str(self.requests[-1]))
-
-    def test_long_question_requires_reading_every_page_before_consent(self):
-        a = Terminal(self, "origin", "--peer-name", "Alice")
-        b = Terminal(self, "service", "--peer-name", "Bob", rows=24)
-        question = " ".join("label-" + str(i) for i in range(139))
-        a.submit("/peer ask Bob " + question, "delivered")
-        b.wait("label-138")
-        screen = b.submit("/peer handle", "Next page")
-        count = int(re.search(r"Preview 1/(\d+)", screen)[1])
-        self.assertGreater(count, 1)
-        for i in range(2, count + 1):
-            self.assertNotIn("Allow", screen)
-            screen = b.submit("\x1b[B", "Allow" if i == count else f"Preview {i}/{count}")
-        self.assertIn("label-138", screen)
-        self.assertEqual(self.requests, [])
-        b.submit("\x1b[B", "fixture-response")
-        self.assertEqual(len(self.requests), 1)
-
-    def test_oversized_approval_fails_closed(self):
-        a, b = Terminal(self, "left", rows=24), Terminal(self, "right")
-        a.start("Alice")
-        b.start("Bob")
-        mail = "SELECT body, state FROM mail"
-        dialog, result = self.call(a, "short", b"\x1b[B\r", op="tell", name="Bob", text="short-payload")
-        self.assertIn("short-payload", dialog)
-        self.assertIn("delivered", result)
-        delivered = [("short-payload", "delivered")]
-        self.assertEqual(self.rows(mail), delivered)
-        for key, text in [("lines30", "\n".join(f"line-{n}" for n in range(30))),
-                          ("lines120", "\n".join(f"line-{n}" for n in range(120))),
-                          ("wrapped", "x" * 3900)]:
-            with self.subTest(key):
-                # A fresh session keeps a dialog left open by one failure out of the next case.
-                a.stop()
-                a = Terminal(self, key, rows=24)
-                a.start(key)
-                output, result = self.call(a, key, op="tell", name="Bob", text=text)
-                self.assertNotIn("Allow", output)
-                self.assertIn("preview", result.lower())
-                self.assertEqual(self.rows(mail), delivered)
-
-    def test_ordinary_dialogue_without_prompts_or_other_extensions(self):
-        a = Terminal(self, "origin")
-        b = Terminal(self, "service", "--peer-name", "B")
-        a.submit("private-before", "fixture-response")
-        a.submit("问问 B 做得怎么样了", "tool-finished-4")
-        b.wait("做得怎么样了")
-        self.assertEqual(len(self.requests), 4)
-        self.assertEqual(self.rows("SELECT body FROM mail WHERE kind='ask'"), [("做得怎么样了",)])
-        self.assertNotIn("private-before", str(self.requests[2]))
-        self.assertFalse(self.requests[2].get("tools"))
-        b.submit("/peer tell . unrelated-progress", "delivered")
-        a.wait("unrelated-progress")
-        a.submit("/peer tell B old-notice", "delivered")
-        b.wait("old-notice")
-        a.submit("private-after", "fixture-response")
-        # B's first tool completion and A's synthesis can arrive in either order.
-        b.submit("请回复 ordinary-final-42", "tool-finished-")
-        screen = a.wait("synthesis-result-42")
-        self.assertNotIn("Answer · B", screen)
-        time.sleep(1.2)
-        self.assertEqual(len(self.requests), 9)
-        by_role = {r["messages"][-1]["role"]: r for r in self.requests[-2:]}
-        self.assertEqual(by_role["tool"]["messages"][-1]["tool_call_id"], "call-answer")
-        final = by_role["user"]
-        self.assertFalse(final.get("tools"))
-        self.assertEqual(len(final["messages"]), 2)
-        self.assertNotIn("private-", str(final))
-        self.assertNotIn("unrelated-progress", str(final))
-        self.assertEqual(json.loads(final["messages"][-1]["content"]),
-                         dict(request="问问 B 做得怎么样了", peer="B", question="做得怎么样了", reply="ordinary-final-42"))
-        self.assertEqual(self.rows("SELECT name FROM contacts"), [("B",)])
-        a.submit("continue ordinary work", "fixture-response")
-        self.assertNotIn("ordinary-final-42", str(self.requests[-1]))
-        self.assertNotIn("synthesis-result-42", str(self.requests[-1]))
-
-    def test_extra_context_does_not_replace_the_user_or_authorize_a_negative(self):
-        plugin = self.home / "memory.ts"
-        plugin.write_text('export default pi => pi.on("before_agent_start", () => ({ message: '
-                          '{ customType: "memory", content: "private-memory", display: false } }));')
-        a = Terminal(self, "origin", "-e", str(plugin))
-        b = Terminal(self, "service", "--peer-name", "B")
-        a.submit("问问 B 做得怎么样了", "tool-finished-3")
-        b.wait("做得怎么样了")
-        self.assertNotIn("private-memory", str(self.requests[1]))
-        self.calls["negative"] = dict(op="tell", name="B", text="secret")
-        a.submit("别把 secret 告诉 B provider-call-negative", "Send this text")
-        a.submit("", "tool-finished-6")
-        self.assertEqual(self.rows("SELECT body FROM mail"), [("做得怎么样了",)])
 
     def test_lark_worker_peer_access_matches_entry_support(self):
         local = Terminal(self, "local")
@@ -744,13 +452,13 @@ class PeerTerminal(unittest.TestCase):
         auth = receive("request")
         send(type="response", id=auth["id"], ok=True, text="")
         preview = receive("request")
-        self.assertIn("ask → B", preview["preview"])
+        self.assertIn("B", preview["preview"])
         send(type="response", id=preview["id"], ok=False, text="cancelled")
         remote.wait(quote_done)
         receive("done")
         receive("release")
         self.assertEqual(self.rows("SELECT * FROM mail"), [])
-        ask_done = f"tool-finished-{len(self.requests) + 3}"
+        ask_done = f"tool-finished-{len(self.requests) + 2}"
         send(type="prompt", id="original", text="问问 B 做得怎么样了", userText="问问 B 做得怎么样了",
              sender=dict(userId="admin", chatId="dm", chatType="p2p"))
         receive("accepted")
@@ -763,23 +471,11 @@ class PeerTerminal(unittest.TestCase):
         remote.wait(ask_done)
         receive("done")
         receive("release")
-        key = self.rows("SELECT id FROM mail WHERE kind='ask'")[0][0]
-        remote.submit("local-only", "fixture-response")
-        local.submit("/peer tell . unrelated-progress", "delivered")
-        local.submit("/peer reply " + key + " ordinary-final-42", "answered")
         result = receive("request")
         self.assertEqual((result["action"], result["token"], result["text"]),
-                         ("resume", deferred["id"], "synthesis-result-42"))
-        self.assertNotIn("preview", result)
-        self.assertNotIn("local-only", str(self.requests[-1]))
-        self.assertNotIn("unrelated-progress", str(self.requests[-1]))
+                         ("resume", deferred["id"], "reply-做得怎么样了"))
         send(type="response", id=result["id"], ok=True, text="")
-        self.assertIn("ordinary-final-42", call("read", dict(op="read", id=key), key))
-        self.assertEqual(self.rows("SELECT name FROM contacts"), [("B",)])
-        remote.submit("问问 B 做得怎么样了", f"tool-finished-{len(self.requests) + 3}")
-        local.submit("/peer reply ordinary-final-42", "answered")
-        remote.wait("synthesis-result-42")
-        remote.submit("/peer revoke", "pending wake-ups off")
+        remote.submit("问问 B 做得怎么样了", "reported-reply-做得怎么样了")
         self.assertFalse(select.select([sock], [], [], 0.3)[0])
         remote.stop()
 
