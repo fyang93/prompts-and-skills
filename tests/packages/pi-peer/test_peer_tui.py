@@ -633,12 +633,15 @@ class PeerTerminal(unittest.TestCase):
         a.submit("/peer tell B old-notice", "delivered")
         b.wait("old-notice")
         a.submit("private-after", "fixture-response")
-        b.submit("请回复 ordinary-final-42", "tool-finished-8")
+        # B's first tool completion and A's synthesis can arrive in either order.
+        b.submit("请回复 ordinary-final-42", "tool-finished-")
         screen = a.wait("synthesis-result-42")
         self.assertNotIn("Answer · B", screen)
         time.sleep(1.2)
         self.assertEqual(len(self.requests), 9)
-        final = self.requests[-1]
+        by_role = {r["messages"][-1]["role"]: r for r in self.requests[-2:]}
+        self.assertEqual(by_role["tool"]["messages"][-1]["tool_call_id"], "call-answer")
+        final = by_role["user"]
         self.assertFalse(final.get("tools"))
         self.assertEqual(len(final["messages"]), 2)
         self.assertNotIn("private-", str(final))
