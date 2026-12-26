@@ -6,15 +6,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BotController, ProgressMessage, splitText } from "../../../../packages/pi-lark/src/controller.ts";
 import { readConfigSnapshot, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
-import type { BotConfigV2, BotTransport, IncomingMessage, PushTarget, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
+import type { BotConfig, BotTransport, IncomingMessage, PushTarget, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
 
 const teamTarget: PushTarget = {
   version: 1, appId: "cli_test", chatId: "oc_team", chatType: "group", setBy: "ou_admin", setAt: "2026-01-01T00:00:00Z",
 };
 
-async function fixture(prefix: string, overrides: Partial<BotConfigV2> = {}) {
+async function fixture(prefix: string, overrides: Partial<BotConfig> = {}) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
-  const config: BotConfigV2 = {
+  const config: BotConfig = {
     version: 2, brand: "feishu", appId: "cli_test", appSecret: "secret",
     adminId: "ou_admin", allowlist: ["ou_a", "ou_b", "ou_x", "ou_other", "ou_allowed"],
     groups: [], pushTarget: null, commands: {}, ...overrides,

@@ -102,6 +102,14 @@ class PiWakeTests(unittest.TestCase):
         path = self.base / "jobs" / "session_a" / (job["id"] + ".json")
         self.assertEqual(json.loads(path.read_text()), job)
 
+    def test_unacknowledged_timer_ignores_file_mtime(self):
+        job = self.run_cli("every", "60")["job"]
+        path = self.base / "jobs" / "session_a" / (job["id"] + ".json")
+        os.utime(path, (job["due"] / 1000 + 1,) * 2)
+        self.assertEqual(self.run_cli("list")["jobs"], [job])
+        path.with_suffix(".json.ack").write_text(str(job["due"]))
+        self.assertEqual(self.run_cli("list")["jobs"][0]["due"], job["due"] + job["interval"])
+
     def test_every_requires_at_least_one_second(self):
         payload = self.run_cli("every", "0.999", expect_ok=False)
         self.assertFalse(payload["ok"])

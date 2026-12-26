@@ -240,15 +240,13 @@ test("--sync upgrades once, waits when busy, and never downgrades", {timeout: 80
   assert.equal(JSON.parse(readFileSync(marker)).version,newer);
 });
 
-test("--sync recovers a legacy lock and a killed owner, never a live owner", {timeout:8000}, async t => {
+test("--sync recovers an empty lock and a killed owner, never a live owner", {timeout:8000}, async t => {
   const {home,dir,start} = setup(t);
   const env = {HOME:home, PI_BROWSE_DIR:dir, PI_BROWSE_USER_DATA_DIR:join(home,"profile")};
   const port = await start();
   const lock = join(dir,"sync.lock");
   mkdirSync(lock);
   const busy = () => assert.equal(spawnSync(process.execPath,[install,"--sync"],{env}).status,75);
-  busy();
-  utimesSync(lock, 1, 1);
   const owner = spawn(process.execPath,[install,"--sync"],{env});
   const killed = once(owner,"close");
   assert.equal((await port.next()).payload.op,"status");
@@ -263,6 +261,35 @@ test("--sync recovers a legacy lock and a killed owner, never a live owner", {ti
   port.reply({id:status.id,value:JSON.parse(readFileSync(join(dir,"installed.json"))).version});
   assert.equal((await closed)[0],0);
   assert.equal(lstatSync(lock,{throwIfNoEntry:false}),undefined);
+});
+
+test("--sync exit tolerates a successor taking over the empty lock", {timeout:8000}, async t => {
+  const {home,dir,start} = setup(t);
+  const port = await start();
+  const hook = join(home,"takeover.cjs"), lock = join(dir,"sync.lock");
+  writeFileSync(hook, `
+    const fs = require("node:fs"), remove = fs.rmdirSync;
+    fs.rmdirSync = (path, ...args) => {
+      if (path === process.env.LOCK) {
+        remove(path);
+        fs.mkdirSync(path);
+        fs.writeFileSync(path + "/successor", "");
+      }
+      return remove(path, ...args);
+    };
+    require("node:module").syncBuiltinESMExports();
+  `);
+  const env = {HOME:home, PI_BROWSE_DIR:dir, PI_BROWSE_USER_DATA_DIR:join(home,"profile"), LOCK:lock};
+  const owner = spawn(process.execPath,["--require",hook,install,"--sync"],{env});
+  let stderr = "";
+  owner.stderr.on("data", chunk => { stderr += chunk; });
+  const closed = once(owner,"close");
+  const status = await port.next();
+  port.reply({id:status.id,value:JSON.parse(readFileSync(join(dir,"installed.json"))).version});
+  const [code] = await closed;
+  assert.deepEqual(readdirSync(lock),["successor"]);
+  assert.equal(stderr,"");
+  assert.equal(code,0);
 });
 
 test("an interrupted native deployment leaves the previous host runnable", async t => {

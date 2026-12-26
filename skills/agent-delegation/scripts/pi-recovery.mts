@@ -44,12 +44,11 @@ export function archiveDelivered(key: string) {
   if (saved?.cleanup === 'closed' && saved.delivered && (saved.pi || saved.closedAt)) state.archive(key);
 }
 
-function read(key: string, archived = false): Pointer {
+function read(key: string, archived = false) {
   const data = state.read(key) ?? (archived && state.archived(key));
-  if (archived && !data) throw Error('receipt_unavailable');
-  if (!data || digest(data.receipt) !== key) throw Error('receipt_damaged');
-  // Tern receipts from before the two Pi delivery paths were unified.
-  if (!data.pi && data.tern) data.pi = { ...data.tern, pane: data.target.pane, name: data.target.name };
+  if (!data) throw Error('receipt_unavailable');
+  if (typeof data.receipt !== 'string' || digest(data.receipt) !== key ||
+      (data.receipt.split('.')[1] === 'pi' && !data.pi)) throw Error('receipt_damaged');
   return data;
 }
 
@@ -59,8 +58,7 @@ export async function observeReceipt(receipt: string, wait: boolean) {
   const key = digest(receipt);
   let stale = false;
   for (;;) {
-    const saved = state.read(key);
-    if (!saved || saved.receipt !== receipt) throw Error('receipt_unavailable');
+    const saved = read(key);
     if (saved.cleanup !== 'pending') return { status: 'ready', receipt };
     const pid = saved.ownerPid ?? saved.pi?.pid;
     const expired = saved.deadline && Date.now() > saved.deadline + 15000;
@@ -90,7 +88,7 @@ export function recovered(onDamaged: () => void) {
   });
 }
 
-export function pointer(receipt: string, resume = false) {
+export function pointer(receipt: string, resume = false): Pointer {
   const saved = read(digest(receipt), resume);
   if (resume && saved.cleanup === 'closed' && (!saved.closedAt || Date.now() - saved.closedAt >= lifetime))
     throw Error('receipt_expired');
@@ -99,7 +97,7 @@ export function pointer(receipt: string, resume = false) {
 
 export async function replay(receipt: string, direct = false) {
   const deadline = Date.now() + foregroundMs(wake);
-  let saved = read(digest(receipt));
+  let saved = pointer(receipt);
   let proofSeenAt = 0;
   while (saved.cleanup === 'pending') {
     if (saved.answerHash && saved.end !== undefined) {
@@ -107,7 +105,7 @@ export async function replay(receipt: string, direct = false) {
       if ((saved.ownerPid && !alive(saved.ownerPid)) || Date.now() - proofSeenAt >= 15000) break;
     }
     if (!saved.answerHash && saved.ownerPid && !alive(saved.ownerPid)) {
-      saved = read(digest(receipt));
+      saved = pointer(receipt);
       if (saved.cleanup === 'pending' && !saved.answerHash) throw Error('owner_unavailable');
       break;
     }
@@ -117,7 +115,7 @@ export async function replay(receipt: string, direct = false) {
       return { status: 'submitted', pane: saved.target.pane, receipt, wake: wake && !!saved.wake, cleanup: 'pending' };
     }
     await sleep(100);
-    saved = read(digest(receipt));
+    saved = pointer(receipt);
   }
   return verify(saved, direct);
 }

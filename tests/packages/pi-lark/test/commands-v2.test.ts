@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { BotController } from "../../../../packages/pi-lark/src/controller.ts";
 import { loadConfig, validateConfig, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
-import type { BotTransport, BotConfigV2, IncomingMessage, ModelSpec, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
+import type { BotTransport, BotConfig, IncomingMessage, ModelSpec, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
 
 const FIXTURE = resolve(import.meta.dirname, "fixtures/test-command.mjs");
 const SECRET = "SYNTHETIC_SECRET_COMMAND_NOT_REAL";
@@ -45,7 +45,7 @@ function commandArgv(log: string, mode: string, ...args: string[]): string[] {
   return [process.execPath, FIXTURE, log, mode, ...args];
 }
 
-function makeConfig(overrides: Partial<BotConfigV2> = {}): BotConfigV2 {
+function makeConfig(overrides: Partial<BotConfig> = {}): BotConfig {
   const appId = overrides.appId ?? "cli_test";
   return {
     version: 2, brand: "feishu", domain: "feishu", appId, appSecret: SECRET,
@@ -107,11 +107,11 @@ test("only a standalone /new resets history", async () => {
 
 test("configured commands require authorization, run fixed argv exactly and reply to the source message", async () => {
   const { root, project, stateDir, log } = await projectWith(makeConfig());
-  const config = await loadConfig(stateDir) as BotConfigV2;
+  const config = await loadConfig(stateDir) as BotConfig;
   config.commands = { ping: { argv: commandArgv(log, "echo", "fixed-ok") } };
   await writePrivateJson(join(stateDir, "config.json"), config);
   const transport = new FakeTransport(), workers = new FakeWorkers();
-  const bot = new BotController({ config: await loadConfig(stateDir) as BotConfigV2, stateDir, transport, workers,
+  const bot = new BotController({ config: await loadConfig(stateDir) as BotConfig, stateDir, transport, workers,
     projectDir: project });
   try {
     await bot.start();
@@ -136,7 +136,7 @@ test("configured commands require authorization, run fixed argv exactly and repl
 
 test("command failures, empty output, extra args, quotes and attachments never reach the model", async () => {
   const { root, project, stateDir, log } = await projectWith(makeConfig());
-  const config = await loadConfig(stateDir) as BotConfigV2;
+  const config = await loadConfig(stateDir) as BotConfig;
   config.commands = {
     fail: { argv: commandArgv(log, "fail") },
     empty: { argv: commandArgv(log, "empty") },
@@ -144,7 +144,7 @@ test("command failures, empty output, extra args, quotes and attachments never r
   };
   await writePrivateJson(join(stateDir, "config.json"), config);
   const transport = new FakeTransport(), workers = new FakeWorkers();
-  const bot = new BotController({ config: await loadConfig(stateDir) as BotConfigV2, stateDir, transport, workers, projectDir: project });
+  const bot = new BotController({ config: await loadConfig(stateDir) as BotConfig, stateDir, transport, workers, projectDir: project });
   try {
     await bot.start();
     await bot.receive(msg("fail", "/fail"));
@@ -170,16 +170,16 @@ test("built-ins and ordinary messages keep their behavior; configured commands s
   const a = await projectWith(makeConfig());
   const b = await projectWith(makeConfig({ appId: "cli_test_b", allowlist: ["ou_bob"] }));
   for (const [entry, tag] of [[a, "PROJECT-A"], [b, "PROJECT-B"]] as const) {
-    const config = await loadConfig(entry.stateDir) as BotConfigV2;
+    const config = await loadConfig(entry.stateDir) as BotConfig;
     config.commands = { ping: { argv: commandArgv(entry.log, "echo", tag) } };
     await writePrivateJson(join(entry.stateDir, "config.json"), config);
   }
   const transportA = new FakeTransport(), workersA = new FakeWorkers();
   const transportB = new FakeTransport(), workersB = new FakeWorkers();
-  const botA = new BotController({ config: await loadConfig(a.stateDir) as BotConfigV2, stateDir: a.stateDir, transport: transportA, workers: workersA,
+  const botA = new BotController({ config: await loadConfig(a.stateDir) as BotConfig, stateDir: a.stateDir, transport: transportA, workers: workersA,
     projectDir: a.project,
     defaultModel: { provider: "openai", id: "default" }, availableModels: [{ provider: "openai", id: "default" }, { provider: "openai", id: "fast" }] });
-  const botB = new BotController({ config: await loadConfig(b.stateDir) as BotConfigV2, stateDir: b.stateDir, transport: transportB, workers: workersB,
+  const botB = new BotController({ config: await loadConfig(b.stateDir) as BotConfig, stateDir: b.stateDir, transport: transportB, workers: workersB,
     projectDir: b.project });
   try {
     await botA.start(); await botB.start();
@@ -201,11 +201,11 @@ test("built-ins and ordinary messages keep their behavior; configured commands s
 
 test("configured command message IDs are deduplicated in-process and across restarts", async () => {
   const { root, project, stateDir, log } = await projectWith(makeConfig());
-  const config = await loadConfig(stateDir) as BotConfigV2;
+  const config = await loadConfig(stateDir) as BotConfig;
   config.commands = { ping: { argv: commandArgv(log, "echo", "once") } };
   await writePrivateJson(join(stateDir, "config.json"), config);
   const workers = new FakeWorkers();
-  const bot = new BotController({ config: await loadConfig(stateDir) as BotConfigV2, stateDir, transport: new FakeTransport(), workers, projectDir: project });
+  const bot = new BotController({ config: await loadConfig(stateDir) as BotConfig, stateDir, transport: new FakeTransport(), workers, projectDir: project });
   try {
     await bot.start();
     await bot.receive(msg("dup", "/ping"));
@@ -215,7 +215,7 @@ test("configured command message IDs are deduplicated in-process and across rest
     assert.deepEqual(workers.calls, []);
   } finally { await bot.stop(); }
   try {
-    const again = new BotController({ config: await loadConfig(stateDir) as BotConfigV2, stateDir, transport: new FakeTransport(), workers, projectDir: project });
+    const again = new BotController({ config: await loadConfig(stateDir) as BotConfig, stateDir, transport: new FakeTransport(), workers, projectDir: project });
     await again.start();
     await again.receive(msg("dup", "/ping"));
     await again.drain();
@@ -227,14 +227,14 @@ test("configured command message IDs are deduplicated in-process and across rest
 
 test("hot reload updates commands and admin removal stops the listener", async () => {
   const { root, project, stateDir, log } = await projectWith(makeConfig());
-  const initial = await loadConfig(stateDir) as BotConfigV2;
+  const initial = await loadConfig(stateDir) as BotConfig;
   initial.commands = { ping: { argv: commandArgv(log, "echo", "V1") } };
   await writePrivateJson(join(stateDir, "config.json"), initial);
   const transport = new FakeTransport(), workers = new FakeWorkers();
-  const bot = new BotController({ config: await loadConfig(stateDir) as BotConfigV2, stateDir, transport, workers, projectDir: project });
+  const bot = new BotController({ config: await loadConfig(stateDir) as BotConfig, stateDir, transport, workers, projectDir: project });
   try {
     await bot.start();
-    const base = await loadConfig(stateDir) as BotConfigV2;
+    const base = await loadConfig(stateDir) as BotConfig;
     await bot.receive(msg("one", "/ping"));
     await bot.drain();
     const firstReply = transport.sends.find((send) => send.replyTo === "one");
@@ -262,13 +262,13 @@ test("hot reload updates commands and admin removal stops the listener", async (
 test("unbound v2 config does not start a listener; commands redact secrets and enforce timeout/output limits", async () => {
   const { root, project, stateDir, log } = await projectWith(makeConfig({ adminId: undefined }));
   const idleTransport = new FakeTransport();
-  const idle = new BotController({ config: await loadConfig(stateDir) as BotConfigV2, stateDir, transport: idleTransport, workers: new FakeWorkers(), projectDir: project });
+  const idle = new BotController({ config: await loadConfig(stateDir) as BotConfig, stateDir, transport: idleTransport, workers: new FakeWorkers(), projectDir: project });
   await assert.rejects(idle.start(), /管理员/);
   assert.equal(idle.status.active, false);
   assert.equal(idleTransport.stopped, false);
   await idle.stop();
 
-  const config = await loadConfig(stateDir) as BotConfigV2;
+  const config = await loadConfig(stateDir) as BotConfig;
   config.adminId = "ou_admin";
   config.commands = {
     secret: { argv: commandArgv(log, "secret", SECRET) },
@@ -278,7 +278,7 @@ test("unbound v2 config does not start a listener; commands redact secrets and e
   await writePrivateJson(join(stateDir, "config.json"), config);
   const transport = new FakeTransport(), workers = new FakeWorkers();
   const bot = new BotController({
-    config: await loadConfig(stateDir) as BotConfigV2, stateDir, transport, workers, projectDir: project,
+    config: await loadConfig(stateDir) as BotConfig, stateDir, transport, workers, projectDir: project,
     commandTimeoutMs: 120, commandMaxOutputBytes: 256,
   });
   try {
@@ -326,11 +326,11 @@ test("/stop cancels only the configured command running in its own chat", { time
 
 test("stopping the controller kills running configured commands", async () => {
   const { root, project, stateDir, log } = await projectWith(makeConfig());
-  const config = await loadConfig(stateDir) as BotConfigV2;
+  const config = await loadConfig(stateDir) as BotConfig;
   config.commands = { sleeper: { argv: commandArgv(log, "pid-sleep") } };
   await writePrivateJson(join(stateDir, "config.json"), config);
   const transport = new FakeTransport();
-  const bot = new BotController({ config: await loadConfig(stateDir) as BotConfigV2, stateDir, transport, workers: new FakeWorkers(), projectDir: project });
+  const bot = new BotController({ config: await loadConfig(stateDir) as BotConfig, stateDir, transport, workers: new FakeWorkers(), projectDir: project });
   try {
     await bot.start();
     await bot.receive(msg("sleeper", "/sleeper"));

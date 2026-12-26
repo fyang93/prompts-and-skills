@@ -268,6 +268,12 @@ class RetryTests(unittest.TestCase):
 
 
 class CheckpointTests(unittest.TestCase):
+    def test_force_is_not_an_overwrite_option(self):
+        with patch.object(sys, "argv", [str(script), "video.mp4", "--force"]), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                module.parse_args()
+        self.assertEqual(error.exception.code, 2)
+
     def invoke_main(self, directory, output, side_effect, extra=()):
         provider = Path(directory) / "provider.py"
         provider.write_text("# offline mock provider\\n", encoding="utf-8")
@@ -336,7 +342,7 @@ class CheckpointTests(unittest.TestCase):
             self.assertEqual(output.read_text(), "校对稿")
             self.assertEqual(checkpoint.read_text(), "old checkpoint")
 
-            result, _, _, _ = self.invoke_main(directory, output, ["一", KeyboardInterrupt()], ("--force",))
+            result, _, _, _ = self.invoke_main(directory, output, ["一", KeyboardInterrupt()], ("--from-scratch",))
             self.assertEqual(result, 130)
             self.assertEqual(output.read_text(), "校对稿")
             result, _, _, calls = self.invoke_main(directory, output, ["二", "三"])

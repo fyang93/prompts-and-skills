@@ -78,9 +78,34 @@ class WakeListenerTests(unittest.TestCase):
         self.assertEqual(result.get("active"), "shared")
         return result["turns"]
 
+    def test_cancel_during_ack_lookup_does_not_admit_a_tick(self):
+        subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", """
+            import fs from "node:fs/promises";
+            import { syncBuiltinESMExports } from "node:module";
+            import assert from "node:assert/strict";
+            import { sessionQueue } from "./extensions/queue.ts";
+            const dir = process.env.XDG_CACHE_HOME + "/pi-wake/jobs/shared";
+            const id = "1234567890abcdef", path = dir + "/" + id + ".json";
+            await fs.mkdir(dir, {recursive:true});
+            await fs.writeFile(path, JSON.stringify({id, label:"repeat", interval:1000, due:1}));
+            const read = fs.readFile;
+            let cancelled = false;
+            fs.readFile = async (file, ...args) => {
+                if (file === path + ".ack") {
+                    await fs.unlink(path);
+                    cancelled = true;
+                }
+                return read(file, ...args);
+            };
+            syncBuiltinESMExports();
+            const {timers} = await sessionQueue("shared").readQueue();
+            assert.ok(cancelled);
+            assert.deepEqual(timers, []);
+        """], cwd=WAKE, env=self.env, check=True)
+
     def test_tui_abort_merges_backlog_without_restarting_or_silencing_future_events(self):
         subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", """
-            import { writeFileSync, readdirSync, mkdirSync, utimesSync } from "node:fs";
+            import { writeFileSync, readdirSync, mkdirSync } from "node:fs";
             import assert from "node:assert/strict";
             import wake from "./extensions/index.ts";
 
@@ -141,7 +166,6 @@ class WakeListenerTests(unittest.TestCase):
                 const id = String(n).padStart(16, "0");
                 const path = jobs + "/" + id + ".json";
                 writeFileSync(path, JSON.stringify({id, label, due:Date.now()+offset, interval}));
-                utimesSync(path, 0, 0);
                 return id + ".json";
             }
             timer(1, "once", -1000);

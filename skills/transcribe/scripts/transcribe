@@ -638,10 +638,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--checkpoint", type=Path, help="断点 checkpoint 路径（默认 <output>.checkpoint.json）")
     parser.add_argument(
         "--from-scratch",
-        "--force",
-        dest="from_scratch",
         action="store_true",
-        help="明确忽略已有 checkpoint 并从头重做（--force 为兼容别名）",
+        help="明确忽略已有 checkpoint 并从头重做",
     )
     return parser.parse_args()
 

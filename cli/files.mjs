@@ -28,7 +28,7 @@ export function fingerprint(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-const repositories = new Set(["norepfy/pi-buff", "norepfy/pi-kit", "norepfy/agent-kit", "fyang93/agent-kit", "fyang93/my-skills"]);
+const repository = "norepfy/pi-buff";
 
 // A skill owns its entire subtree. Only configured prompt directories
 // recurse; the default .pi/prompts directory stays flat.
@@ -86,7 +86,7 @@ export function fileStatus(item, scope, settings) {
     if (skill) {
       if (!stat.isDirectory() || !inspect(join(path, "SKILL.md"))?.isFile()) return { path, status: "unknown" };
       // The lock identifies the owner only. Versions and edits belong to skills.
-      if (targetCopy && lock && (!repositories.has(lock.source) ||
+      if (targetCopy && lock && (lock.source !== repository ||
           (lock.skillPath && lock.skillPath !== `skills/${name}/SKILL.md`))) {
         return { path, status: "different source" };
       }
@@ -120,7 +120,7 @@ export function removedResources(catalog, scope) {
   try { skills = readJson(scope.lock).skills; }
   catch { return []; } // Individual resources report unreadable locks.
   return Object.entries(skills ?? {})
-    .filter(([name, entry]) => !known.has(name) && /^[\w-][\w.-]*$/.test(name) && repositories.has(entry?.source))
+    .filter(([name, entry]) => !known.has(name) && /^[\w-][\w.-]*$/.test(name) && entry?.source === repository)
     .map(([name]) => ({ kind: "skills", name, source: "", description: "Removed upstream", removed: true }))
     .sort((a, b) => a.name.localeCompare(b.name, "en"));
 }

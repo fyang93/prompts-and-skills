@@ -69,16 +69,19 @@ test("the picker sees both scopes, legacy Pi skills and external installs withou
 test("skill discovery reads ownership, not versions, hashes or local edits", async t => {
   const { local, skill, write, target } = fixture(t);
   write(target, "custom");
-  const demo = { source: "norepfy/pi-kit", skillPath: "skills/demo/SKILL.md", ref: "main" };
+  const demo = { source: "norepfy/pi-buff", skillPath: "skills/demo/SKILL.md", ref: "main" };
   const save = () => writeFileSync(local.lock, JSON.stringify({ skills: { demo } }));
   save();
   assert.equal(installation(skill, local).status, "installed");
   assert.equal(installation(skill, local).managed, true);
   assert.equal(await install(skill, local), "unchanged");
   assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "custom");
-  demo.source = "other/repo";
-  save();
-  await assert.rejects(install(skill, local), /different source/);
+  for (const source of ["norepfy/pi-kit", "other/repo"]) {
+    demo.source = source;
+    save();
+    await assert.rejects(install(skill, local), /different source/);
+    assert.equal(readFileSync(join(target, "SKILL.md"), "utf8"), "custom");
+  }
 });
 
 test("project and global copies are independent; old paths and settings are never written", async t => {

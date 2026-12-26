@@ -30,6 +30,17 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
     await (await guardSession(path))();
   });
 
+  await t.test('Pi receipts require a Pi binding and never reconstruct one from terminal data', async () => {
+    bindParent('invalid', 'parent');
+    const state = parentState('parent', 'invalid');
+    const receipt = 'task.pi.anchor.id', key = digest(receipt);
+    const invalid = { receipt, cleanup: 'closed', target: { pane: 'child' }, tern: { pid: process.pid } };
+    state.write(key, invalid);
+    assert.throws(() => pointer(receipt), /receipt_damaged/);
+    await assert.rejects(observeReceipt(receipt, false), /receipt_damaged/);
+    assert.deepEqual(state.read(key), invalid);
+  });
+
   await t.test('wait detects a dead Pi owner, preserves proof and never acknowledges a receipt', async () => {
     bindParent('orphan', 'parent');
     const state = parentState('parent', 'orphan');

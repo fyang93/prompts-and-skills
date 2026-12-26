@@ -9,9 +9,10 @@ import { LarkTransport, type LarkSdk } from "../../../../packages/pi-lark/src/la
 import { ApprovalCards } from "../../../../packages/pi-lark/src/approval.ts";
 import { BotController } from "../../../../packages/pi-lark/src/controller.ts";
 import { readConfigSnapshot, validateConfig, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
-import type { BotConfigV1, BotConfigV2, IncomingMessage } from "../../../../packages/pi-lark/src/types.ts";
+import type { BotConfig, IncomingMessage } from "../../../../packages/pi-lark/src/types.ts";
 
-const config: BotConfigV1 = { version: 1, brand: "lark", appId: "cli_123", appSecret: "secret" };
+const config: BotConfig = { version: 2, brand: "lark", appId: "cli_123", appSecret: "secret",
+  allowlist: [], commands: {}, pushTarget: null };
 
 function fakeSdk() {
   let handler: ((event: unknown) => Promise<void>) | undefined;
@@ -250,8 +251,7 @@ const bob = { key: "@_user_2", id: { open_id: "ou_bob" } };
 
 test("real event shape: admin instructions go to storage, only authorized conversation reaches Pi", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "lark-admin-"));
-  const cfg: BotConfigV2 = { ...config, version: 2, adminId: "ou_owner",
-    allowlist: [], pushTarget: null, commands: {} };
+  const cfg = { ...config, adminId: "ou_owner" };
   await writePrivateJson(join(stateDir, "config.json"), cfg);
   const fake = fakeSdk();
   const inputs: string[] = [], errors: unknown[] = [];
@@ -677,7 +677,7 @@ test("an idle resource stream times out, leaves no cache entry and allows retry"
 
 test("/stop releases a stalled quote lookup and late SDK failures never retry", { timeout: 5000 }, async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "lark-quote-stop-"));
-  const cfg: BotConfigV2 = { ...config, version: 2, adminId: "ou_1", allowlist: [], pushTarget: null, commands: {} };
+  const cfg = { ...config, adminId: "ou_1" };
   await writePrivateJson(join(stateDir, "config.json"), cfg);
   const fake = fakeSdk(), transport = new LarkTransport(cfg, undefined, fake.sdk);
   let began!: () => void, fail!: () => void, attempts = 0;
@@ -704,7 +704,7 @@ test("/stop releases a stalled quote lookup and late SDK failures never retry", 
 
 test("/stop and terminal SDK errors abort stalled streams and unblock the controller", { timeout: 5000 }, async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "lark-disconnect-"));
-  const cfg: BotConfigV2 = { ...config, version: 2, adminId: "ou_1", allowlist: [], pushTarget: null, commands: {} };
+  const cfg = { ...config, adminId: "ou_1" };
   await writePrivateJson(join(stateDir, "config.json"), cfg);
   const cache = join(stateDir, "attachments");
   const fake = fakeSdk(), transport = new LarkTransport(cfg, undefined, fake.sdk, cache);

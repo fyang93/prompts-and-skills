@@ -242,10 +242,7 @@ test("imports only the linked period, shares the timestamp, and clears on org ch
 	assert.equal(second.widget()![0], s.widget()![0]);
 	const saved = await readFile(join(app.dir, "codex", "api-credits.json"), "utf8");
 	assert.doesNotMatch(saved, /acct|org-1|test-token|Received/);
-	const legacy = JSON.parse(saved);
-	assert.equal(legacy.grants[0].issuedCents, 10000);
-	delete legacy.grants[0].issuedCents;
-	await writeFile(join(app.dir, "codex", "api-credits.json"), JSON.stringify(legacy));
+	assert.equal(JSON.parse(saved).grants[0].issuedCents, 10000);
 	await second.command();
 	assert.equal(second.widget()![0], s.widget()![0]);
 	assert.doesNotMatch(second.notifications.at(-1)!, /credits|73\.25/i);
@@ -557,7 +554,7 @@ test("existing Fast users can change speed, cancel an upgrade, and restore Stand
 	const dir = join(app.dir, "codex");
 	await mkdir(dir, { recursive: true });
 	const path = join(dir, "settings.json");
-	await writeFile(path, JSON.stringify({ fast: true }));
+	await writeFile(path, JSON.stringify({ speed: "Fast" }));
 	const first = app.session();
 	await first.start();
 	assert.equal(first.request().service_tier, "priority");
@@ -634,8 +631,8 @@ test("live settings changes fail closed on malformed, conflicting or deleted con
 	const s = app.session();
 	await s.start(false);
 	const file = join(app.dir, "codex", "settings.json");
-	for (const invalid of ['{"speed":"unknown","fast":true}', '{"speed":"Standard","fast":true}', '{', undefined]) {
-		await writeFile(file, '{"fast":true}');
+	for (const invalid of ['{"fast":true}', '{"speed":"unknown"}', '{"speed":"Standard","fast":true}', '{', undefined]) {
+		await writeFile(file, '{"speed":"Fast"}');
 		await t.waitFor(() => assert.equal(s.request()?.service_tier, "priority"));
 		if (invalid === undefined) await unlink(file);
 		else await writeFile(file, invalid);
@@ -864,7 +861,9 @@ test("sessions share one snapshot instead of each querying the backend", async (
 test("/codex always queries the backend, and a crashed session's lock is taken over", async (t) => {
 	const app = await setup(t);
 	await mkdir(join(app.dir, "codex"));
-	await writeFile(join(app.dir, "codex", "usage.lock"), String(app.now() - 30_000));
+	const lock = join(app.dir, "codex", "usage.lock");
+	await mkdir(lock);
+	await writeFile(join(lock, `${app.now() - 90_000}-2147483647-00000000-0000-4000-8000-000000000000`), "");
 	const first = app.session();
 	await first.start();
 	assert.equal(app.refreshes(), 1);
@@ -916,51 +915,58 @@ test("a displaced refresher cannot publish a stale snapshot or release a replace
 	assert.deepEqual((await readdir(join(app.dir, "codex"))).sort(), ["slow.lock"]);
 });
 
-for (const legacy of [false, true]) {
-	test(`delayed stale-lock cleanup cannot remove the winning refresher (legacy: ${legacy})`, async t => {
-		const app = await setup(t);
-		await mkdir(join(app.dir, "codex"));
-		const lock = join(app.dir, "codex", "race.lock");
-		const stale = app.now() - 90_000;
-		// Even a still-live PID cannot keep an abandoned lease alive.
-		if (legacy) await writeFile(lock, `${stale}:${process.pid}:legacy`);
-		else {
-			await mkdir(lock);
-			await writeFile(join(lock, `${stale}-${process.pid}-00000000-0000-4000-8000-000000000000`), "");
-		}
-		const resume = Promise.withResolvers<void>();
-		const finish = Promise.withResolvers<void>();
-		let paused = false, resumed = false, calls = 0;
-		t.mock.method(fs, "unlink", async (path: string) => {
-			if (paused) return unlink(path);
-			paused = true;
-			await resume.promise;
-			try { await unlink(path); } finally { resumed = true; }
-		});
-		const run = () => sharedRefresh("race").refresh("acct", 60_000, async () => {
-			calls++;
-			await finish.promise;
-			return { view: { calls } };
-		});
-		const first = run();
-		try {
-			await t.waitFor(() => assert.ok(paused));
-			const second = run();
-			await t.waitFor(() => assert.equal(calls, 1));
-			const winner = await readdir(lock);
-			assert.equal(winner.length, 1);
-			resume.resolve();
-			await t.waitFor(() => assert.ok(resumed));
-			assert.deepEqual(await readdir(lock), winner);
-			finish.resolve();
-			assert.deepEqual((await Promise.all([first, second])).map(r => r.fetched), [false, true]);
-			assert.equal(calls, 1);
-		} finally {
-			resume.resolve();
-			finish.resolve();
-		}
+test("a non-directory at the lock path blocks refresh without being consumed", async t => {
+	const app = await setup(t);
+	const dir = join(app.dir, "codex"), lock = join(dir, "usage.lock");
+	await mkdir(dir);
+	const content = String(app.now() - 90_000);
+	await writeFile(lock, content);
+	const result = await sharedRefresh("usage").refresh("acct", 0, async () => assert.fail());
+	assert.equal(result.fetched, false);
+	assert.equal(await readFile(lock, "utf8"), content);
+	assert.deepEqual(await readdir(dir), ["usage.lock"]);
+});
+
+test("delayed stale-lock cleanup cannot remove the winning refresher", async t => {
+	const app = await setup(t);
+	await mkdir(join(app.dir, "codex"));
+	const lock = join(app.dir, "codex", "race.lock");
+	const stale = app.now() - 90_000;
+	// Even a still-live PID cannot keep an abandoned lease alive.
+	await mkdir(lock);
+	await writeFile(join(lock, `${stale}-${process.pid}-00000000-0000-4000-8000-000000000000`), "");
+	const resume = Promise.withResolvers<void>();
+	const finish = Promise.withResolvers<void>();
+	let paused = false, resumed = false, calls = 0;
+	t.mock.method(fs, "unlink", async (path: string) => {
+		if (paused) return unlink(path);
+		paused = true;
+		await resume.promise;
+		try { await unlink(path); } finally { resumed = true; }
 	});
-}
+	const run = () => sharedRefresh("race").refresh("acct", 60_000, async () => {
+		calls++;
+		await finish.promise;
+		return { view: { calls } };
+	});
+	const first = run();
+	try {
+		await t.waitFor(() => assert.ok(paused));
+		const second = run();
+		await t.waitFor(() => assert.equal(calls, 1));
+		const winner = await readdir(lock);
+		assert.equal(winner.length, 1);
+		resume.resolve();
+		await t.waitFor(() => assert.ok(resumed));
+		assert.deepEqual(await readdir(lock), winner);
+		finish.resolve();
+		assert.deepEqual((await Promise.all([first, second])).map(r => r.fetched), [false, true]);
+		assert.equal(calls, 1);
+	} finally {
+		resume.resolve();
+		finish.resolve();
+	}
+});
 
 test("a slow fetch renews its lease and retries a transient release failure", async t => {
 	const app = await setup(t);

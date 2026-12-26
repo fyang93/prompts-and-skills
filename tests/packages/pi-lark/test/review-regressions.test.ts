@@ -9,10 +9,9 @@ import { promisify } from "node:util";
 import { BotController } from "../../../../packages/pi-lark/src/controller.ts";
 import { LarkTransport, type LarkSdk } from "../../../../packages/pi-lark/src/lark.ts";
 import {
-  changeAllowlist, loadConfig, migrateConfig, readConfigSnapshot, readPrivateJson, saveCredentials,
-  setPushTargetFor, writePrivateJson,
+  loadConfig, readConfigSnapshot, saveCredentials, writePrivateJson,
 } from "../../../../packages/pi-lark/src/storage.ts";
-import type { BotConfigV2, BotTransport, ConversationWorker, IncomingMessage, ModelSpec, PushTarget, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
+import type { BotConfig, BotTransport, ConversationWorker, IncomingMessage, ModelSpec, PushTarget, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
 
 const FIXTURE = resolve(import.meta.dirname, "fixtures/test-command.mjs");
 const SECRET = "SYNTHETIC_REVIEW_SECRET_NOT_REAL";
@@ -57,7 +56,7 @@ function commandArgv(log: string, mode: string, ...args: string[]): string[] {
   return [process.execPath, FIXTURE, log, mode, ...args];
 }
 
-function makeConfig(overrides: Partial<BotConfigV2> = {}): BotConfigV2 {
+function makeConfig(overrides: Partial<BotConfig> = {}): BotConfig {
   const appId = overrides.appId ?? "cli_review";
   return {
     version: 2, brand: "feishu", domain: "feishu", appId, appSecret: SECRET,
@@ -66,7 +65,7 @@ function makeConfig(overrides: Partial<BotConfigV2> = {}): BotConfigV2 {
   };
 }
 
-async function setupProject(config: BotConfigV2 = makeConfig()) {
+async function setupProject(config: BotConfig = makeConfig()) {
   const root = await mkdtemp(join(tmpdir(), "lark-review-"));
   const project = join(root, "project");
   const stateDir = join(project, ".pi", "lark");
@@ -95,7 +94,7 @@ const msg = (id: string, text: string, extra: Partial<IncomingMessage> = {}): In
 
 test("P0-1: command failures expose only fixed categories, never stream contents or raw errors", async () => {
   const env = await setupProject();
-  const config = await loadConfig(env.stateDir) as BotConfigV2;
+  const config = await loadConfig(env.stateDir) as BotConfig;
   config.commands = {
     fail: { argv: commandArgv(env.log, "leaky-fail", SECRET) },
     slow: { argv: commandArgv(env.log, "leaky-sleep", SECRET) },
@@ -106,7 +105,7 @@ test("P0-1: command failures expose only fixed categories, never stream contents
   await writePrivateJson(env.configPath, config);
   const transport = new FakeTransport(), workers = new FakeWorkers();
   const bot = new BotController({
-    config: await loadConfig(env.stateDir) as BotConfigV2, stateDir: env.stateDir, transport, workers,
+    config: await loadConfig(env.stateDir) as BotConfig, stateDir: env.stateDir, transport, workers,
     projectDir: env.project, commandTimeoutMs: 120, commandMaxOutputBytes: 128,
   });
   try {
@@ -136,10 +135,10 @@ test("P0-1: command failures expose only fixed categories, never stream contents
 
   // Short secrets are still redacted from successful stdout.
   const short = await setupProject(makeConfig({ appSecret: "abc" }));
-  const shortConfig = await loadConfig(short.stateDir) as BotConfigV2;
+  const shortConfig = await loadConfig(short.stateDir) as BotConfig;
   shortConfig.commands = { leak: { argv: commandArgv(short.log, "secret", "abc") } };
   await writePrivateJson(short.configPath, shortConfig);
-  const shortBot = new BotController({ config: await loadConfig(short.stateDir) as BotConfigV2, stateDir: short.stateDir,
+  const shortBot = new BotController({ config: await loadConfig(short.stateDir) as BotConfig, stateDir: short.stateDir,
     transport: new FakeTransport(), workers: new FakeWorkers(), projectDir: short.project });
   const shortTransport = (shortBot as any).options.transport as FakeTransport;
   try {
@@ -155,7 +154,7 @@ test("P0-1: command failures expose only fixed categories, never stream contents
 test("P0-2: startup handshake re-reads config before admitting messages", async () => {
   // Revoked allowlist during handshake, with a queued message arriving while the handshake is pending.
   const env = await setupProject();
-  const initial = await loadConfig(env.stateDir) as BotConfigV2;
+  const initial = await loadConfig(env.stateDir) as BotConfig;
   initial.commands = { ping: { argv: commandArgv(env.log, "echo", "fixed") } };
   await writePrivateJson(env.configPath, initial);
   let release!: () => void;
@@ -170,7 +169,7 @@ test("P0-2: startup handshake re-reads config before admitting messages", async 
     void receiver(msg("during-handshake", "/ping"));
   };
   const workers = new FakeWorkers();
-  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfigV2, stateDir: env.stateDir, transport, workers,
+  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfig, stateDir: env.stateDir, transport, workers,
     projectDir: env.project });
   try {
     const starting = bot.start();
@@ -187,7 +186,7 @@ test("P0-2: startup handshake re-reads config before admitting messages", async 
 
   // Disabling during handshake fails startup closed instead of keeping old authorization.
   const disabledEnv = await setupProject();
-  const disabledInitial = await loadConfig(disabledEnv.stateDir) as BotConfigV2;
+  const disabledInitial = await loadConfig(disabledEnv.stateDir) as BotConfig;
   disabledInitial.commands = { ping: { argv: commandArgv(disabledEnv.log, "echo", "MUST-NOT-RUN") } };
   await writePrivateJson(disabledEnv.configPath, disabledInitial);
   let releaseDisabled!: () => void;
@@ -196,7 +195,7 @@ test("P0-2: startup handshake re-reads config before admitting messages", async 
   const disabledStart = new Promise<void>((resolve) => { disabledStarted = resolve; });
   const disabledTransport = new FakeTransport();
   disabledTransport.onStart = async () => { disabledStarted(); await disabledGate; };
-  const disabledBot = new BotController({ config: await loadConfig(disabledEnv.stateDir) as BotConfigV2, stateDir: disabledEnv.stateDir,
+  const disabledBot = new BotController({ config: await loadConfig(disabledEnv.stateDir) as BotConfig, stateDir: disabledEnv.stateDir,
     transport: disabledTransport, workers: new FakeWorkers(), projectDir: disabledEnv.project });
   try {
     const starting = disabledBot.start();
@@ -213,11 +212,11 @@ test("P0-2: startup handshake re-reads config before admitting messages", async 
 
 test("P0-3: deleting config.json at runtime stops admission instead of reusing old authorization", async () => {
   const env = await setupProject();
-  const config = await loadConfig(env.stateDir) as BotConfigV2;
+  const config = await loadConfig(env.stateDir) as BotConfig;
   config.commands = { ping: { argv: commandArgv(env.log, "echo", "MUST-NOT-RUN") } };
   await writePrivateJson(env.configPath, config);
   const transport = new FakeTransport(), workers = new FakeWorkers();
-  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfigV2, stateDir: env.stateDir, transport, workers,
+  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfig, stateDir: env.stateDir, transport, workers,
     projectDir: env.project });
   try {
     await bot.start();
@@ -233,11 +232,11 @@ test("P0-3: deleting config.json at runtime stops admission instead of reusing o
 
 test("P1-1: post commands carrying image/file resources are rejected for both command and AI paths", async () => {
   const env = await setupProject();
-  const config = await loadConfig(env.stateDir) as BotConfigV2;
+  const config = await loadConfig(env.stateDir) as BotConfig;
   config.commands = { ping: { argv: commandArgv(env.log, "echo", "fixed") } };
   await writePrivateJson(env.configPath, config);
   const transport = new FakeTransport(), workers = new FakeWorkers();
-  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfigV2, stateDir: env.stateDir, transport, workers,
+  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfig, stateDir: env.stateDir, transport, workers,
     projectDir: env.project });
   try {
     await bot.start();
@@ -258,7 +257,7 @@ test("P1-1: post commands carrying image/file resources are rejected for both co
 
 test("P1-2: queued commands re-check authorization and definition; changed/deleted old tasks are rejected without AI", async () => {
   const env = await setupProject();
-  const initial = await loadConfig(env.stateDir) as BotConfigV2;
+  const initial = await loadConfig(env.stateDir) as BotConfig;
   initial.commands = { ping: { argv: commandArgv(env.log, "echo", "OLD") } };
   await writePrivateJson(env.configPath, initial);
   let release!: () => void;
@@ -268,7 +267,7 @@ test("P1-2: queued commands re-check authorization and definition; changed/delet
   const workers = new FakeWorkers();
   workers.onRun = async (_key, text) => { if (text === "hold") { holdStarted(); await gate; } };
   const transport = new FakeTransport();
-  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfigV2, stateDir: env.stateDir, transport, workers,
+  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfig, stateDir: env.stateDir, transport, workers,
     projectDir: env.project });
   try {
     await bot.start();
@@ -287,7 +286,7 @@ test("P1-2: queued commands re-check authorization and definition; changed/delet
 
   // Deleted command.
   const deletedEnv = await setupProject();
-  const deletedInitial = await loadConfig(deletedEnv.stateDir) as BotConfigV2;
+  const deletedInitial = await loadConfig(deletedEnv.stateDir) as BotConfig;
   deletedInitial.commands = { ping: { argv: commandArgv(deletedEnv.log, "echo", "OLD") } };
   await writePrivateJson(deletedEnv.configPath, deletedInitial);
   let releaseDeleted!: () => void;
@@ -297,7 +296,7 @@ test("P1-2: queued commands re-check authorization and definition; changed/delet
   const deletedWorkers = new FakeWorkers();
   deletedWorkers.onRun = async (_key, text) => { if (text === "hold") { deletedHoldStarted(); await deletedGate; } };
   const deletedTransport = new FakeTransport();
-  const deletedBot = new BotController({ config: await loadConfig(deletedEnv.stateDir) as BotConfigV2, stateDir: deletedEnv.stateDir,
+  const deletedBot = new BotController({ config: await loadConfig(deletedEnv.stateDir) as BotConfig, stateDir: deletedEnv.stateDir,
     transport: deletedTransport, workers: deletedWorkers, projectDir: deletedEnv.project });
   try {
     await deletedBot.start();
@@ -316,7 +315,7 @@ test("P1-2: queued commands re-check authorization and definition; changed/delet
 
   // Revoked authorization before the queued task runs.
   const revokedEnv = await setupProject();
-  const revokedInitial = await loadConfig(revokedEnv.stateDir) as BotConfigV2;
+  const revokedInitial = await loadConfig(revokedEnv.stateDir) as BotConfig;
   revokedInitial.commands = { ping: { argv: commandArgv(revokedEnv.log, "echo", "MUST-NOT-RUN") } };
   await writePrivateJson(revokedEnv.configPath, revokedInitial);
   let releaseRevoked!: () => void;
@@ -326,7 +325,7 @@ test("P1-2: queued commands re-check authorization and definition; changed/delet
   const revokedWorkers = new FakeWorkers();
   revokedWorkers.onRun = async (_key, text) => { if (text === "hold") { revokedHoldStarted(); await revokedGate; } };
   const revokedTransport = new FakeTransport();
-  const revokedBot = new BotController({ config: await loadConfig(revokedEnv.stateDir) as BotConfigV2, stateDir: revokedEnv.stateDir,
+  const revokedBot = new BotController({ config: await loadConfig(revokedEnv.stateDir) as BotConfig, stateDir: revokedEnv.stateDir,
     transport: revokedTransport, workers: revokedWorkers, projectDir: revokedEnv.project });
   try {
     await revokedBot.start();
@@ -344,39 +343,14 @@ test("P1-2: queued commands re-check authorization and definition; changed/delet
   } finally { await revokedBot.stop(); await rm(revokedEnv.root, { recursive: true, force: true }); }
 });
 
-test("P1-3: migration and allowlist/pushTarget updates share one critical section", async () => {
-  for (let i = 0; i < 5; i++) {
-    const root = await mkdtemp(join(tmpdir(), "lark-migrate-race-"));
-    try {
-      const stateDir = join(root, ".pi", "lark");
-      await mkdir(stateDir, { recursive: true, mode: 0o700 });
-      await writeFile(join(stateDir, "config.json"), JSON.stringify({ version: 1, brand: "feishu", appId: "cli_review", appSecret: SECRET }) + "\n");
-      await writeFile(join(stateDir, "allowlist.json"), JSON.stringify({ appId: "cli_review", users: ["ou_alice"] }) + "\n");
-      const target: PushTarget = { version: 1, appId: "cli_review", chatId: "oc_target", chatType: "group", setBy: "ou_alice", setAt: "2026-01-01T00:00:00.000Z" };
-      const migration = migrateConfig(stateDir);
-      const changed = changeAllowlist(stateDir, "cli_review", (users) => { users.add("ou_bob"); });
-      const pushed = setPushTargetFor(stateDir, "cli_review", target);
-      const [migrated, result] = await Promise.all([migration, changed, pushed]);
-      assert.equal(migrated?.version, 2);
-      assert.equal(result.changed, true);
-      const final = await loadConfig(stateDir) as BotConfigV2;
-      assert.deepEqual(final.allowlist, ["ou_alice", "ou_bob"]);
-      assert.deepEqual(final.pushTarget, target);
-      for (const file of ["allowlist.json", "push-target.json"]) {
-        await assert.rejects(readPrivateJson(join(stateDir, file)), /ENOENT/);
-      }
-    } finally { await rm(root, { recursive: true, force: true }); }
-  }
-});
-
 test("supplement: hot-loaded pushTarget checks appId, and same-App-ID relink preserves state", async () => {
   const env = await setupProject();
-  const initial = await loadConfig(env.stateDir) as BotConfigV2;
+  const initial = await loadConfig(env.stateDir) as BotConfig;
   initial.commands = { ping: { argv: commandArgv(env.log, "echo", "fixed") } };
   const foreign: PushTarget = { version: 1, appId: "cli_other", chatId: "oc_foreign", chatType: "group", setBy: "ou_alice", setAt: "" };
   const valid: PushTarget = { version: 1, appId: "cli_review", chatId: "oc_valid", chatType: "group", setBy: "ou_alice", setAt: "" };
   await writePrivateJson(env.configPath, { ...initial, pushTarget: foreign });
-  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfigV2, stateDir: env.stateDir,
+  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfig, stateDir: env.stateDir,
     transport: new FakeTransport(), workers: new FakeWorkers(), projectDir: env.project });
   try {
     await bot.start();
@@ -388,7 +362,7 @@ test("supplement: hot-loaded pushTarget checks appId, and same-App-ID relink pre
   } finally { await bot.stop(); await rm(env.root, { recursive: true, force: true }); }
 
   const relinkEnv = await setupProject();
-  const before = await loadConfig(relinkEnv.stateDir) as BotConfigV2;
+  const before = await loadConfig(relinkEnv.stateDir) as BotConfig;
   const beforeRelink = { ...before, allowlist: ["ou_alice"], pushTarget: valid, commands: { lint: { argv: ["bun", "run", "lint"] } } };
   await writePrivateJson(relinkEnv.configPath, beforeRelink);
   const relinked = await saveCredentials(relinkEnv.stateDir, { brand: "feishu", appId: "cli_review", appSecret: "new-secret-value" });
@@ -402,11 +376,11 @@ test("supplement: hot-loaded pushTarget checks appId, and same-App-ID relink pre
 
 test("redaction covers Bearer, Basic, JSON/query token fields and API keys in successful output", async () => {
   const env = await setupProject();
-  const config = await loadConfig(env.stateDir) as BotConfigV2;
+  const config = await loadConfig(env.stateDir) as BotConfig;
   config.commands = { creds: { argv: commandArgv(env.log, "credentials") } };
   await writePrivateJson(env.configPath, config);
   const transport = new FakeTransport();
-  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfigV2, stateDir: env.stateDir,
+  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfig, stateDir: env.stateDir,
     transport, workers: new FakeWorkers(), projectDir: env.project });
   try {
     await bot.start();
@@ -437,18 +411,13 @@ test("direct config edits are authoritative; only explicit relink resets app-own
     commands: { ping: { argv: ["echo", "fixed"] } },
   };
   await writePrivateJson(env.configPath, edited);
-  const migrated = await migrateConfig(env.stateDir) as BotConfigV2;
-  assert.equal(migrated.appId, "cli_new");
-  assert.deepEqual(migrated.allowlist, ["ou_alice"]);
-  assert.equal(migrated.pushTarget?.chatId, "oc_old");
-  assert.deepEqual(migrated.commands, { ping: { argv: ["echo", "fixed"] } });
-  assert.equal((await loadConfig(env.stateDir) as BotConfigV2).appId, "cli_new");
+  assert.deepEqual(await loadConfig(env.stateDir), edited);
   await rm(env.root, { recursive: true, force: true });
 });
 
 test("startup snapshot applies the same config version even if the file changes during handshake", async () => {
   const env = await setupProject();
-  const initial = await loadConfig(env.stateDir) as BotConfigV2;
+  const initial = await loadConfig(env.stateDir) as BotConfig;
   initial.commands = { ping: { argv: commandArgv(env.log, "echo", "V1") } };
   await writePrivateJson(env.configPath, initial);
   let release!: () => void;
@@ -458,7 +427,7 @@ test("startup snapshot applies the same config version even if the file changes 
   const transport = new FakeTransport();
   transport.onStart = async () => { started(); await gate; };
   const workers = new FakeWorkers();
-  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfigV2, stateDir: env.stateDir,
+  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfig, stateDir: env.stateDir,
     transport, workers, projectDir: env.project });
   try {
     const starting = bot.start();
@@ -490,7 +459,7 @@ test("multi-process stale config lock recovery never loses concurrent updates", 
   const count = 6;
   await Promise.all(Array.from({ length: count }, (_, i) =>
     pexec(process.execPath, [cli, script, env.stateDir, String(i)], { cwd: resolve("."), timeout: 30_000 })));
-  const final = await loadConfig(env.stateDir) as BotConfigV2;
+  const final = await loadConfig(env.stateDir) as BotConfig;
   for (let i = 0; i < count; i++) for (let j = 0; j < 10; j++) {
     assert(final.commands[`cmd_${i}_${j}`], `missing cmd_${i}_${j}`);
   }
@@ -522,10 +491,10 @@ test("real Lark post parsing with special attachment filenames never lets a conf
     Domain: { Feishu: "feishu", Lark: "lark" },
   } as unknown as LarkSdk;
   const env = await setupProject();
-  const config = await loadConfig(env.stateDir) as BotConfigV2;
+  const config = await loadConfig(env.stateDir) as BotConfig;
   config.commands = { ping: { argv: commandArgv(env.log, "echo", "fixed") } };
   await writePrivateJson(env.configPath, config);
-  const loaded = await loadConfig(env.stateDir) as BotConfigV2;
+  const loaded = await loadConfig(env.stateDir) as BotConfig;
   const transport = new LarkTransport(loaded, undefined, sdk, undefined, env.project);
   const workers = new FakeWorkers();
   const bot = new BotController({ config: loaded, stateDir: env.stateDir, transport, workers,
@@ -557,7 +526,7 @@ test("real Lark post parsing with special attachment filenames never lets a conf
 
 test("reading a 0600 config never chmods it again, so hot reload cannot self-trigger", async () => {
   const env = await setupProject();
-  const config = await loadConfig(env.stateDir) as BotConfigV2;
+  const config = await loadConfig(env.stateDir) as BotConfig;
   config.commands = { ping: { argv: commandArgv(env.log, "echo", "fixed") } };
   await writePrivateJson(env.configPath, config);
   await chmod(env.configPath, 0o600);
@@ -571,14 +540,14 @@ test("reading a 0600 config never chmods it again, so hot reload cannot self-tri
   assert.equal(afterRead.mtimeNs, beforeRead.mtimeNs, "read must not modify the config");
   assert.equal(afterRead.ctimeNs, beforeRead.ctimeNs, "read must not chmod an already private config");
   const transport = new FakeTransport();
-  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfigV2, stateDir: env.stateDir,
+  const bot = new BotController({ config: await loadConfig(env.stateDir) as BotConfig, stateDir: env.stateDir,
     transport, workers: new FakeWorkers(), projectDir: env.project });
   let writes = 0;
   const events: string[] = [];
   const watcher = watch(env.stateDir, (_event, filename) => { if (!filename || String(filename) === "config.json") { writes++; events.push(String(filename)); } });
   try {
     await bot.start();
-    const next = await loadConfig(env.stateDir) as BotConfigV2;
+    const next = await loadConfig(env.stateDir) as BotConfig;
     next.commands = { ping: { argv: commandArgv(env.log, "echo", "V2") } };
     await writePrivateJson(env.configPath, next);
     await wait(400);

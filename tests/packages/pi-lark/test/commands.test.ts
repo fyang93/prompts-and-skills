@@ -5,11 +5,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { BotController } from "../../../../packages/pi-lark/src/controller.ts";
 import { updateConfig, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
-import type { BotConfigV2, BotTransport, IncomingMessage, ModelSpec, WorkerEvent, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
+import type { BotConfig, BotTransport, IncomingMessage, ModelSpec, WorkerEvent, WorkerFactory } from "../../../../packages/pi-lark/src/types.ts";
 
 async function fixture(prefix: string, allowlist: string[]) {
   const stateDir = await mkdtemp(join(tmpdir(), prefix));
-  const config: BotConfigV2 = {
+  const config: BotConfig = {
     version: 2, brand: "feishu", appId: "cli_test", appSecret: "secret",
     adminId: "ou_admin", allowlist, groups: [], pushTarget: null, commands: {},
   };

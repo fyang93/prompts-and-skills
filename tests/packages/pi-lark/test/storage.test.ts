@@ -4,9 +4,9 @@ import { chmod, mkdtemp, rm, stat, readFile, writeFile, symlink, mkdir } from "n
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireLock, inspectLock, loadConfig, prepareState, readPrivateJson, validateAllowlist, validateConfig, validatePushTarget, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
+import { acquireLock, inspectLock, loadConfig, prepareState, readPrivateJson, validateConfig, writePrivateJson } from "../../../../packages/pi-lark/src/storage.ts";
 
-const config = { version: 1, brand: "feishu", appId: "cli_test", appSecret: "super-secret" };
+const config = { version: 2, allowlist: [], commands: {}, pushTarget: null, brand: "feishu", appId: "cli_test", appSecret: "super-secret" };
 test("credentials and ignore are project-local with private permissions; no global fallback", async () => {
   const root = await mkdtemp(join(tmpdir(), "lark-storage-"));
   try {
@@ -91,27 +91,25 @@ test("config rejects malformed secrets and unsupported brands", () => {
   assert.deepEqual(validateConfig(config), config);
 });
 
-test("v2 validates separate user and group grants without requiring new fields on old configs", () => {
-  const old = { ...config, version: 2, allowlist: ["ou_alice"], commands: {}, pushTarget: null };
-  assert.deepEqual(validateConfig(old), old);
-  assert.deepEqual(validateConfig({ ...old, adminId: "ou_admin", allowlist: ["ou_admin", "ou_alice"],
-    groups: ["oc_z", "oc_a", "oc_z"] }), { ...old, adminId: "ou_admin", groups: ["oc_a", "oc_z"] });
+test("user and group grants are validated independently", () => {
+  const grants = { ...config, allowlist: ["ou_alice"] };
+  assert.deepEqual(validateConfig(grants), grants);
+  assert.deepEqual(validateConfig({ ...grants, adminId: "ou_admin", allowlist: ["ou_admin", "ou_alice"],
+    groups: ["oc_z", "oc_a", "oc_z"] }), { ...grants, adminId: "ou_admin", groups: ["oc_a", "oc_z"] });
   for (const adminId of [null, 7, "", "ou_", "oc_team", "ou_foo bar", "ou_" + "x".repeat(256)]) {
-    assert.throws(() => validateConfig({ ...old, adminId }), /adminId/);
+    assert.throws(() => validateConfig({ ...grants, adminId }), /adminId/);
   }
   for (const groups of [null, "oc_team", [7], ["oc_"], ["oc_a", "ou_admin"], ["oc_../team"], ["oc_" + "x".repeat(256)]]) {
-    assert.throws(() => validateConfig({ ...old, groups }), /groups/);
+    assert.throws(() => validateConfig({ ...grants, groups }), /groups/);
   }
 });
 
-test("push target and allowlist files reject malformed content", () => {
-  assert.throws(() => validatePushTarget({ version: 1, appId: "cli_test", chatId: "oc_team" }), /push-target.json 格式无效/);
-  assert.throws(() => validatePushTarget({ version: 1, appId: "cli_test", chatId: "../escape", chatType: "group" }), /push-target.json 格式无效/);
-  assert.throws(() => validatePushTarget({ version: 2, appId: "cli_test", chatId: "oc_team", chatType: "group" }), /push-target.json 格式无效/);
-  assert.deepEqual(
-    validatePushTarget({ version: 1, appId: "cli_test", chatId: "oc_team", chatType: "group", extra: "dropped" }),
-    { version: 1, appId: "cli_test", chatId: "oc_team", chatType: "group", setBy: "", setAt: "" });
-  assert.throws(() => validateAllowlist({ appId: "cli_test", users: ["ou_a", 7] }), /allowlist.json 格式无效/);
-  assert.throws(() => validateAllowlist({ appId: "cli_test" }), /allowlist.json 格式无效/);
-  assert.deepEqual(validateAllowlist({ appId: "cli_test", users: ["ou_a"] }), { appId: "cli_test", users: ["ou_a"] });
+test("config rejects malformed push targets and allowlists", () => {
+  const target = { version: 1, appId: config.appId, chatId: "oc_team", chatType: "group" };
+  for (const pushTarget of [undefined, {}, { ...target, chatId: "../escape" }, { ...target, version: 2 }])
+    assert.throws(() => validateConfig({ ...config, pushTarget }), /pushTarget/);
+  assert.deepEqual(validateConfig({ ...config, pushTarget: { ...target, extra: "dropped" } }).pushTarget,
+    { ...target, setBy: "", setAt: "" });
+  for (const allowlist of [undefined, ["ou_a", 7]])
+    assert.throws(() => validateConfig({ ...config, allowlist }), /allowlist/);
 });
