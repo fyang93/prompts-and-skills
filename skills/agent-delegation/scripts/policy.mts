@@ -127,17 +127,31 @@ export async function confirmGrant(job: Dispatch, herdr: <T>(...args: string[]) 
 }
 
 export function resourceHelp(parent?: RequestPane, tern = false) {
-  const lines = [tern
-    ? 'Tern shortcut: Pi → Pi. Other workflows: references/tern.md or tern COMMAND --help.'
-    : 'Herdr: defaults to caller’s harness. Only beyond this shortcut: herdr --skill.'];
-  if (!tern) lines.push('One-shot Claude: no background Bash or subagents; shell commands stop at timeout. --keep leaves Claude settings unchanged.');
   const context = !tern && parent?.agent_session ? authority(parent) : undefined;
-  if (!tern && !context?.delegated) lines.push(
-    'Only for a different harness explicitly requested by the user, register once for this session and its descendants:',
-    '  delegate grant --kind NAME  (before delegating; starts no model), or on first direct use:',
-    '  delegate run --user-requested --kind <' + ['pi', ...nativeTargets].filter(kind => kind !== context?.caller).join('|') + '> --task TEXT',
-    'Reuse without --user-requested. Revoke for the whole session: revoke --kind NAME.');
-  else if (!tern) lines.push('Use existing root grants without extra flags. Report missing grants to the parent, not the user.');
-  lines.push('run/batch: --model ID or omit for the native default. Pi requires exact provider/id from pi --no-extensions --list-models.');
-  return '\n' + lines.join('\n');
+  const mode = context?.delegated ? '' : ' --async';
+  const lines = [
+    context?.delegated ? 'Worker:' : 'User chat:',
+    `  delegate run${mode} --task "Review changes"`,
+    `  delegate batch${mode} "First task" "Second task"`,
+    `  delegate ask${mode} RECEIPT --task "Follow up"  (latest collected receipt)`,
+  ];
+  if (!context?.delegated) lines.push(
+    '  wake:true → yield for pi-wake. Otherwise run delegate wait RECEIPT... in the host background',
+    '  if it resumes on completion; else explain how to resume. Never poll or sleep.',
+    '  On return: delegate pending, then delegate collect --async RECEIPT...');
+  lines.push(
+    'Workers/scripts: omit --async for bounded waits. If submitted, wait again: delegate collect RECEIPT...',
+    '  Never yield for pi-wake: replying can close your tab even with wake:true. Collect dependencies or report pending.',
+    tern ? 'ask: kept Pi or auto-closed Pi within 24h.' : 'ask: kept Pi or auto-closed Pi/Claude/agy within 24h.');
+  if (tern) lines.push('Tern: Pi → Pi. For other workflows: tern COMMAND --help.');
+  else {
+    lines.push('Herdr: same harness by default. One-shot Claude: no background Bash or subagents; shell commands stop at timeout.');
+    if (context?.delegated) lines.push('Use --kind NAME with existing grants. Report missing grants to your parent.');
+    else lines.push(
+      'Only if explicitly requested by the user, choose NAME from ' + ['pi', ...nativeTargets].filter(kind => kind !== context?.caller).join(', ') + ':',
+      '  delegate run --async --user-requested --kind NAME --task "Review changes"',
+      'Or pre-authorize: delegate grant --kind NAME. Then use --kind NAME without --user-requested throughout the session tree.',
+      'Revoke: delegate revoke --kind NAME.');
+  }
+  return lines.join('\n');
 }

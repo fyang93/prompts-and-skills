@@ -100,7 +100,7 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   const run = async (kind: string, ...options: string[]) =>
     JSON.parse(await call(1, 'run', '--kind', kind, '--task', 'review-' + kind, ...options));
   const help = await call(0, '--help');
-  assert.match(help, /run --user-requested --kind .*claude.*agy/);
+  assert.match(help, /delegate run --async --user-requested --kind NAME --task "[^"]+"/);
   assert.match(help, /One-shot Claude: .*stop at timeout/);
   for (const kind of ['claude', 'agy']) {
     assert.equal((await run(kind)).reason, 'user_request_required');
@@ -181,7 +181,11 @@ test('Pi-only CLI: both named runs reach prompt, ordinary runs and changed turns
   child.pane.tokens = { hd_parent: 'outer' };
   writeFileSync(join(cwd, 'parent'), JSON.stringify(child));
   writeFileSync(path, turn('delegated'));
-  assert.doesNotMatch(await call(0, '--help'), /--user-requested|grant --kind|revoke --kind/);
+  const workerHelp = await call(0, '--help');
+  assert.doesNotMatch(workerHelp, /--user-requested|grant --kind|revoke --kind|delegate (?:run|batch|ask|collect) --async/);
+  assert.match(workerHelp, /delegate run --task "[^"]+"/);
+  assert.match(workerHelp, /delegate collect RECEIPT/);
+  assert.match(workerHelp, /report pending/i);
   for (const command of ['grant', 'revoke']) {
     assert.equal(JSON.parse(await call(1, command, '--kind', 'agy')).reason, 'root_session_required');
   }

@@ -13,20 +13,10 @@ const receiptPattern = /^[a-z][a-z0-9_-]{0,31}\.pi\.p\d{1,16}-[a-f0-9]{24}\.[a-f
 const inTern = !process.env.HERDR_ENV && !process.env.HERDR_PANE_ID && !!process.env.TERN_PANE;
 const terminal = inTern ? ternTerminal : herdrTerminal;
 const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-const help = `delegate run [--label TITLE] --task TEXT
-delegate batch [--label TITLE] TASK ...  (parallel; label all or none)
-Pi run/batch: choose --thinking ${thinkingLevels.join('|')} for the task, or omit for Pi's default.
-ask RECEIPT --task TEXT  (latest collected receipt; auto-closed Pi or Herdr Claude/agy within 24h; kept Pi)
-close RECEIPT  (kept Pi only)
-pending | collect --async RECEIPT... [--keep]  (same parent + directory; unfinished items stay submitted)
-In a user conversation: run/batch/ask --async. submitted is NOT completion. Never poll or sleep.
-For wake:true yield for pi-wake. Otherwise, if your host resumes on background completion, run
-  wait RECEIPT...  (background only; waits for settlement without consuming replies)
-Without either, tell the user how to resume. On return check pending and collect --async; verify results.
-Workers/scripts: omit --async for bounded waits. Collect dependencies before your tab exits or report them pending.
-A wait budget can return submitted; stderr prints receipt= once the pane opens.
---keep: only on explicit request. Public titles; no secrets.
-Verify replies. Never resend uncertain work or approve prompts.`;
+const help = `submitted ≠ done. Verify replies; never resend uncertain work or approve prompts.
+Same parent + directory. --keep only on request; delegate close RECEIPT for kept Pi.
+run/batch: --label TITLE (public; all or none), --model ID (Pi: exact provider/id from pi --no-extensions --list-models).
+Pi run/batch: --thinking ${thinkingLevels.join('|')} or omit for default.`;
 const consumed = new Map<string, boolean>();
 
 function recordDelivery(receipt: string, answer: { status: string; cleanup?: string }, pi: boolean) {
@@ -71,8 +61,9 @@ async function main() {
   }
   if (argv[0] === '--help' || (argv[1] === '--help' && ['run', 'batch', 'collect', 'ask', 'close', 'wait', 'grant', 'revoke'].includes(argv[0]))) {
     const parent = process.env.HERDR_PANE_ID ? await herdrParent().catch(() => undefined) : undefined;
-    const options = argv[1] ? '\nPi run: --name NAME; run/batch: -- PI_ARGS (e.g. --tools read --no-mcp).' : '';
-    return help + options + resourceHelp(parent, inTern);
+    const options = argv[1] === '--help' && (argv[0] === 'run' || argv[0] === 'batch')
+      ? '\nPi run: --name NAME; run/batch: -- PI_ARGS (e.g. --tools read --no-mcp).' : '';
+    return resourceHelp(parent, inTern) + '\n' + help + options;
   }
   const supervising = argv.length === 1 && argv[0] === 'internal-native';
   const original = argv.slice();

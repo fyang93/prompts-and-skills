@@ -47,7 +47,11 @@ test('help and the removed config command do not probe models or imply preauthor
   const { cwd, call, reject } = fixture(t);
   const help = call(0, '--help');
   assert.match(help, /--model ID.*provider\/id/);
-  assert.match(help, /^delegate run .*--task TEXT\ndelegate batch /);
+  assert.match(help, /delegate run --async --task "[^"]+"/);
+  assert.match(help, /delegate batch --async "[^"]+" "[^"]+"/);
+  assert.match(help, /delegate ask --async RECEIPT --task "[^"]+"/);
+  assert.match(help, /delegate collect --async RECEIPT/);
+  assert.match(help, /delegate collect RECEIPT/);
   assert.match(help, /--thinking/);
   assert.doesNotMatch(help, /allowlist|configure\.md|pre-authorized/);
   assert.equal(reject('config'), 'invalid_command');

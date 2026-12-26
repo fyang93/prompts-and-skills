@@ -58,7 +58,7 @@ test('help offers --user-requested only for targets that accept it', async () =>
   const { nativeTargets } = await import('../../../skills/agent-delegation/scripts/parent.mts');
   const all = ['pi', ...nativeTargets];
   const options = (caller?: typeof parent) =>
-    resourceHelp(caller).match(/run --user-requested --kind <([^>]+)>/)?.[1].split('|');
+    resourceHelp(caller).match(/choose NAME from ([\w, -]+):/)?.[1].split(', ');
   assert.deepEqual(options(), all);
   for (const agent of all) {
     const caller = agent === 'pi' ? parent : { pane_id: 'p2', agent, agent_session: {
