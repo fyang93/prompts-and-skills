@@ -54,7 +54,7 @@ async function setup(t: TestContext) {
 			on: (name, handler) => handlers.set(name, handler),
 			registerCommand: (name, command) => commands.set(name, command),
 		} as any);
-		let choice = paste ? "Import table" : "Check balance";
+		let choices = [paste ? "Import table" : "Check balance"];
 		let widget: string[] | undefined;
 		let tick: () => void;
 		const notifications: string[] = [];
@@ -67,7 +67,8 @@ async function setup(t: TestContext) {
 				widget = factory?.({ requestRender: () => { renders++; } })?.render(160);
 			},
 			select: async (_title: string, options: string[]) => {
-				assert.ok(options.includes(choice));
+				const choice = choices.length > 1 ? choices.shift()! : choices[0];
+				assert.ok(options.includes(choice), `${choice} not in ${options}`);
 				return choice;
 			},
 			editor: async () => paste,
@@ -78,6 +79,7 @@ async function setup(t: TestContext) {
 		};
 		const ctx = {
 			hasUI: true,
+			model: { provider: "openai-codex", api: "openai-codex-responses", id: "gpt-6.2-astra" },
 			modelRegistry: { getProviderAuth: async () => providerAuth?.() },
 			get ui() {
 				if (closed) {
@@ -87,19 +89,32 @@ async function setup(t: TestContext) {
 				return ui;
 			},
 		};
+		const shutdown = async () => {
+			if (closed) return;
+			await handlers.get("session_shutdown")({ reason: "reload" }, ctx);
+			closed = true;
+		};
+		t.after(shutdown);
 		return {
 			ui,
 			staleReads: () => staleReads,
-			shutdown: async () => {
-				await handlers.get("session_shutdown")({ reason: "reload" }, ctx);
-				closed = true;
+			shutdown,
+			choose: (...values: string[]) => { choices = values; },
+			switchModel: (id: string) => {
+				ctx.model = { ...ctx.model, id };
+				handlers.get("model_select")({ model: ctx.model }, ctx);
 			},
-			choose: (value: string) => { choice = value; },
 			completions: () => commands.get("codex").getArgumentCompletions("").map((item: { value: string }) => item.value),
 			widget: () => widget,
-			request: (provider: string, api: string) => handlers.get("before_provider_request")({ payload: { stream: true } }, { model: { provider, api } }),
+			request: (provider = ctx.model.provider, api = ctx.model.api, payload: object = { stream: true }) =>
+				handlers.get("before_provider_request")({ payload }, { model: { ...ctx.model, provider, api } }),
 			notifications, levels,
-			start: async () => { await handlers.get("session_start")({}, ctx); tick = poll; await settle(); },
+			start: async (hasUI = true) => {
+				ctx.hasUI = hasUI;
+				await handlers.get("session_start")({}, ctx);
+				tick = poll;
+				await settle();
+			},
 			turn: async () => { handlers.get("agent_end")({}, ctx); await settle(); },
 			tick: async () => { tick(); await settle(); },
 			command: (args = "") => commands.get("codex").handler(args, ctx),
@@ -462,28 +477,29 @@ test("a failed Check balance hides a cached zero and retries next turn", async t
 	assert.match(first.widget()![0], /\$1\/\$100/);
 });
 
-test("fast requires explicit opt-in before changing requests or settings, but turns off immediately", async t => {
+test("speed menu defaults to Standard; escape and cancelled upgrades leave settings untouched", async t => {
 	const app = await setup(t);
 	const s = app.session();
 	const path = join(app.dir, "codex", "settings.json");
-	const request = () => s.request("openai-codex", "openai-codex-responses");
-	let prompts = 0;
+	const answers = [undefined, "Standard", "Fast", "Cancel", "Ultrafast", "Cancel"];
 	t.mock.method(s.ui, "select", async (title: string, options: string[]) => {
-		assert.match(title, /global/i);
-		assert.match(title, /cost more/i);
-		assert.equal(options[0], "Cancel");
-		assert.equal(request(), undefined);
-		await assert.rejects(readFile(path), { code: "ENOENT" });
-		return options[prompts++];
+		const answer = answers.shift();
+		if (answer === "Cancel") {
+			assert.match(title, /all open and future sessions/i);
+			assert.match(title, /cost more/i);
+			assert.deepEqual(options, ["Cancel", "Confirm"]);
+		} else {
+			assert.match(title, /current: Standard/);
+			assert.deepEqual(options, ["Standard", "Fast", "Ultrafast"]);
+		}
+		return answer;
 	});
-	await s.command("fast");
-	assert.equal(request(), undefined);
-	await assert.rejects(readFile(path), { code: "ENOENT" });
-	await s.command("fast");
-	assert.equal(request().service_tier, "priority");
-	await s.command("fast");
-	assert.equal(request(), undefined);
-	assert.equal(prompts, 2);
+	for (let i = 0; i < 4; i++) {
+		await s.command("fast");
+		assert.equal(s.request(), undefined);
+		await assert.rejects(readFile(path), { code: "ENOENT" });
+	}
+	assert.equal(answers.length, 0);
 });
 
 test("fast toggles the animated title and priority tier without fetching quota", async (t) => {
@@ -492,7 +508,7 @@ test("fast toggles the animated title and priority tier without fetching quota",
 	await s.start();
 	const standard = s.widget()![0];
 	assert.equal(app.animations(), 0);
-	s.choose("Confirm");
+	s.choose("Fast", "Confirm");
 	await s.command("fast");
 	const animated = s.widget()![0];
 	assert.match(animated, /\x1b\[38;2;/);
@@ -500,28 +516,313 @@ test("fast toggles the animated title and priority tier without fetching quota",
 	assert.equal(animated.replace(/\x1b\[[0-9;]+m/g, ""), standard);
 	assert.deepEqual(s.request("openai-codex", "openai-codex-responses"), { stream: true, service_tier: "priority" });
 	assert.equal(s.request("other", "openai-responses"), undefined);
+	s.choose("Standard");
 	await s.command("fast");
 	assert.equal(s.request("openai", "openai-responses"), undefined);
 	assert.equal(s.widget()![0], standard);
 	assert.equal(app.refreshes(), 1);
 });
 
-test("fast mode persists across new sessions, including when disabled", async (t) => {
+test("Ultrafast follows supported models, never falling back to a different paid tier", async t => {
 	const app = await setup(t);
+	const s = app.session();
+	await s.start();
+	const standard = s.widget()![0];
+	s.choose("Ultrafast", "Confirm");
+	await s.command("fast");
+	assert.deepEqual(s.request(), { stream: true, service_tier: "ultrafast" });
+	assert.match(s.widget()![0], /\x1b\[38;2;[\d;]+m✦/);
+	assert.match(s.widget()![0].replace(/\x1b\[[0-9;]+m/g, ""), /^Codex✦ │/);
+	assert.equal(s.request("openai", "openai-responses", { model: "gpt-6.3-astra" }), undefined);
+	assert.equal(s.request("other", "openai-responses"), undefined);
+	assert.equal(s.request("openai", "openai-completions"), undefined);
+	s.switchModel("gpt-6.3-astra");
+	assert.equal(s.request(), undefined);
+	assert.equal(s.widget()![0], standard);
+	assert.match(s.notifications.at(-1)!, /Using Standard/);
+	s.choose("Ultrafast (unavailable)");
+	await s.command("fast");
+	assert.match(s.notifications.at(-1)!, /No changes/);
+	assert.equal(s.request(), undefined);
+	for (const id of ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-astra-2026-11-01"]) {
+		s.switchModel(id);
+		assert.equal(s.request("openai", "openai-responses").service_tier, "ultrafast");
+		assert.match(s.widget()![0], /✦/);
+	}
+	assert.equal(app.refreshes(), 1);
+});
+
+test("existing Fast users can change speed, cancel an upgrade, and restore Standard across sessions", async t => {
+	const app = await setup(t);
+	const dir = join(app.dir, "codex");
+	await mkdir(dir, { recursive: true });
+	const path = join(dir, "settings.json");
+	await writeFile(path, JSON.stringify({ fast: true }));
 	const first = app.session();
 	await first.start();
-	first.choose("Confirm");
+	assert.equal(first.request().service_tier, "priority");
+	first.choose("Ultrafast", "Cancel");
 	await first.command("fast");
-	assert.deepEqual(JSON.parse(await readFile(join(app.dir, "codex", "settings.json"), "utf8")), { fast: true });
+	assert.equal(first.request().service_tier, "priority");
+	first.choose("Ultrafast", "Confirm");
+	await first.command("fast");
 	const second = app.session();
 	await second.start();
-	assert.deepEqual(second.request("openai", "openai-responses"), { stream: true, service_tier: "priority" });
-	assert.match(second.widget()![0], /\x1b\[38;2;/);
+	assert.equal(second.request().service_tier, "ultrafast");
+	second.switchModel("gpt-6.3-astra");
+	second.choose("Fast", "Confirm");
 	await second.command("fast");
+	assert.equal(second.request().service_tier, "priority");
 	const third = app.session();
 	await third.start();
-	assert.equal(third.request("openai", "openai-responses"), undefined);
-	assert.deepEqual(JSON.parse(await readFile(join(app.dir, "codex", "settings.json"), "utf8")), { fast: false });
+	assert.equal(third.request("openai", "openai-responses").service_tier, "priority");
+	third.switchModel("unknown");
+	assert.equal(third.request(), undefined);
+	third.choose("Fast (unavailable)");
+	await third.command("fast");
+	third.choose("Standard");
+	await third.command("fast");
+	const last = app.session();
+	await last.start();
+	assert.equal(last.request(), undefined);
+	assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { speed: "Standard" });
+});
+
+test("open sessions follow speed changes across atomic replacements without polling quota", async t => {
+	const app = await setup(t);
+	const [a, b, limited, headless] = [app.session(), app.session(), app.session(), app.session()];
+	await a.start();
+	await b.start();
+	await limited.start();
+	await headless.start(false);
+	limited.switchModel("gpt-6.3-astra");
+	const standard = b.widget()![0];
+	const refreshes = app.refreshes();
+	a.choose("Fast", "Confirm");
+	await a.command("fast");
+	await t.waitFor(() => {
+		assert.equal(b.request()?.service_tier, "priority");
+		assert.match(b.widget()![0], /\x1b\[38;2;/);
+		assert.equal(limited.request()?.service_tier, "priority");
+		assert.equal(headless.request()?.service_tier, "priority");
+	});
+	b.choose("Ultrafast", "Confirm");
+	await b.command("fast");
+	await t.waitFor(() => {
+		assert.equal(a.request()?.service_tier, "ultrafast");
+		assert.match(a.widget()![0], /✦/);
+		assert.equal(limited.request(), undefined);
+		assert.equal(limited.widget()![0], standard);
+		assert.equal(headless.request()?.service_tier, "ultrafast");
+	});
+	await b.shutdown();
+	limited.choose("Standard");
+	await limited.command("fast");
+	await t.waitFor(() => {
+		assert.equal(a.request(), undefined);
+		assert.equal(a.widget()![0], standard);
+		assert.equal(headless.request(), undefined);
+	});
+	assert.equal(b.staleReads(), 0);
+	assert.equal(b.widget(), undefined);
+	assert.equal(headless.widget(), undefined);
+	assert.equal(app.refreshes(), refreshes);
+});
+
+test("live settings changes fail closed on malformed, conflicting or deleted config", async t => {
+	const app = await setup(t);
+	const s = app.session();
+	await s.start(false);
+	const file = join(app.dir, "codex", "settings.json");
+	for (const invalid of ['{"speed":"unknown","fast":true}', '{"speed":"Standard","fast":true}', '{', undefined]) {
+		await writeFile(file, '{"fast":true}');
+		await t.waitFor(() => assert.equal(s.request()?.service_tier, "priority"));
+		if (invalid === undefined) await unlink(file);
+		else await writeFile(file, invalid);
+		await t.waitFor(() => assert.equal(s.request(), undefined));
+	}
+	await s.command("fast");
+	assert.match(s.notifications.at(-1)!, /interactive session/);
+	assert.equal(app.refreshes(), 0);
+});
+
+test("idle sessions receive quota, cards and announcements without network, OAuth or writeback", async t => {
+	const app = await setup(t);
+	const a = app.session(), b = app.session();
+	await a.start();
+	await b.start();
+	let authCalls = 0;
+	app.setProviderAuth(async () => { authCalls++; return undefined; });
+	const from = app.now() + 3600_000, through = from + 3600_000;
+	app.advance(600_000);
+	app.respond(url => {
+		if (url.includes("aihot.news")) return Response.json({ schemaVersion: 1, events: [
+			{ status: "announced", type: "direct_reset", estimate: { from: new Date(from), through: new Date(through) } },
+		] });
+		if (url.endsWith("/wham/usage")) return Response.json({ rate_limit: {
+			primary_window: { used_percent: 63, limit_window_seconds: 18_000 },
+			secondary_window: { used_percent: 14, limit_window_seconds: 604_800 },
+		} });
+		return Response.json({ credits: [{ status: "available", expires_at: new Date(from) }] });
+	});
+	const writes = t.mock.method(fs, "rename");
+	await a.command();
+	const plain = () => b.widget()![0].replace(/\x1b\[[0-9;]+m/g, "");
+	await t.waitFor(() => assert.match(plain(), /63%.*14%.*1 reset.*reset /));
+	assert.ok(plain().includes(formatResetWindow(from, through)));
+	assert.equal(app.refreshes(), 2);
+	assert.equal(authCalls, 1);
+	assert.equal(writes.mock.calls.filter(c => String(c.arguments[1]).endsWith("usage.json")).length, 1);
+	assert.deepEqual(b.notifications, []);
+});
+
+test("concurrent manual refreshes share one flight but the next explicit refresh goes to the backend", async t => {
+	const app = await setup(t);
+	const sessions = Array.from({ length: 6 }, () => app.session());
+	for (const s of sessions) await s.start();
+	const gate = Promise.withResolvers<void>();
+	app.respond(async url => {
+		await gate.promise;
+		return Response.json(url.endsWith("/wham/usage")
+			? { rate_limit: { primary_window: { used_percent: 91, limit_window_seconds: 18_000 } } }
+			: { credits: [] });
+	});
+	const pending = sessions.map(s => s.command());
+	await t.waitFor(() => assert.equal(app.refreshes(), 2));
+	await new Promise(r => setTimeout(r, 75));
+	assert.equal(app.refreshes(), 2);
+	gate.resolve();
+	await Promise.all(pending);
+	assert.equal(app.refreshes(), 2);
+	for (const s of sessions) {
+		assert.match(s.widget()![0], /91%/);
+		assert.match(s.notifications.at(-1)!, /limits refreshed/);
+	}
+	await sessions[0].command();
+	assert.equal(app.refreshes(), 3);
+});
+
+test("overlapping manual refreshes also share the same-account 401 retry", async t => {
+	const app = await setup(t);
+	const a = app.session(), b = app.session();
+	let authCalls = 0;
+	const gate = Promise.withResolvers<void>();
+	app.setProviderAuth(async () => ({ auth: { apiKey: ++authCalls <= 2 ? "expired" : "renewed" } }));
+	app.respond(async (url, init) => {
+		if (url.includes("aihot.news")) return Response.json({ events: [] });
+		if (new Headers(init?.headers).get("Authorization") === "Bearer expired") {
+			await gate.promise;
+			return new Response("", { status: 401 });
+		}
+		return Response.json(url.endsWith("/wham/usage")
+			? { rate_limit: { primary_window: { used_percent: 53, limit_window_seconds: 18_000 } } }
+			: { credits: [] });
+	});
+	const pending = Promise.all([a.command(), b.command()]);
+	await t.waitFor(() => assert.equal(authCalls, 2));
+	await new Promise(r => setTimeout(r, 50));
+	gate.resolve();
+	await pending;
+	assert.equal(app.refreshes(), 2);
+	assert.equal(authCalls, 3);
+	for (const s of [a, b]) assert.match(s.widget()![0], /53%/);
+});
+
+test("idle readers hide a disconnected balance, never query Chrome, and ignore stale account data", async t => {
+	const { app, first, chrome, header } = await spentSession(t);
+	const idle = app.session();
+	await idle.start();
+	chrome.set(header + "Oct 24, 2026 Available $75.00 / $100.00 Nov 24, 2026");
+	await first.command();
+	await t.waitFor(() => assert.match(idle.widget()![0], /\$75/));
+	assert.equal(chrome.calls, 2);
+	const dir = join(app.dir, "codex");
+	const saved = await readFile(join(dir, "usage.json"), "utf8");
+	await writeFile(join(dir, "usage.json"), "{");
+	await new Promise(r => setTimeout(r, 50));
+	assert.match(idle.widget()![0], /\$75/);
+	await unlink(join(dir, "credits-connection"));
+	await t.waitFor(() => assert.doesNotMatch(idle.widget()![0], /\$75/));
+	const auth = join(app.dir, "auth.json");
+	await writeFile(auth, JSON.stringify({ "openai-codex": { access: "other", accountId: "other" } }));
+	await t.waitFor(() => assert.equal(idle.widget(), undefined));
+	await writeFile(join(dir, "usage.json"), saved);
+	await new Promise(r => setTimeout(r, 50));
+	assert.equal(idle.widget(), undefined);
+	assert.equal(chrome.calls, 2);
+});
+
+test("a pre-redemption flight cannot replace the verification after a reset", async t => {
+	const app = await setup(t);
+	const a = app.session(), b = app.session();
+	await a.start();
+	await b.start();
+	const gate = Promise.withResolvers<void>();
+	let checks = 0, posts = 0;
+	app.respond(async url => {
+		if (url.endsWith("/consume")) {
+			posts++;
+			return Response.json({ code: "reset" });
+		}
+		if (url.endsWith("/wham/usage")) {
+			if (++checks === 1) await gate.promise;
+			const used_percent = checks === 1 ? 100 : 0;
+			return Response.json({ rate_limit: { primary_window: { used_percent, limit_window_seconds: 18_000 } } });
+		}
+		return Response.json({ credits: posts ? [] : [{ status: "available", id: "reset-card" }] });
+	});
+	const before = a.command();
+	await t.waitFor(() => assert.equal(checks, 1));
+	t.mock.method(b.ui, "select", async (_title: string, options: string[]) => options.at(-1));
+	const reset = b.command("reset");
+	await t.waitFor(() => assert.equal(posts, 1));
+	assert.equal(checks, 1);
+	gate.resolve();
+	await Promise.all([before, reset]);
+	assert.equal(checks, 2);
+	assert.equal(posts, 1);
+	assert.equal(b.notifications.at(-1), "Reset applied.");
+	await t.waitFor(() => assert.match(a.widget()![0], / 0%$/));
+	assert.equal(a.widget()![0], b.widget()![0]);
+});
+
+test("a new account replaces the old one in idle readers and subsequent updates keep flowing", async t => {
+	const app = await setup(t);
+	const first = app.session(), idle = app.session();
+	await first.start();
+	await idle.start();
+	const auth = join(app.dir, "auth.json");
+	await writeFile(auth, JSON.stringify({ "openai-codex": { access: "new", accountId: "new" } }));
+	for (const pct of [42, 72]) {
+		app.use(pct);
+		await first.command();
+		await t.waitFor(() => assert.match(idle.widget()![0], new RegExp(pct + "%")));
+	}
+	await unlink(auth);
+	await t.waitFor(() => assert.equal(idle.widget(), undefined));
+	assert.equal(app.refreshes(), 3);
+});
+
+test("logout clears the widget even while an older request is still pending", async t => {
+	const app = await setup(t);
+	const s = app.session();
+	await s.start();
+	assert.match(s.widget()![0], /38%/);
+	const gate = Promise.withResolvers<void>();
+	app.respond(async url => {
+		await gate.promise;
+		return Response.json(url.endsWith("/wham/usage") ? { plan_type: "pro" } : { credits: [] });
+	});
+	const pending = s.command();
+	try {
+		await t.waitFor(() => assert.equal(app.refreshes(), 2));
+		await unlink(join(app.dir, "auth.json"));
+		await t.waitFor(() => assert.equal(s.widget(), undefined));
+	} finally {
+		gate.resolve();
+		await pending;
+	}
+	assert.equal(s.widget(), undefined);
 });
 
 test("sessions share one snapshot instead of each querying the backend", async (t) => {

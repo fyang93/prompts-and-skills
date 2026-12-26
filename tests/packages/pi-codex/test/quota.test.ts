@@ -23,6 +23,15 @@ test("the line shows used percent, reset times, and line bars with a pace marker
 	assert.equal(divider, "─".repeat(120));
 });
 
+test("Ultrafast reserves a column for the star before sizing bars", () => {
+	const ultra = { ...plain, gradientTitle: "Codex✦" };
+	assert.match(renderQuota({ usage }, 80, ultra, NOW)[0], /^Codex✦ │/);
+	for (let width = 1; width <= 140; width++) {
+		const [line] = renderQuota({ usage }, width, ultra, NOW);
+		assert.ok([...line].length <= width, `width ${width}: ${line}`);
+	}
+});
+
 test("low remaining turns warning then error; bars shrink to a minimum before they are dropped", () => {
 	assert.equal(remainingColor(80), "muted");
 	assert.equal(remainingColor(40), "warning");
