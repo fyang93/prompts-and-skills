@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +16,10 @@ async function fixture(t, responses, observer, manager) {
     calls.push(JSON.stringify(context.messages));
     return typeof response === "function" ? response(options) : reply(response);
   }));
-  const session = await open(cwd, [], observer ? [goal, observer] : [goal], { manager, fake });
+  const extensions = Array.isArray(observer) ? observer : [goal, observer].filter(Boolean);
+  const session = await open(cwd, [], extensions, { manager, fake });
+  // TUI and RPC bind this command action; the bare SDK default is a no-op.
+  await session.bindExtensions({ commandContextActions: { waitForIdle: () => session.waitForIdle() } });
   t.after(() => {
     session.dispose();
     rmSync(cwd, { recursive: true });
@@ -88,6 +92,292 @@ for (const boundary of [false, true]) {
     await send("new question");
     assert.equal(calls.length, 2);
     assert.doesNotMatch(calls[1], /Goal stopped:/);
+  });
+}
+
+for (const choice of ["default", "dismiss", "replace", "leave", "stale", "no UI"]) {
+  test("running goal replacement: " + choice, async t => {
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const offered = Promise.withResolvers();
+    const decide = Promise.withResolvers();
+    let signal, prompts = 0;
+    const { session, calls, send } = await fixture(t, [
+      async options => {
+        signal = options.signal;
+        entered.resolve();
+        await release.promise;
+        return reply("Goal met: original done");
+      },
+      "Goal met: second done",
+    ]);
+    if (choice !== "no UI") await session.bindExtensions({ mode: "tui", uiContext: {
+      notify() {}, setStatus() {}, onTerminalInput() { return () => {}; },
+      async select(_, options) {
+        prompts++;
+        offered.resolve();
+        if (choice === "stale") await decide.promise;
+        return choice === "default" ? options[0] : choice === "dismiss" ? undefined : options[1];
+      },
+    } });
+    const original = send("/goal original");
+    await entered.promise;
+    const pending = session.prompt("/goal replacement");
+    try {
+      if (choice === "stale") {
+        await offered.promise;
+        await session.prompt("/goal clear");
+        decide.resolve();
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(prompts, choice === "no UI" ? 0 : 1);
+      assert.equal(signal.aborted, ["replace", "leave", "stale"].includes(choice));
+      assert.equal(calls.length, 1);
+      if (choice === "leave") {
+        await session.extensionRunner.emit({ type: "session_before_switch", reason: "new" });
+      }
+    } finally {
+      release.resolve();
+      await Promise.all([original, pending]);
+    }
+    assert.equal(calls.length, choice === "replace" ? 2 : 1);
+    if (choice === "replace") assert.match(calls[1], /replacement/);
+    else assert.ok(!session.messages.some(m => m.role === "custom" && m.content === "replacement"));
+  });
+}
+
+for (const phase of ["stream", "continuation", "clear again", "Esc", "exit", "compact", "short compact", "tree"]) {
+  test("clear then immediately set a goal: " + phase, async t => {
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const hold = async () => {
+      entered.resolve();
+      await release.promise;
+      return reply("partial");
+    };
+    const { session, calls, send } = await fixture(t, [
+      phase === "stream" ? hold : "partial", "Goal met: replacement", "Goal met: resumed",
+    ], pi => {
+      pi.on("agent_before_settle", async event => {
+        if (phase !== "stream" && event.continue) await hold();
+      });
+      pi.on("session_before_compact", () => ({ cancel: true }));
+    });
+    let input;
+    const warnings = [];
+    await session.bindExtensions({ mode: "tui", uiContext: {
+      notify(text, type) { if (type === "warning") warnings.push(text); },
+      setStatus() {},
+      select() { assert.fail("clear must bypass replacement confirmation"); },
+      onTerminalInput(fn) { input = fn; return () => { input = undefined; }; },
+    } });
+    if (phase === "compact") {
+      session.settingsManager.getCompactionSettings = () => ({ enabled: true, reserveTokens: 100, keepRecentTokens: 1 });
+      session.sessionManager.appendMessage({ role: "user", content: "intro".repeat(100), timestamp: 1 });
+      session.sessionManager.appendMessage(reply("response".repeat(100)));
+      session.refreshContext();
+    }
+    const active = send("/goal original");
+    await entered.promise;
+    const original = session.sessionManager.getBranch().find(e => e.type === "custom_message" && e.details === "start");
+    await session.prompt("/goal clear");
+    const replacement = session.prompt("/goal replacement");
+    let operation;
+    try {
+      if (phase === "clear again") await session.prompt("/goal clear");
+      if (phase === "Esc") input?.("\x1b");
+      if (phase === "exit") operation = session.abort().then(() =>
+        session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }));
+      if (phase === "compact" || phase === "short compact") operation = assert.rejects(session.compact());
+      if (phase === "tree") operation = session.abort().then(() => session.navigateTree(original.id));
+      assert.equal(calls.length, 1);
+    } finally {
+      release.resolve();
+      await Promise.all([active, operation, replacement]);
+    }
+    assert.equal(input, undefined);
+    if (phase !== "stream" && phase !== "continuation") {
+      if (phase === "clear again") await send("/goal resume");
+      assert.equal(calls.length, 1);
+      return;
+    }
+    assert.deepEqual(warnings, []);
+    assert.equal(calls.length, 2);
+    assert.match(calls[1], /replacement/);
+    await send("/goal resume");
+    assert.equal(calls.length, 3);
+    const starts = session.messages.filter(m => m.role === "custom" && m.details === "start");
+    assert.deepEqual(starts.map(m => m.content), ["original", "replacement"]);
+  });
+}
+
+test("only the current objective can start after a replacement, including during shutdown", async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const { session, calls, send } = await fixture(t, [
+    async () => { entered.resolve(); await release.promise; return reply("unfinished"); },
+    "Goal met: done",
+  ]);
+  const choices = [1, 0, 1];
+  const notices = [];
+  await session.bindExtensions({ mode: "tui", uiContext: {
+    notify(text) { notices.push(text); }, setStatus() {}, onTerminalInput() { return () => {}; },
+    select: async (_, options) => options[choices.shift()],
+  } });
+  const original = send("/goal original");
+  await entered.promise;
+  const change = session.prompt("/goal second");
+  await new Promise(resolve => setImmediate(resolve));
+  await session.prompt("/goal declined");
+  await session.prompt("/goal");
+  assert.match(notices.at(-1), /second/);
+  const final = session.prompt("/goal final");
+  await new Promise(resolve => setImmediate(resolve));
+  await session.prompt("/goal");
+  assert.match(notices.at(-1), /final/);
+  release.resolve();
+  await Promise.all([original, change, final]);
+  assert.equal(calls.length, 2);
+  const starts = session.messages.filter(m => m.role === "custom" && m.details === "start");
+  assert.deepEqual(starts.map(m => m.content), ["original", "final"]);
+});
+
+test("a new goal submitted during settlement does not wait for itself", { timeout: 3000 }, async t => {
+  const { session, send, calls } = await fixture(t, ["Goal met: old", "partial", "Goal met: new"], pi => {
+    let first = true;
+    pi.on("agent_settled", async () => {
+      if (!first) return;
+      first = false;
+      await session.prompt("/goal replacement");
+    });
+  });
+  await send("/goal old");
+  assert.equal(calls.length, 3);
+  assert.match(calls[2], /replacement/);
+});
+
+for (const mode of ["tui", "rpc"]) {
+  test(mode + " exit with an earlier slow shutdown handler cannot launch the replacement", async t => {
+    const input = new EventEmitter();
+    t.mock.getter(process, "stdin", () => input);
+    const entered = Promise.withResolvers(), release = Promise.withResolvers(), cleanup = Promise.withResolvers();
+    const { session, send, calls } = await fixture(t, [
+      async () => { entered.resolve(); await release.promise; return reply("partial"); },
+      "Goal met: should not run",
+    ], [pi => pi.on("session_shutdown", () => cleanup.promise), goal]);
+    await session.bindExtensions({ mode, uiContext: {
+      setStatus() {}, notify() {}, onTerminalInput() { return () => {}; },
+    } });
+    const original = send("/goal original");
+    await entered.promise;
+    await session.prompt("/goal clear");
+    const change = session.prompt("/goal replacement");
+    await new Promise(resolve => setImmediate(resolve));
+    // Interactive Pi stops terminal input before disposing; RPC disposes on EOF.
+    input.emit(mode === "tui" ? "pause" : "end");
+    const shutdown = session.abort().then(() =>
+      session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }));
+    release.resolve();
+    try {
+      await Promise.all([original, change]);
+      assert.equal(calls.length, 1);
+    } finally {
+      cleanup.resolve();
+      await shutdown;
+    }
+  });
+}
+
+test("confirming as the previous goal settles cannot run an ordinary one-shot prompt", async t => {
+  const entered = Promise.withResolvers(), finish = Promise.withResolvers();
+  const offered = Promise.withResolvers(), settling = Promise.withResolvers(), release = Promise.withResolvers();
+  const { session, send, calls } = await fixture(t, [
+    async () => { entered.resolve(); await finish.promise; return reply("Goal met: old"); },
+    "partial", "Goal met: new",
+  ], [pi => {
+    pi.on("agent_settled", async () => { settling.resolve(); await release.promise; });
+  }, goal]);
+  let editor = "";
+  await session.bindExtensions({ mode: "tui", uiContext: {
+    setStatus() {}, notify() {}, onTerminalInput() { return () => {}; },
+    getEditorText: () => editor, setEditorText(text) { editor = text; },
+    async select(_, options) { offered.resolve(); await settling.promise; return options[1]; },
+  } });
+  const original = send("/goal old");
+  await entered.promise;
+  const change = session.prompt("/goal replacement");
+  await offered.promise;
+  finish.resolve();
+  await settling.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  release.resolve();
+  await Promise.all([original, change]);
+  assert.equal(editor, "");
+  assert.equal(calls.length, 3);
+  assert.match(calls[2], /replacement/);
+});
+
+for (const queue of ["steer", "followUp"]) {
+  test("RPC clear and replace preserves Pi's " + queue + " without a second command", async t => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const { session, send, calls } = await fixture(t, [
+      async () => { entered.resolve(); await release.promise; return reply("partial"); },
+      "partial", "Goal met: new",
+    ]);
+    await session.bindExtensions({ mode: "rpc", uiContext: { setStatus() {}, notify() {} } });
+    const active = send("/goal original");
+    await entered.promise;
+    await session[queue]("avoid red");
+    await session.prompt("/goal clear");
+    const replacement = session.prompt("/goal replacement");
+    release.resolve();
+    await Promise.all([active, replacement]);
+    assert.equal(calls.length, 3);
+    assert.match(calls[1], /replacement/);
+    assert.equal(calls[2].match(/avoid red/g)?.length, 1);
+    assert.equal(session.pendingMessageCount, 0);
+  });
+}
+
+test("failed start cannot latch goal mode or hijack a later ordinary message", async t => {
+  const { session, send, calls } = await fixture(t, ["Goal met: fixed", "Hello"]);
+  const model = session.model;
+  session.agent.state.model = undefined;
+  await send("/goal missing model");
+  session.agent.state.model = model;
+  await send("/goal clear");
+  await send("/goal fixed");
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /fixed/);
+  await send("hello");
+  assert.equal(calls.length, 2);
+  assert.doesNotMatch(calls[1], /Goal stopped:/);
+});
+
+for (const draft of ["", "unsent"]) {
+  test("goal finishes while replacement is unconfirmed; preserve editor " + JSON.stringify(draft), async t => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers(), offered = Promise.withResolvers();
+    const { session, calls, send } = await fixture(t, [
+      async () => { entered.resolve(); await release.promise; return reply("Goal met: done"); },
+    ]);
+    let editor = draft;
+    const notifications = [];
+    await session.bindExtensions({ mode: "tui", uiContext: {
+      setStatus() {}, notify(text) { notifications.push(text); },
+      getEditorText: () => editor, setEditorText(text) { editor = text; },
+      select(_, options, { signal }) {
+        offered.resolve();
+        return new Promise(resolve => signal.addEventListener("abort", () => resolve(undefined), { once: true }));
+      },
+    } });
+    const original = send("/goal original");
+    await entered.promise;
+    const replacement = session.prompt("/goal not confirmed");
+    await offered.promise;
+    release.resolve();
+    await Promise.all([original, replacement]);
+    assert.equal(calls.length, 1);
+    assert.equal(editor, draft || "/goal not confirmed");
+    assert.ok(notifications.length);
   });
 }
 
