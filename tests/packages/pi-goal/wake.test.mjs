@@ -10,6 +10,58 @@ import goal from "../../../packages/pi-goal/extensions/index.ts";
 import wake from "../../../packages/pi-wake/extensions/index.ts";
 import { open } from "./session.mjs";
 
+test("a background result after a stop is a new turn, not authorization to resume the goal", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-wake-after-goal-"));
+  const cache = process.env.XDG_CACHE_HOME;
+  process.env.XDG_CACHE_HOME = dir;
+  t.after(() => {
+    if (cache === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = cache;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const manager = SessionManager.inMemory(dir);
+  const fake = createFauxCore({});
+  const runs = [];
+  let active = false, poll;
+  fake.setResponses([
+    "Goal stopped: awaiting the review. Continue once it arrives.",
+    "Goal stopped: review still pending.",
+    "The background result arrived.",
+    "Checking the result.",
+    "Goal met: verified the review.",
+  ].map(text => () => { runs.push(active); return reply(text); }));
+  const session = await open(dir, [], [goal, wake], { manager, fake });
+  t.after(async () => {
+    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+    session.dispose();
+  });
+  const clock = t.mock.method(globalThis, "setInterval", fn => {
+    poll = fn;
+    return { unref() {} };
+  });
+  await session.bindExtensions({ mode: "tui", commandContextActions: { waitForIdle: () => session.waitForIdle() },
+    uiContext: {
+      getEditorText: () => "", notify() {}, onTerminalInput: () => () => {},
+      setStatus(key, value) { if (key === "goal") active = !!value; },
+    },
+  });
+  clock.mock.restore();
+  await session.prompt("/goal review and verify");
+  await session.waitForIdle();
+  assert.equal(active, false);
+  assert.deepEqual(runs, [true, true]);
+  const inbox = join(dir, "pi-wake", "inbox", manager.getSessionId());
+  mkdirSync(inbox, { recursive: true });
+  writeFileSync(join(inbox, "result.json"), JSON.stringify({ source: "worker", kind: "exit_0", count: 1, time: 100 }));
+  await poll();
+  await session.waitForIdle();
+  assert.ok(manager.getBranch().some(e => e.customType === "pi-wake"));
+  assert.deepEqual(runs, [true, true, false]);
+  await session.prompt("/goal resume");
+  await session.waitForIdle();
+  assert.deepEqual(runs, [true, true, false, true, true]);
+});
+
 for (const mode of ["tui", "rpc"]) {
   test("wake defers through " + mode + " extension prompts and sends exactly once when free", async t => {
     const dir = mkdtempSync(join(tmpdir(), "pi-wake-prompts-"));

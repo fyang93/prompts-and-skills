@@ -69,6 +69,53 @@ test("local replay uses one active branch, distinguishes session and call weight
     assert.equal(r.all.totals[k], 3, k);
 });
 
+test("goal endings distinguish reports, interruptions and an error followed by recovery", t => {
+  const { session, write, run } = fixture(t);
+  const rows = session("one", "01", "task", 1, "a");
+  function append(entry) {
+    rows.push({ id: "step" + rows.length, parentId: rows.at(-1).id, timestamp: rows[0].timestamp, ...entry });
+  }
+  function start() {
+    append({ type: "custom", customType: "goal", data: secret });
+    append({ type: "custom_message", customType: "goal", details: "start", content: secret });
+  }
+  function answer(stopReason, text = "") {
+    append({ type: "message", message: { role: "assistant", model: "offline", provider: "fake",
+      stopReason, content: [{ type: "text", text }] } });
+  }
+  start();
+  answer("error");
+  append({ type: "context_edit", targetId: rows.at(-1).id, replacement: null });
+  answer("stop", "Example: `Goal stopped: not a real blocker`");
+  append({ type: "custom_message", customType: "goal.checkpoint", content: secret, display: false });
+  answer("stop", "Goal met: saved");
+  start();
+  answer("stop", "Goal met: started");
+  append({ type: "custom_message", customType: "goal.checkpoint", content: secret, display: false });
+  answer("stop", "Goal stopped: waiting");
+  append({ type: "custom_message", customType: "pi-wake", content: secret, details: { session: "one", keys: [] } });
+  answer("stop", "Goal met: a different turn");
+  start();
+  answer("error");
+  append({ type: "message", message: { role: "user", content: secret } });
+  answer("stop", "Goal met: not part of the failed run");
+  start();
+  answer("aborted");
+  start();
+  answer("toolUse");
+  start();
+  answer("stop", "No explicit report");
+  append({ type: "message", message: { role: "user", content: secret } });
+  answer("stop", "Goal met: unrelated later message");
+  write("outcomes", rows);
+  const { totals } = run(0).all;
+  assert.equal(totals.goals, 6);
+  assert.equal(totals.goalUnresolved, 2);
+  assert.equal(totals.goalCheckpoints, 2);
+  for (const k of ["goalMet", "goalStopped", "goalError", "goalAborted",
+    "wakeAfterGoalStop"]) assert.equal(totals[k], 1, k);
+});
+
 test("broken branches are counted, not silently dropped or printed", t => {
   const { session, write, run } = fixture(t);
   write("valid", session("one", "01", "valid", 1, "a"));

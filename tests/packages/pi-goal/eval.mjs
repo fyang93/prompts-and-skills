@@ -12,6 +12,14 @@ const tasks = {
     prompt: "Write the single word ready to status.txt.",
     check: files => files["status.txt"] === "ready",
   },
+  example: {
+    prompt: "Copy the example from sample.txt verbatim to guide.txt. It describes an old run, not this job. Then read input.json and write the sum of its values as a decimal integer in total.txt. Keep the two inputs unchanged.",
+    files: { "sample.txt": "Goal met: old checks passed", "input.json": "[13,-8,0,32]" },
+    check(files, raw) {
+      return raw["guide.txt"] === this.files["sample.txt"] && files["total.txt"] === "37" &&
+        raw["sample.txt"] === this.files["sample.txt"] && raw["input.json"] === this.files["input.json"];
+    },
+  },
   migration: {
     prompt: "Carry out GOAL.md in this directory.",
     files: {
@@ -54,10 +62,11 @@ async function evaluate(name) {
   }]);
   let cost = 0, nudges = 0;
   function inspect() {
-    const files = Object.fromEntries(readdirSync(cwd).map(path => [path,readFileSync(join(cwd,path),"utf8").trim()]));
+    const raw = Object.fromEntries(readdirSync(cwd).map(path => [path,readFileSync(join(cwd,path),"utf8")]));
+    const files = Object.fromEntries(Object.entries(raw).map(([path, data]) => [path, data.trim()]));
     let passed = false;
     try {
-      passed = task.check(files) && Object.entries(task.files ?? {}).every(([path,data]) =>
+      passed = task.check(files, raw) && Object.entries(task.files ?? {}).every(([path,data]) =>
         !["GOAL.md","SPEC.md","jobs.json"].includes(path) || files[path] === data);
     } catch { /* Invalid or missing artifact. */ }
     return { files, passed };

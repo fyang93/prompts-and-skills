@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createFauxCore, fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-ai";
 import goal from "../../../packages/pi-goal/extensions/index.ts";
 import { open } from "./session.mjs";
+
+function checked(report) {
+  return [report, report];
+}
 
 async function fixture(t, responses, observer, manager) {
   const cwd = mkdtempSync(join(tmpdir(), "pi-goal-"));
@@ -45,26 +49,30 @@ test("ordinary prompts unaffected; continue a partial answer and settle on evide
 });
 
 test("starting and resuming both display [goal] without repeating the objective", async t => {
-  const { session, send, calls } = await fixture(t, ["Goal stopped: pending", "Goal met: done"]);
+  const { session, send, calls } = await fixture(t, [...checked("Goal stopped: pending"), ...checked("Goal met: done")]);
   await send("/goal run checks");
+  assert.equal(calls.length, 2);
+  assert.match(calls[1], /Goal checkpoint/);
   await send("/goal resume");
   const visible = session.messages.filter(m => m.role === "custom" && m.display);
   assert.deepEqual(visible.map(m => m.customType), ["goal", "goal"]);
-  assert.equal(calls[1].match(/run checks/g)?.length, 1);
+  assert.equal(calls.length, 4);
+  assert.equal(calls[2].match(/run checks/g)?.length, 1);
+  assert.equal(calls[3].match(/Goal checkpoint/g)?.length, 2);
 });
 
 test("blockers, provider errors and no progress terminate without polling", async t => {
   const { send, calls } = await fixture(t, [
-    "Cannot proceed. Goal stopped: missing credentials",
+    ...checked("Cannot proceed. Goal stopped: missing credentials"),
     () => reply("", { stopReason: "error", errorMessage: "offline" }),
     "Planning", "Still planning",
   ]);
   await send("/goal upload");
-  assert.equal(calls.length, 1);
-  await send("/goal retry upload");
   assert.equal(calls.length, 2);
+  await send("/goal retry upload");
+  assert.equal(calls.length, 3);
   await send("/goal explore");
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
 });
 
 for (const boundary of [false, true]) {
@@ -101,6 +109,7 @@ for (const choice of ["default", "dismiss", "replace", "leave", "stale", "no UI"
     const release = Promise.withResolvers();
     const offered = Promise.withResolvers();
     const decide = Promise.withResolvers();
+    const cancelled = ["replace", "leave", "stale"].includes(choice);
     let signal, prompts = 0;
     const { session, calls, send } = await fixture(t, [
       async options => {
@@ -109,7 +118,7 @@ for (const choice of ["default", "dismiss", "replace", "leave", "stale", "no UI"
         await release.promise;
         return reply("Goal met: original done");
       },
-      "Goal met: second done",
+      ...(choice === "replace" ? checked("Goal met: second done") : ["Goal met: original done"]),
     ]);
     if (choice !== "no UI") await session.bindExtensions({ mode: "tui", uiContext: {
       notify() {}, setStatus() {}, onTerminalInput() { return () => {}; },
@@ -131,7 +140,7 @@ for (const choice of ["default", "dismiss", "replace", "leave", "stale", "no UI"
       }
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(prompts, choice === "no UI" ? 0 : 1);
-      assert.equal(signal.aborted, ["replace", "leave", "stale"].includes(choice));
+      assert.equal(signal.aborted, cancelled);
       assert.equal(calls.length, 1);
       if (choice === "leave") {
         await session.extensionRunner.emit({ type: "session_before_switch", reason: "new" });
@@ -140,7 +149,7 @@ for (const choice of ["default", "dismiss", "replace", "leave", "stale", "no UI"
       release.resolve();
       await Promise.all([original, pending]);
     }
-    assert.equal(calls.length, choice === "replace" ? 2 : 1);
+    assert.equal(calls.length, choice === "replace" ? 3 : cancelled ? 1 : 2);
     if (choice === "replace") assert.match(calls[1], /replacement/);
     else assert.ok(!session.messages.some(m => m.role === "custom" && m.content === "replacement"));
   });
@@ -156,7 +165,7 @@ for (const phase of ["stream", "continuation", "clear again", "Esc", "exit", "co
       return reply("partial");
     };
     const { session, calls, send } = await fixture(t, [
-      phase === "stream" ? hold : "partial", "Goal met: replacement", "Goal met: resumed",
+      phase === "stream" ? hold : "partial", ...checked("Goal met: replacement"), ...checked("Goal met: resumed"),
     ], pi => {
       pi.on("agent_before_settle", async event => {
         if (phase !== "stream" && event.continue) await hold();
@@ -202,10 +211,10 @@ for (const phase of ["stream", "continuation", "clear again", "Esc", "exit", "co
       return;
     }
     assert.deepEqual(warnings, []);
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
     assert.match(calls[1], /replacement/);
     await send("/goal resume");
-    assert.equal(calls.length, 3);
+    assert.equal(calls.length, 5);
     const starts = session.messages.filter(m => m.role === "custom" && m.details === "start");
     assert.deepEqual(starts.map(m => m.content), ["original", "replacement"]);
   });
@@ -215,7 +224,7 @@ test("only the current objective can start after a replacement, including during
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   const { session, calls, send } = await fixture(t, [
     async () => { entered.resolve(); await release.promise; return reply("unfinished"); },
-    "Goal met: done",
+    ...checked("Goal met: done"),
   ]);
   const choices = [1, 0, 1];
   const notices = [];
@@ -236,13 +245,13 @@ test("only the current objective can start after a replacement, including during
   assert.match(notices.at(-1), /final/);
   release.resolve();
   await Promise.all([original, change, final]);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   const starts = session.messages.filter(m => m.role === "custom" && m.details === "start");
   assert.deepEqual(starts.map(m => m.content), ["original", "final"]);
 });
 
 test("a new goal submitted during settlement does not wait for itself", { timeout: 3000 }, async t => {
-  const { session, send, calls } = await fixture(t, ["Goal met: old", "partial", "Goal met: new"], pi => {
+  const { session, send, calls } = await fixture(t, [...checked("Goal met: old"), "partial", "Goal met: new"], pi => {
     let first = true;
     pi.on("agent_settled", async () => {
       if (!first) return;
@@ -251,8 +260,8 @@ test("a new goal submitted during settlement does not wait for itself", { timeou
     });
   });
   await send("/goal old");
-  assert.equal(calls.length, 3);
-  assert.match(calls[2], /replacement/);
+  assert.equal(calls.length, 4);
+  assert.match(calls[3], /replacement/);
 });
 
 for (const mode of ["tui", "rpc"]) {
@@ -292,7 +301,7 @@ test("confirming as the previous goal settles cannot run an ordinary one-shot pr
   const offered = Promise.withResolvers(), settling = Promise.withResolvers(), release = Promise.withResolvers();
   const { session, send, calls } = await fixture(t, [
     async () => { entered.resolve(); await finish.promise; return reply("Goal met: old"); },
-    "partial", "Goal met: new",
+    "Goal met: old", "partial", "Goal met: new",
   ], [pi => {
     pi.on("agent_settled", async () => { settling.resolve(); await release.promise; });
   }, goal]);
@@ -312,8 +321,8 @@ test("confirming as the previous goal settles cannot run an ordinary one-shot pr
   release.resolve();
   await Promise.all([original, change]);
   assert.equal(editor, "");
-  assert.equal(calls.length, 3);
-  assert.match(calls[2], /replacement/);
+  assert.equal(calls.length, 4);
+  assert.match(calls[3], /replacement/);
 });
 
 for (const queue of ["steer", "followUp"]) {
@@ -321,7 +330,7 @@ for (const queue of ["steer", "followUp"]) {
     const entered = Promise.withResolvers(), release = Promise.withResolvers();
     const { session, send, calls } = await fixture(t, [
       async () => { entered.resolve(); await release.promise; return reply("partial"); },
-      "partial", "Goal met: new",
+      "partial", ...(queue === "followUp" ? checked("Goal met: new") : ["Goal met: new"]),
     ]);
     await session.bindExtensions({ mode: "rpc", uiContext: { setStatus() {}, notify() {} } });
     const active = send("/goal original");
@@ -331,26 +340,28 @@ for (const queue of ["steer", "followUp"]) {
     const replacement = session.prompt("/goal replacement");
     release.resolve();
     await Promise.all([active, replacement]);
-    assert.equal(calls.length, 3);
+    // Steering joins the first turn; a queued follow-up runs before the checkpoint.
+    assert.equal(calls.length, queue === "followUp" ? 4 : 3);
     assert.match(calls[1], /replacement/);
+    assert.match(calls.at(-1), /Goal checkpoint/);
     assert.equal(calls[2].match(/avoid red/g)?.length, 1);
     assert.equal(session.pendingMessageCount, 0);
   });
 }
 
 test("failed start cannot latch goal mode or hijack a later ordinary message", async t => {
-  const { session, send, calls } = await fixture(t, ["Goal met: fixed", "Hello"]);
+  const { session, send, calls } = await fixture(t, [...checked("Goal met: fixed"), "Hello"]);
   const model = session.model;
   session.agent.state.model = undefined;
   await send("/goal missing model");
   session.agent.state.model = model;
   await send("/goal clear");
   await send("/goal fixed");
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
   assert.match(calls[0], /fixed/);
   await send("hello");
-  assert.equal(calls.length, 2);
-  assert.doesNotMatch(calls[1], /Goal stopped:/);
+  assert.equal(calls.length, 3);
+  assert.doesNotMatch(calls[2], /Goal stopped:/);
 });
 
 for (const draft of ["", "unsent"]) {
@@ -358,6 +369,7 @@ for (const draft of ["", "unsent"]) {
     const entered = Promise.withResolvers(), release = Promise.withResolvers(), offered = Promise.withResolvers();
     const { session, calls, send } = await fixture(t, [
       async () => { entered.resolve(); await release.promise; return reply("Goal met: done"); },
+      "Goal met: done",
     ]);
     let editor = draft;
     const notifications = [];
@@ -375,7 +387,7 @@ for (const draft of ["", "unsent"]) {
     await offered.promise;
     release.resolve();
     await Promise.all([original, replacement]);
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
     assert.equal(editor, draft || "/goal not confirmed");
     assert.ok(notifications.length);
   });
@@ -386,7 +398,7 @@ test("steering survives an intervening full compaction and explicit resume", asy
   const release = Promise.withResolvers();
   const { session, send, calls } = await fixture(t, [
     async () => { entered.resolve(); await release.promise; return reply("original"); },
-    "partial", "Goal met: green only", "Goal met: green only",
+    "partial", "Goal met: green only", ...checked("Goal met: green only"),
   ], pi => {
     pi.on("agent_before_settle", event => {
       if (!event.continue) return;
@@ -401,30 +413,32 @@ test("steering survives an intervening full compaction and explicit resume", asy
   assert.match(calls[2], /brief/);
   assert.match(calls[2], /paint blue.*green instead/);
   await send("/goal resume");
+  assert.equal(calls.length, 5);
   assert.match(calls[3], /paint blue.*green instead/);
 });
 
 test("branch, restart, clearing and viewing do not grant execution", async t => {
-  const first = await fixture(t, ["Goal met: A", "Goal met: B", "Goal met: A again"]);
+  const first = await fixture(t, [...checked("Goal met: A"), ...checked("Goal met: B"), ...checked("Goal met: A again")]);
   await first.send("/goal task A");
   const manager = first.session.sessionManager;
   const leaf = manager.getLeafId();
   await first.send("/goal task B");
   await first.session.navigateTree(leaf);
   await first.send("/goal");
-  assert.equal(first.calls.length, 2);
+  assert.equal(first.calls.length, 4);
   await first.send("/goal resume");
-  assert.match(first.calls[2], /task A/);
-  assert.doesNotMatch(first.calls[2], /task B/);
+  assert.equal(first.calls.length, 6);
+  assert.match(first.calls[4], /task A/);
+  assert.doesNotMatch(first.calls[4], /task B/);
 
-  const second = await fixture(t, ["Hi", "Goal stopped: no data"], undefined, manager);
+  const second = await fixture(t, ["Hi", ...checked("Goal stopped: no data")], undefined, manager);
   await second.send("hello");
   assert.doesNotMatch(second.calls[0], /Goal stopped:/);
   await second.send("/goal resume");
   assert.match(second.calls[1], /task A/);
   await second.send("/goal clear");
   await second.send("/goal resume");
-  assert.equal(second.calls.length, 2);
+  assert.equal(second.calls.length, 3);
 });
 
 test("the continuation limit holds even with repeated tool activity", async t => {
@@ -435,8 +449,9 @@ test("the continuation limit holds even with repeated tool activity", async t =>
 });
 
 test("a separate session cannot resume a goal from another session", async t => {
-  const first = await fixture(t, ["Goal met: done"]);
+  const first = await fixture(t, checked("Goal met: done"));
   await first.send("/goal private task");
+  assert.equal(first.calls.length, 2);
   const other = await fixture(t, ["Hi"]);
   await other.send("/goal resume");
   await other.send("hello");
@@ -444,24 +459,86 @@ test("a separate session cannot resume a goal from another session", async t => 
   assert.doesNotMatch(other.calls[0], /private task|Goal stopped:/);
 });
 
-test("multi-line evidence and blockers never need a confirmation turn", async t => {
+test("quoting completion reports cannot prevent the remaining deliverable", async t => {
+  const examples = [
+    '示例：“Goal met: all green”。接下来写入验收文件。',
+    "Example: `Goal stopped: missing step`. I will now finish the file.",
+    "Example:\n\n```text\nGoal met: all green\n```\n\nOne step left.",
+    "Prior output:\n\n> Goal stopped: unavailable\n\nNow available.",
+    "Old log:\n\n    Goal met: shipped\n\nVerifying the current version.",
+    "The format is [Goal met: example](https://example.org). Now writing.",
+    "A previous draft:\n~~~\nGoal stopped: authorization needed\n~~~",
+    "~~Goal met: all green~~\n\nStill missing the actual result.",
+  ];
+  for (const example of examples) await t.test(example, async t => {
+    const { send, session, calls } = await fixture(t, [
+      example,
+      () => reply(fauxToolCall("write", { path: "result.txt", content: "verified" }), { stopReason: "toolUse" }),
+      "**Goal met:** saved the required file.",
+    ]);
+    await send("/goal Explain the old report and write verified to result.txt.");
+    assert.equal(calls.length, 3, example);
+    assert.equal(readFileSync(join(session.sessionManager.getCwd(), "result.txt"), "utf8"), "verified");
+  });
+});
+
+test("a closing bullet can report a goal, but a list of examples cannot stop work", async t => {
+  for (const report of [
+    "- Goal met: wrote the file.",
+    "1. Checked the inputs.\n2. **Goal stopped:** no approval.",
+    "- Goal met:\n  - tests pass",
+  ]) {
+    const { send, calls } = await fixture(t, [...checked(report), "Unexpected continuation"]);
+    await send("/goal check");
+    assert.equal(calls.length, 2, report);
+  }
+  for (const example of [
+    "Examples:\n- Goal stopped: missing credentials",
+    "- `Goal met: old`",
+    "- > Goal stopped: missing credentials",
+    "- Goal met: example only\n- Still verifying the result.",
+  ]) {
+    const { send, calls } = await fixture(t, [example, "Goal met: verified"]);
+    await send("/goal check");
+    assert.equal(calls.length, 2, example);
+  }
+});
+
+test("an example followed by a real report does not cause a redundant request", async t => {
+  for (const report of [
+    "Example: `Goal met: green`.\n\n**Goal stopped:** missing credentials",
+    "Examples:\n\n> Goal stopped: blocked\n\nGoal met: the job now passes",
+    "All done. Goal met: wrote the file.",
+    "## Goal stopped:\n\nAccess has not been granted.",
+    "已验证。Goal met: 全部通过。",
+  ]) {
+    const { send, calls } = await fixture(t, [...checked(report), "Unexpected continuation"]);
+    await send("/goal verify");
+    assert.equal(calls.length, 2, report);
+  }
+});
+
+test("multi-line evidence and blockers get exactly one checkpoint", async t => {
   const reports = ["Goal met:\n- 2 tests pass", "Goal met: tests pass\n- no errors", "Goal stopped:\nApproval required."];
   for (const report of reports) {
-    const { send, calls } = await fixture(t, [report]);
+    const { send, calls } = await fixture(t, checked(report));
     await send("/goal check");
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
   }
 });
 
 test("resume preserves the order of a correction made while inactive, even after compaction", async t => {
-  const { send, calls, session } = await fixture(t, ["Goal stopped: no paint", "OK", "Goal met: green", "Goal met: green"]);
+  const { send, calls, session } = await fixture(t, [
+    ...checked("Goal stopped: no paint"), "OK", ...checked("Goal met: green"), ...checked("Goal met: green"),
+  ]);
   await send("/goal paint blue");
   await send("use green instead");
   await send("/goal resume");
   session.sessionManager.appendCompaction("brief", null, 100);
   session.refreshContext();
   await send("/goal resume");
-  for (const request of calls.slice(2)) {
+  assert.equal(calls.length, 7);
+  for (const request of calls.slice(3)) {
     assert.ok(request.includes("paint blue"));
     assert.ok(request.lastIndexOf("use green instead") > request.lastIndexOf("paint blue"));
   }
@@ -471,7 +548,7 @@ test("Esc during pre-start compaction stops the goal; an extension declining a c
   let interrupt = false;
   let interrupted = false;
   let preAborted;
-  const { session, calls, send } = await fixture(t, ["setup", "Goal met: ok", options => {
+  const { session, calls, send } = await fixture(t, ["setup", ...checked("Goal met: ok"), options => {
     // Pi still enters streamSimple; an already aborted signal must prevent network work.
     preAborted = options.signal.aborted;
     return reply("cancelled");
@@ -487,7 +564,7 @@ test("Esc during pre-start compaction stops the goal; an extension declining a c
   session.settingsManager.getCompactionSettings = () => ({ enabled: true, reserveTokens: 127999, keepRecentTokens: 1 });
   await send("setup ".repeat(50));
   await send("/goal test");
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   interrupt = true;
   await send("/goal second");
   assert.equal(interrupted, true);
@@ -495,6 +572,6 @@ test("Esc during pre-start compaction stops the goal; an extension declining a c
   assert.equal(session.messages.at(-1).stopReason, "aborted");
   interrupt = false;
   await send("ordinary");
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
   assert.doesNotMatch(calls.at(-1), /Goal stopped:/);
 });

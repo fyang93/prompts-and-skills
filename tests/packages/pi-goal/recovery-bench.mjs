@@ -74,7 +74,7 @@ async function fixture(size, sample, order) {
   });
 }
 
-async function measure(f, { session, manager, send, calls }) {
+async function measure(f, { session, manager, send, calls }, requests) {
   let input = "", draft;
   await session.bindExtensions({ mode: "tui", uiContext: {
     setStatus() {}, notify() {}, getEditorText: () => input, setEditorText(text) { input = text; },
@@ -86,11 +86,13 @@ async function measure(f, { session, manager, send, calls }) {
   const ms = performance.now() - start;
   const result = { ms, calls: calls.length, draft: draft !== undefined, roundTrip: false };
   if (calls.length) {
-    assert.equal(calls.length, 1);
-    assert.ok(!draft && !input && !calls[0].aborted);
-    assert.ok(calls[0].replay === f.replay);
-    assert.ok(!/OLD_TASK|OLD_ORDER|HIDDEN_NOTE/.test(calls[0].body));
-    assert.equal(calls[0].body.split(retained).length, 2);
+    assert.equal(calls.length, requests);
+    for (const call of calls) {
+      assert.ok(!draft && !input && !call.aborted);
+      assert.ok(call.replay === f.replay);
+      assert.ok(!/OLD_TASK|OLD_ORDER|HIDDEN_NOTE/.test(call.body));
+      assert.equal(call.body.split(retained).length, 2);
+    }
     result.bytes = Buffer.byteLength(calls[0].replay);
     if (process.argv.includes("--text")) result.text = calls[0].replay;
   } else {
@@ -103,7 +105,7 @@ async function measure(f, { session, manager, send, calls }) {
       await send(staged);
       manager.appendCompaction("brief", null, 50000);
       await send("/goal resume");
-      assert.equal(calls.length, 2);
+      assert.equal(calls.length, requests * 2);
       assert.ok(calls.every(c => !c.aborted && c.body.includes(replacement)));
       result.roundTrip = true;
     } else assert.equal(input, "");
@@ -119,7 +121,7 @@ try {
         const arms = [["before", baseline], ["after", candidate]];
         if ((first === "goal") === (sample % 2 === 0)) arms.reverse();
         for (const [arm, extension] of arms) {
-          const result = await trial(order(extension), f.snapshot, ctx => measure(f, ctx));
+          const result = await trial(order(extension), f.snapshot, ctx => measure(f, ctx, extension === candidate ? 2 : 1));
           console.log(JSON.stringify({ first, size, sample, arm, ...result }));
         }
       }

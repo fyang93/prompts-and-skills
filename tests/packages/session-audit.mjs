@@ -14,7 +14,7 @@ import { serviceTier } from "../../packages/pi-codex/src/speed.ts";
 import { checkpoint, MAX_CHARS } from "../../packages/pi-compact/extensions/checkpoint.ts";
 import { registerRecall } from "../../packages/pi-compact/extensions/recall.ts";
 import footer from "../../packages/pi-footer/extensions/index.ts";
-import goal from "../../packages/pi-goal/extensions/index.ts";
+import goal, { reportKind } from "../../packages/pi-goal/extensions/index.ts";
 import { incoming } from "../../packages/pi-peer/extensions/copy.ts";
 import web from "../../packages/pi-search/index.ts";
 import { anonymousSources, search } from "../../packages/pi-search/src/search.mjs";
@@ -177,6 +177,41 @@ async function recallProbes(sessionManager, branch, edits, last, row) {
   }
 }
 
+// First observable signal per start, not a verified outcome or an SDK
+// settlement event. A provider error can be retried in the same activity.
+function goalSignals(branch, start, edits, row) {
+  let signal;
+  for (let i = start + 1; i < branch.length; i++) {
+    const e = branch[i];
+    if (e.customType === "goal") break;
+    if (e.customType === "pi-wake") {
+      if (signal === "goalStopped") add(row, "wakeAfterGoalStop");
+      break;
+    }
+    // A proposed terminal report followed by a checkpoint was not final.
+    if (e.customType === "goal.checkpoint") {
+      add(row, "goalCheckpoints");
+      signal = undefined;
+      continue;
+    }
+    if (signal === "goalStopped" || signal === "goalMet") {
+      if (e.message?.role === "user" || e.message?.role === "assistant") break;
+      continue;
+    }
+    if (signal && e.message?.role === "user") break;
+    const m = e.message;
+    if (m?.role !== "assistant") continue;
+    // Pi can hide a failed attempt before retrying. Never inspect its content.
+    if (edits.has(e.id)) { signal = "goalUnresolved"; continue; }
+    if (m.stopReason === "aborted") { signal = "goalAborted"; break; }
+    signal = m.stopReason === "error" ? "goalError" : undefined;
+    if (m.stopReason !== "stop") continue;
+    const kind = reportKind(body(m.content));
+    signal = kind === "met" ? "goalMet" : kind === "stopped" ? "goalStopped" : "goalUnresolved";
+  }
+  add(row, signal ?? "goalUnresolved");
+}
+
 // Counterfactual cold resume: retain the active branch up to the next goal
 // switch, but none of its conversation in the visible suffix. No real turn.
 async function resume(branch, start, row) {
@@ -191,7 +226,7 @@ async function resume(branch, start, row) {
   const ctx = {
     model: { contextWindow: 128000 }, mode: "print", ui: { setStatus: noop, notify: noop },
     sessionManager: { getBranch: () => [...prefix, boundary] },
-    abort: noop, waitForIdle: noop, isIdle: () => true,
+    abort: noop, waitForIdle: noop, isIdle: () => true, hasPendingMessages: () => false,
   };
   let request;
   goal({
@@ -252,6 +287,7 @@ async function inspect(entries) {
     if (e.type !== "custom_message" || edits.get(e.id) === null) continue;
     if (e.customType === "goal" && e.details === "start") {
       add(row, "goals");
+      goalSignals(branch, index, edits, row);
       await resume(branch, index, row);
     }
     if (e.customType === "peer") {

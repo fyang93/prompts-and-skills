@@ -1,6 +1,6 @@
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 
-export async function open(cwd, paths, factories = [], { manager = SessionManager.inMemory(cwd), fake } = {}) {
+export async function open(cwd, paths, factories = [], { manager = SessionManager.inMemory(cwd), fake, tools = ["read", "write", "edit", "goal_*"] } = {}) {
   const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
   const resourceLoader = new DefaultResourceLoader({
     cwd, agentDir: cwd, settingsManager, noExtensions: true, noSkills: true, noPromptTemplates: true,
@@ -18,7 +18,7 @@ export async function open(cwd, paths, factories = [], { manager = SessionManage
   if (!model) throw new Error("Missing evaluation model");
   const { session } = await createAgentSession({
     cwd, modelRuntime, model, thinkingLevel: "low", resourceLoader, settingsManager,
-    sessionManager: manager, tools: ["read", "write", "edit", "goal_*"],
+    sessionManager: manager, tools,
   });
   await session.bindExtensions({ onError: error => console.error(error) });
   return session;
