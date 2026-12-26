@@ -34,7 +34,8 @@ export default function delegation(pi: ExtensionAPI) {
             if (ctx.ui.getEditorText()) return client.end('draft_present\n');
             if (steer) {
               if (turn.cancelling || turn.client.destroyed) return client.end('not_running\n');
-              if (typeof task !== 'string' || !task.trim() || turn.steers >= 64) return client.end('steer_limit\n');
+              if (typeof task !== 'string' || !task.trim()) return client.end('invalid_task\n');
+              if (turn.steers >= 64) return client.end('steer_limit\n');
               // The owner observes these digests in queue order, before settlement.
               // Only the matching sequence in the native log proves delivery.
               turn.steers++;

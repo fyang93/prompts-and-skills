@@ -88,7 +88,7 @@ export async function controlPi(host: PiTerminal, saved: Pointer, steer?: { task
       await steer.confirm();
       client.write(JSON.stringify({ steer: saved.receipt, task: steer.task }) + '\n');
       const reply = await next();
-      check(reply === 'queued', ['draft_present', 'user_active', 'not_running', 'steer_limit'].includes(reply) ? reply : 'steer_unconfirmed');
+      check(reply === 'queued', ['draft_present', 'user_active', 'not_running', 'steer_limit', 'invalid_task'].includes(reply) ? reply : 'steer_unconfirmed');
       return;
     }
     client.write(JSON.stringify({ cancel: saved.receipt }) + '\n');

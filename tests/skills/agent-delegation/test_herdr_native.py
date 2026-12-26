@@ -637,7 +637,7 @@ class NativeTests(unittest.TestCase):
         self.closed(job["pane"])
         self.assertEqual(self.call("collect", job["receipt"])["result"], "interactive-ok")
 
-    def test_client_crash_returns_to_shell(self):
+    def test_client_crash_releases_tab(self):
         job = self.call("run", "--async", "--kind", "claude", "--task", "Crash test")
         info = herdr("pane", "process-info", "--pane", job["pane"])["process_info"]
         cli = next(p for p in info["foreground_processes"] if p["name"] == "claude")

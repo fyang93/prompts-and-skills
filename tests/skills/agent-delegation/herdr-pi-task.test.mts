@@ -73,13 +73,21 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
     state.write(key, { ...pending, answerHash: 'verified' });
     assert.deepEqual(await observeReceipt(receipt, true), { receipt, status: 'ready' });
     assert.ok(!state.read(key).delivered);
+    const view = { workspace: 'w', resources: new Map<string, { terminal: string; state: string }>() };
+    assert.deepEqual(recovered(assert.fail, view), []);
+    state.write(key, { ...pending, workspace: 'w', pi: { terminal: 'original' } });
+    const [orphan] = recovered(assert.fail, view);
+    assert.deepEqual([orphan.status, orphan.reason, orphan.resource], ['unconfirmed', 'owner_unavailable', 'gone']);
+    view.resources.set('child', { terminal: 'different', state: 'idle' });
+    assert.equal(recovered(assert.fail, view)[0].resource, 'changed');
+    assert.ok(!state.read(key).delivered);
   });
 
   const { controlPi, submit, collect } = await import('../../../skills/agent-delegation/scripts/pi-task.mts');
   const { default: bridge } = await import('../../../skills/agent-delegation/scripts/pi-bridge.ts');
 
-  for (const outcome of ['cancelled', 'user_active', 'draft_present', 'close_unconfirmed', 'completed']) {
-    await t.test('Pi abort racing ' + outcome, async t => {
+  for (const outcome of ['cancelled', 'user_active', 'draft_present', 'close_unconfirmed', 'completed', 'steer', 'takeover']) {
+    await t.test('Pi control: ' + outcome, async t => {
       bindParent(outcome, 'parent');
       const path = join(home, outcome + '.jsonl');
       if (!process.env.HERDR_PANE_ID) {
@@ -87,18 +95,21 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
         t.after(() => { delete process.env.HERDR_PANE_ID; });
       }
       const pane = process.env.HERDR_PANE_ID;
-      let idle = true, draft = '', closes = 0;
+      let idle = true, draft = '', closes = 0, thinking = 'off';
+      const rows: object[] = [];
       const events: Record<string, (event?: any, ctx?: any) => void> = {};
       const host: PiTerminal = {
         async inUse() { return false; },
         async open(_session, _title, name, id, socket) {
           bridge({
-            registerFlag() {}, getFlag: () => socket, getThinkingLevel: () => 'off',
+            registerFlag() {}, getFlag: () => socket, getThinkingLevel: () => thinking,
             on(event: string, handler: () => void) { events[event] = handler; },
-            sendUserMessage(task: string) {
+            sendUserMessage(task: string, options?: { deliverAs: string }) {
+              if (rows.length) assert.equal(options?.deliverAs, 'steer');
               idle = false;
-              const rows = [message({ role: 'user', content: task })];
+              rows.push(message({ role: 'user', content: task }));
               if (outcome === 'completed') rows.push(message(stop));
+              if (outcome === 'steer') rows.push(message({ ...stop, content: [{ type: 'text', text: 'reply-' + task }] }));
               writeFileSync(path, rows.map((row, i) =>
                 JSON.stringify({ ...row, id: String(i), parentId: String(i - 1) }) + '\n').join(''));
               events.agent_start();
@@ -132,11 +143,40 @@ test('Pi settlement binds proof or keeps unverified work available by receipt', 
           if (outcome === 'close_unconfirmed') throw Error('timeout');
         },
       };
-      const { receipt } = await submit(host, { name: 'test', task: 'test', keep: true, native: [] },
+      const { receipt } = await submit(host, { name: 'test', task: 'test', keep: outcome !== 'steer', native: [] },
         'workspace', { pane: 'parent', owner: 'owner', root: { agent: 'pi', id: 'root' }, cross: true }, async () => {});
       const abort = (p: ReturnType<typeof pointer>) => controlPi(host, p);
       await assert.rejects(cancelReceipt(receipt, 'other', abort), /wrong_parent/);
       await assert.rejects(abort({ ...pointer(receipt), receipt: 'stale' }), /not_running/);
+      if (outcome === 'steer' || outcome === 'takeover') {
+        const steer = (task: string, confirm = async () => {}) => controlPi(host, pointer(receipt), { task, confirm });
+        draft = 'human draft';
+        await assert.rejects(steer('ignore'), /draft_present/);
+        draft = '';
+        thinking = 'high';
+        await assert.rejects(steer('ignore'), /settings_changed/);
+        thinking = 'off';
+        await assert.rejects(steer('ignore', async () => { throw Error('authorization_changed'); }), /authorization_changed/);
+        if (outcome === 'takeover') {
+          events.input({ source: 'interactive' });
+          await assert.rejects(steer('ignore'), /user_active/);
+          idle = true;
+          events.agent_settled({ aborted: false });
+          assert.equal((await replay(receipt)).reason, 'user_active');
+          assert.equal(closes, 0);
+          return;
+        }
+        for (let i = 0; i < 64; i++) await steer('correction-' + i);
+        await assert.rejects(steer('limit'), /steer_limit/);
+        idle = true;
+        events.agent_settled({ aborted: false });
+        const final = await replay(receipt, true);
+        assert.equal(final.result, 'reply-correction-63');
+        assert.equal(final.cleanup, 'closed');
+        assert.equal(closes, 1);
+        assert.ok(!JSON.stringify(pointer(receipt)).includes('correction-'));
+        return;
+      }
       const result = cancelReceipt(receipt, 'workspace', abort);
       if (outcome === 'cancelled') {
         assert.equal((await result).status, 'cancelled');

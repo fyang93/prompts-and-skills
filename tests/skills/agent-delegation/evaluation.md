@@ -43,6 +43,10 @@ Use a disposable Herdr server, real interactive Pi and the loopback model from
 the final reply, pane list and original foreground PID after collection. Against
 `b3a74d7`, the control uses Herdr's native prompt for the correction because
 there was no receipt-based operation. Direct input remains the takeover control.
+Three paired runs (30 cases) on Herdr 0.9.5, each with a fresh server per
+revision, produced the same rows below in all three runs. Each check sampled
+the foreground PID and pane list 650 ms after collection (or SIGTERM in the
+last case), before any teardown. These are observations, not a timing guarantee.
 
 | Case | Control | Updated |
 |---|---|---|

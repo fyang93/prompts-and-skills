@@ -376,7 +376,8 @@ if (cmd === 'pane current') {
   fs.appendFileSync(closedLog, args[2] + '\\n');
   process.exit(fault === 'lost-ack' ? 1 : 0);
 } else if (cmd === 'pane list') {
-  ok({ panes: state.closed ? [{ pane_id: 'w1:p1' }] : [{ pane_id: 'w1:p1' }, { pane_id: state.childPane }] });
+  ok({ panes: state.closed ? [{ pane_id: 'w1:p1' }] : [{ pane_id: 'w1:p1' },
+    { pane_id: state.childPane, terminal_id: 'term2', agent: 'claude', agent_status: 'idle' }] });
 } else {
   process.exit(1);
 }
@@ -460,6 +461,10 @@ test('a submitted follow-up keeps the pane and prevents ask even after focus ret
   assert.equal(result.result, 'claude-done');
   assert.equal(result.reason, 'user_active');
   assert.equal(result.cleanup, 'kept');
+  const [saved] = JSON.parse((await cli('status')).stdout);
+  assert.deepEqual([saved.receipt, saved.status, saved.reason, saved.resource],
+    [result.receipt, 'done', 'user_active', 'idle']);
+  assert.deepEqual(JSON.parse((await cli('pending')).stdout), []);
   assert.ok(!existsSync(sim.closedLog));
   await assert.rejects(cli('ask', result.receipt, '--task', 'again'), (err: any) =>
     JSON.parse(err.stdout).reason === 'receipt_unavailable');

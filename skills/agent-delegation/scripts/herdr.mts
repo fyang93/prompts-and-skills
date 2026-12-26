@@ -237,8 +237,8 @@ export const herdrTerminal: PiTerminal = {
   },
   async label(target) {
     const { agent } = await herdr<{ agent: Agent }>('agent', 'rename', target.pane, target.name);
-    delete target.unnamed;
     check(agent.name === target.name && agent.agent === 'pi' && agent.pane_id === target.pane, 'startup_unconfirmed');
+    delete target.unnamed;
   },
   async inspect({ pane, tab, terminal, shell, pid, name, unnamed }, path) {
     check(pane !== env.HERDR_PANE_ID && terminal && shell && shell > 0, 'wrong_parent');

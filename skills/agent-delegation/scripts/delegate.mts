@@ -94,15 +94,14 @@ async function main() {
     check(token === undefined && !native.length && Object.keys(values).length === 1 && typeof values.kind === 'string', 'invalid_' + command);
     return setSessionGrant(values.kind, parent, command === 'grant');
   }
-  if (command === 'status') {
-    check(token === undefined && !native.length && !Object.keys(values).length, 'invalid_status');
-    const resources = await (inTern ? ternResources : herdrResources)(parent.workspace_id!);
-    return recovered(() => { throw Error('receipt_damaged'); }, { workspace: parent.workspace_id!, resources });
-  }
-  if (command === 'pending') {
-    check(token === undefined && !native.length && !Object.keys(values).length, 'invalid_pending');
+  if (command === 'status' || command === 'pending') {
+    check(token === undefined && !native.length && !Object.keys(values).length, 'invalid_' + command);
     const errors: unknown[] = [];
-    const saved = recovered(() => errors.push(failure(Error('receipt_damaged'), {})));
+    const view = command === 'status' ? {
+      workspace: parent.workspace_id!,
+      resources: await (inTern ? ternResources : herdrResources)(parent.workspace_id!),
+    } : undefined;
+    const saved = recovered(() => errors.push(failure(Error('receipt_damaged'), {})), view);
     return [...errors, ...saved];
   }
   async function handoff(grant: Grant) {
@@ -139,7 +138,7 @@ async function main() {
     check(receiptPattern.test(token) && values.task?.trim() && Object.keys(values).length === 1 &&
       !extra.length && !native.length, 'invalid_receipt');
     const saved = running(token, parent.workspace_id);
-    const task = promptFor(values.task);
+    const task = promptFor(values.task!);
     const { grant } = authorize('pi', saved.target.model, parent);
     await controlPi(terminal, saved, { task, confirm: () => confirm(task, grant, saved.target.model) });
     return { status: 'queued', receipt: token, pane: saved.target.pane };

@@ -189,7 +189,7 @@ function fileSize(path?: string) {
 // Herdr's agent.start rejects multiline arguments and can save the entire
 // prompt in shell history. Only a random, single-use path enters the fresh
 // shell. The interactive TUI receives literal argv, never paste + Enter.
-async function launchNative(tab: Tab, focus: Focus, job: Job, assigned: string, beforeSend?: () => Promise<void>) {
+async function launchNative(tab: Tab, job: Job, assigned: string, beforeSend: () => Promise<void>) {
   const { kind, model, task } = job;
   const args = model ? ['--model', model] : [];
   switch (kind) {
@@ -204,10 +204,7 @@ async function launchNative(tab: Tab, focus: Focus, job: Job, assigned: string, 
     default: throw Error('interactive_adapter_required');
   }
   const policy = kind === 'claude' && !job.keep ? 'export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1\n' : '';
-  return launchProcess(tab.pane, [kind, ...args, task], beforeSend ?? (async () => {
-    await confirmGrant(job, herdr, true);
-    focus.check(tab.pane);
-  }), policy);
+  return launchProcess(tab.pane, [kind, ...args, task], beforeSend, policy);
 }
 
 // Pin the shell, then the exact process group started by the one-shot script.
@@ -342,7 +339,16 @@ export async function supervise(parent: Pane) {
       '--agent', kind, '--display-agent', kind, '--token', 'hd_parent=' + job.grant.pane);
     await ensureIntegration(kind);
     await verify();
-    pid = await launchNative(tab, focus, job, assigned, spend);
+    pid = await launchNative(tab, job, assigned, async () => {
+      if (spend) await spend();
+      else {
+        await confirmGrant(job, herdr, true);
+        focus!.check(pane);
+      }
+      // After write admission even an absent PID file may mean a live exec.
+      // Never fall back to the pre-dispatch empty-shell rollback in that case.
+      pid = tab.shell;
+    });
     // Keep watching: without a draft API we can only cancel a native
     // pane that has never been visited since dispatch.
     const launchedAt = Date.now();

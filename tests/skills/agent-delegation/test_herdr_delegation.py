@@ -134,7 +134,7 @@ fi
     def closed_delivery(self, result, task):
         agents = [json.loads(path.read_bytes())["result"]["agent"] for path in self.trace.glob("get.*")]
         sessions = {a["agent_session"]["value"]: a["agent_session"] for a in agents
-                    if a["pane_id"] == result["pane"] and a["name"] == result["receipt"].split(".")[0]}
+                    if a["pane_id"] == result["pane"] and a.get("name") == result["receipt"].split(".")[0]}
         self.assertEqual(len(sessions), 1)
         session = next(iter(sessions.values()))
         pi_delivery(result, task, session)
@@ -340,7 +340,7 @@ fi
             self.closed_delivery(job, task)
             self.assertFalse((Path(tmp) / "loaded").exists())
 
-    def test_exit_to_original_shell(self):
+    def test_pi_crash_releases_tab(self):
         job = self.call("run", "--async", "--task", "List the first 500 squares.", *PI_ARGS)
         pane = job["pane"]
         info = json.loads(subprocess.check_output(
