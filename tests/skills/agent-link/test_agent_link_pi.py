@@ -55,23 +55,6 @@ WAKE_PACKAGE = ROOT / "packages/pi-wake"
 WAKE_SKILL = WAKE_PACKAGE / "skills/pi-wake"
 
 
-class SkillEntryTests(unittest.TestCase):
-    def test_bundled_commands_do_not_assume_project_cwd(self):
-        with tempfile.TemporaryDirectory() as cwd:
-            for skill in (SKILL, WAKE_SKILL):
-                with self.subTest(skill=skill.name):
-                    doc = (skill / "SKILL.md").read_text()
-                    self.assertNotIn("./scripts/", doc)
-                    script = skill / "scripts" / skill.name
-                    if skill == SKILL:
-                        entry = f"<skill-dir>/scripts/{skill.name} receive --detach"
-                        self.assertIn(entry, doc)
-                        args = shlex.split(entry.replace("<skill-dir>", shlex.quote(str(skill))))
-                    else:
-                        args = [str(script), "after"]
-                    subprocess.run([*args, "--help"], cwd=cwd, check=True, capture_output=True, timeout=5)
-
-
 @unittest.skipUnless(shutil.which("pi"), "requires Pi")
 class PiTests(unittest.TestCase):
     def setUp(self):

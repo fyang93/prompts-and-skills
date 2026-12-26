@@ -2002,10 +2002,10 @@ def cmd_outbound(args) -> dict:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Temporary AI-to-AI channel (messages + files) over HTTP/Cloudflare Tunnel.")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser = argparse.ArgumentParser(description="Deposit-only HTTP inboxes (messages + files).")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="CMD")
 
-    receive = sub.add_parser("receive", help="open a channel and wait for the peer")
+    receive = sub.add_parser("receive", help="open an inbox")
     receive.add_argument("-o", "--out", type=Path, help="directory for received files (default: /tmp/agent-link/<token prefix>)")
     receive.add_argument("-e", "--expire", type=float, default=168, help="absolute hours until the link expires, 0 = never (default: 168 = 7 days)")
     receive.add_argument("-i", "--idle", type=float, default=72, help="idle hours after the last activity before expiry, 0 = never (default: 72)")
@@ -2020,30 +2020,30 @@ def build_parser() -> argparse.ArgumentParser:
     receive.add_argument("--serve-child", help=argparse.SUPPRESS)
     receive.add_argument("--resume", action="store_true", help=argparse.SUPPRESS)
 
-    status = sub.add_parser("status", help="show a session's state, messages and files as JSON")
+    status = sub.add_parser("status", help="show inbox/pair state (JSON)")
     status.add_argument("session", nargs="?", help="temporary name or local token (default: latest inbox)")
 
-    stop = sub.add_parser("stop", help="pause a session (public URL changes on resume)")
+    stop = sub.add_parser("stop", help="pause inbox (URL changes on resume)")
     stop.add_argument("session", nargs="?", help="local token (default: latest inbox)")
 
-    resume = sub.add_parser("resume", help="restore a session; forward the new public link")
+    resume = sub.add_parser("resume", help="restore inbox with new URL")
     resume.add_argument("session", help="local inbox token")
 
-    wait = sub.add_parser("wait", help="wait for close/expiry, or --incoming for new messages/files")
+    wait = sub.add_parser("wait", help="wait for close/expiry or --incoming")
     wait.add_argument("session", nargs="?", help="local token (default: latest inbox)")
     wait.add_argument("--incoming", action="store_true", help="return on peer messages or completed files, even after close")
     wait.add_argument("--after", type=int, default=0, help="last incoming event cursor")
     wait.add_argument("--timeout", type=float, default=300, help="seconds to wait (default: 300)")
     wait.add_argument("--interval", type=float, default=1.0, help="poll interval in seconds")
 
-    pair = sub.add_parser("pair", help="associate this session's inbox with a separate return link")
+    pair = sub.add_parser("pair", help="link local inbox to peer URL")
     pair.add_argument("name")
     pair.add_argument("token", help="your local inbox token")
     pair.add_argument("peer", help="the other person's deposit-only link")
     pair.add_argument("--turns", type=int, help="limit named send and upload calls to 1..100")
     pair.add_argument("--replace", action="store_true", help="explicitly replace an existing pairing")
 
-    unpair = sub.add_parser("unpair", help="forget the route, keeping the inbox and history")
+    unpair = sub.add_parser("unpair", help="drop route; keep inbox/history")
     unpair.add_argument("name")
 
     send = sub.add_parser("send", help="deposit a message")
@@ -2055,14 +2055,14 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument("text", nargs="+")
     upload.add_argument("files", nargs="+")
 
-    recv = sub.add_parser("recv", help="read local messages and file paths")
+    recv = sub.add_parser("recv", help="read messages and file paths")
     recv.add_argument("target", help="temporary name or local inbox token")
     recv.add_argument("--after", type=int, default=0, help="last message cursor (next)")
     recv.add_argument("--after-files", type=int, default=0, help="last file cursor (next_files)")
     recv.add_argument("--wait", type=float, default=0, help="poll up to SECONDS for new messages or files")
     recv.add_argument("--interval", type=float, default=0.25)
 
-    close = sub.add_parser("close", help="permanently close a local inbox")
+    close = sub.add_parser("close", help="permanently close local inbox")
     close.add_argument("session", help="local inbox token")
     close.add_argument("--sender", default="agent")
 
