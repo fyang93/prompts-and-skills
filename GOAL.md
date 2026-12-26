@@ -38,4 +38,5 @@
 - `skills/agent-link/`：.goals/skills/agent-link.md
 - `skills/bilibili-download/`：.goals/skills/bilibili-download.md
 - `skills/agent-delegation/`：.goals/skills/agent-delegation.md
+- `skills/bitter-lesson/`：.goals/skills/bitter-lesson.md
 - `skills/transcribe/`：.goals/skills/transcribe.md
