@@ -19,6 +19,19 @@ npm test --prefix packages
 - `pi-footer` 和 `pi-wake` 的 Python 测试：`python3 -m unittest discover -s tests`。
 - 飞书测试使用模拟事件、`herdr` 和 Worker，不连接真实飞书账号或模型。
 
+## 真实会话和对照
+
+[九项扩展的验收复核与局限](session-audit.zh.md) · [English](session-audit.md)
+
+默认测试只用临时夹具。以下命令**显式读取本机历史**，仅输出聚合统计。参数依次为 Pi 会话根目录、文件修改时间上界、会话开始时间分界。改用自己的日期；同一会话继续写入后可能不再入样。
+
+```sh
+node tests/packages/session-audit.mjs "$HOME/.pi/agent/sessions" 2026-12-26T13:40Z 2026-12-20T00:00Z
+node tests/packages/pi-search/bench/acceptance-summary.mjs tests/packages/pi-search/bench/comparison-shared.jsonl
+```
+
+回放不执行历史命令、请求外站或调用模型。无合格会话、解析失败或关键安全检查失败时返回非零状态。对照汇总每次只读一份同条件的试验文件，按任务配对，不把重跑当新题。
+
 ## 分扩展检查与评测
 
 - **[pi-browse](pi-browse/bench/)**（[原生通信](pi-browse/native.md)）：`npm run test:chrome --prefix packages` 在隔离的临时 Chrome 中运行，需要可执行的 `google-chrome` 或设置 `CHROME`。
