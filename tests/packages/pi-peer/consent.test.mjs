@@ -119,12 +119,14 @@ test("progress and reverse clarification return to the right request without a n
   await b.tool({ op: "tell", thread, text: "checking" });
   await tick();
   assert.equal(a.rows()[0].kind, "progress");
+  assert.equal(a.display(), "[peer] main reports progress\nchecking");
   a.finish("not a reply");
   await b.tool({ op: "ask", thread, text: "which version?" });
   b.finish("waiting");
   await tick();
   assert.equal(a.mail(replyTo).state, "waiting");
   assert.equal(a.rows()[0].kind, "clarify");
+  assert.equal(a.display(), "[peer] main follows up\nwhich version?");
   await assert.rejects(a.tool({ op: "ask", thread, text: "clarify again" }), /clarify/);
   a.finish("v2");
   await tick();
@@ -155,13 +157,13 @@ test("3 + 2 across senders and drafts: no splits, broadcasts, stale carryover or
   await tick();
   assert.deepEqual(b.rows().map(r => r.text), ["first", "second", "third"]);
   const first = b.rows();
-  assert.equal(b.display(), `[peer] ← ${first[0].from} · ask
+  assert.equal(b.display(), `[peer] unnamed peer #${first[0].from.slice(-8)} asks
 first
 
-[peer] ← Carol · tell
+[peer] Carol says
 second
 
-[peer] ← ${first[2].from} · ask
+[peer] unnamed peer #${first[2].from.slice(-8)} asks
 third`);
   await a.tool({ op: "ask", name: "main", text: "fourth" });
   const newer = (await c.tool({ op: "tell", name: "main", text: "fifth" })).split(" ")[0];
@@ -240,17 +242,19 @@ test("a clarification can still be answered manually after interruption", async 
 test("peer view keeps literal bodies, with routing and full input only on expansion", async t => {
   const { a, b, tick } = await setup(t);
   const body = 'check "__init__.py" and C:\\tmp *x*\n脚本';
-  await a.tool({ op: "tell", name: "main", text: body });
+  const tell = { op: "tell", name: "main", text: body };
+  const sent = await a.definition.execute("send", tell);
+  assert.equal(render(a, tell, sent), "[peer] tell main\n" + body);
   await tick();
   const [message] = b.turns;
-  assert.equal(b.display(), "[peer] ← " + b.rows()[0].from + " · tell\n" + body);
+  assert.equal(b.display(), "[peer] unnamed peer #" + b.rows()[0].from.slice(-8) + " says\n" + body);
   assert.equal(b.display(message, true), message.content);
   assert.equal(b.rows()[0].text, body);
   b.finish("收到");
   await tick();
-  assert.equal(a.display(), "[peer] ← main · reply\n收到");
+  assert.equal(a.display(), "[peer] main replies\n收到");
   assert.equal(a.display({ content: "[peer] old\nnot json" }), "[peer] old\nnot json");
-  assert.equal(a.display({ content: [{ type: "text", text: a.turns.at(-1).content }] }), "[peer] ← main · reply\n收到");
+  assert.equal(a.display({ content: [{ type: "text", text: a.turns.at(-1).content }] }), "[peer] main replies\n收到");
   assert.equal(a.display({ content: "\x1b[31mred\x1b[0m" }), "red");
 });
 
@@ -267,13 +271,13 @@ test("outgoing view shows the actual destination, not a delivery receipt; errors
   const { a, b, tick } = await setup(t);
   const ask = { op: "ask", name: "MAIN", text: "请回复收到" };
   const sent = await a.definition.execute("send", ask);
-  assert.equal(render(a, ask, sent), "[peer] → main · ask\n请回复收到");
+  assert.equal(render(a, ask, sent), "[peer] ask main\n请回复收到");
   assert.match(render(a, ask, sent, true), /delivered · thread/);
   await tick();
   const [{ from, replyTo }] = b.rows();
   const reply = { op: "reply", id: replyTo, text: "收到" };
   const result = await b.definition.execute("reply", reply);
-  assert.equal(render(b, reply, result), "[peer] → " + from + " · reply\n收到");
+  assert.equal(render(b, reply, result), "[peer] reply to unnamed peer #" + from.slice(-8) + "\n收到");
   assert.equal(render(a, ask, { content: [{ type: "text", text: "offline" }] }, false, true),
     "[peer] · ask\noffline");
 });

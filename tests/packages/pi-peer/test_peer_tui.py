@@ -161,8 +161,8 @@ class PeerTerminal(unittest.TestCase):
         b.submit("receiver-context", "fixture-response")
         a.submit("asker-context", "fixture-response")
         output = a.submit("问问 main 现在还有正在运行的任务吗？", "reported-status-from-main: running-42")
-        self.assertIn("[peer] → main · ask", output)
-        self.assertIn("[peer] ← main · reply", output)
+        self.assertIn("[peer] ask main", output)
+        self.assertIn("[peer] main replies", output)
         self.assertNotIn("Report to the local user", output)
         self.assertNotIn('"thread":', output)
         time.sleep(1.2)
@@ -189,8 +189,8 @@ class PeerTerminal(unittest.TestCase):
         b.stop()
         resumed = Terminal(self, "origin", "--session", a.path)
         screen = resumed.ready
-        if "[peer] → main · ask" not in screen:
-            screen += resumed.wait("[peer] → main · ask")
+        if "[peer] ask main" not in screen:
+            screen += resumed.wait("[peer] ask main")
         self.assertIn("recorded-message", screen)
         self.assertNotIn("delivered · thread", screen)
         self.assertEqual(len(self.requests), 2)
