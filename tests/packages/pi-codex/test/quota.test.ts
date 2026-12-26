@@ -52,12 +52,19 @@ test("week pace marker follows continuous elapsed time and stays aligned on narr
 	// Reserve 22 chars for "Codex │ Week 4d21h " + " 9%" => barWidth = 50
 	const [wide] = renderQuota({ usage: weekUsage }, 72, tagged, NOW);
 	assert.match(wide, /<muted>━━━━━<dim>━━━━━━━━━━<text>┃<dim>━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ <muted>9%/);
-	// Narrow bar (width 28 => barWidth = 6): floor(0.30 * 6) = 1
+	// Narrow bar (width 28 => barWidth = 6): round(0.30 * 6) = 2
 	const [compact] = renderQuota({ usage: weekUsage }, 28, plain, NOW);
-	assert.match(compact, /Week 4d21h ━┃━━━━ 9%/);
+	assert.match(compact, /Week 4d21h ━━┃━━━ 9%/);
 	// Below 6 chars (width 27 => barWidth = 5): pace marker is omitted
 	const [tiny] = renderQuota({ usage: weekUsage }, 27, plain, NOW);
 	assert.match(tiny, /Week 4d21h ━━━━━ 9%/);
+});
+
+test("a 10-cell week bar shows one cell before the pace marker after 12 hours", () => {
+	const usage = { rate_limit: {
+		primary_window: { used_percent: 67, limit_window_seconds: 604_800, reset_at: NOW / 1000 + 156 * 3600 },
+	} };
+	assert.equal(renderQuota({ usage }, 33, plain, NOW)[0], "Codex │ Week 6d12h ━┃━━━━━━━━ 67%");
 });
 
 test("reset counts warn within two weeks and become urgent within one week", () => {
